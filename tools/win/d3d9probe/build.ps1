@@ -6,6 +6,7 @@
 # against. -Arch x86 builds the 32-bit probe (most D3D9 games are 32-bit processes) into <Out>-x86 by default.
 #
 #   pwsh tools\win\d3d9probe\build.ps1 -Kits $env:BC250_ROOT\toolchain\nuget [-Arch x86]
+#   d3d9probe.exe --mode on12 --va    # x86 on a target with the driver installed
 
 param(
     [Parameter(Mandatory)][string]$Kits,
@@ -55,6 +56,6 @@ $env:INCLUDE = ''; $env:LIB = ''
     ForEach-Object { if ($_ -notmatch '^\s*$|^Microsoft|^Copyright|^\S+\.cpp$') { Write-Host "  $_" } }
 if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE)" }
 
-& "$Out\d3d9probe.exe" --help | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'help check failed' }
+$usage = & "$Out\d3d9probe.exe" --help
+if ($LASTEXITCODE -ne 0 -or !($usage -match '--va')) { throw 'help check failed' }
 Get-Item "$Out\d3d9probe.exe" | ForEach-Object { '{0,9}  {1} ({2})  sha256 {3}' -f $_.Length, $_.Name, $Arch, (Get-FileHash -LiteralPath $_.FullName).Hash }

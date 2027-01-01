@@ -702,6 +702,16 @@
    }
   },
   {
+   "name": "BC250_H264_COMPUTE_DECODE",
+   "where": "bc250-win driver/umd/dxvk/ddi-video-decode-compute.cpp (frame_note)",
+   "does": "lab-only compute H.264 video decoder DDI path; compiled out in the release flavour",
+   "lab": {
+    "every": [
+     "amdgpu_wddm_d3d11.dll"
+    ]
+   }
+  },
+  {
    "name": "AMDGPU_WDDM_D3D11_EXPERIMENT",
    "where": "bc250-win driver/umd/dxvk/ddi-experiment.h",
    "does": "turns off driver defaults per process; the HKLM machine value stays",
@@ -3978,6 +3988,21 @@
      "wow64/d3d12/amdgpu_wddm_radv.dll"
     ],
     "note": "desktop/amdgpu_wddm_radv.dll, vulkan/vulkan_radeon.dll, wow64/vulkan/vulkan_radeon.dll do not hold RADV_BC250_SW_VRS in either flavour: their build lines have no lookup of it. That is by build line, not by flavour"
+   }
+  },
+  {
+   "name": "RADV_BC250_SW_VRS_TIER2",
+   "where": "mesa-wddm src/amd/vulkan/radv_physical_device.c (BC250_ENV_BOOL, unified RADV line)",
+   "does": "opt-out lab switch of the GFX1013 software VRS Tier 2 route, on by default: the release flavour has no lookup and takes the code default",
+   "lab": {
+    "every": [
+     "d3d11/amdgpu_wddm_radv.dll",
+     "d3d12/amdgpu_wddm_radv.dll",
+     "wow64/d3d11/amdgpu_wddm_radv.dll",
+     "wow64/d3d12/amdgpu_wddm_radv.dll",
+     "vulkan_radeon.dll"
+    ],
+    "note": "desktop/amdgpu_wddm_radv.dll (desktop line) does not hold RADV_BC250_SW_VRS_TIER2 in either flavour: its build line has no lookup of it. That is by build line, not by flavour. Both copies of vulkan_radeon.dll come from the one Mesa line since tester.39v10"
    }
   },
   {

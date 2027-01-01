@@ -8,6 +8,7 @@
 #include "dcn_2_0_1_sh_mask.h"
 #include "display_start.h"
 #include "display_backend.h"
+#include "display_lifecycle.h"
 #include "log_rate.h"
 typedef unsigned long ULONG;
 typedef long LONG;
@@ -19,6 +20,13 @@ typedef int KIRQL;
 typedef int64_t LONGLONG;
 typedef int64_t LONG64;
 typedef struct {LONGLONG QuadPart;} LARGE_INTEGER;
+typedef unsigned int D3DDDI_VIDEO_PRESENT_TARGET_ID;
+#define TRUE 1
+#define FALSE 0
+static long InterlockedExchange(volatile long*p,long v){long old=*p;*p=v;return old;}
+static long InterlockedCompareExchange(volatile long*p,long v,long expected){long old=*p;if(old==expected)*p=v;return old;}
+static long InterlockedIncrement(volatile long*p){return ++*p;}
+#include "otg_vsync.h"
 typedef struct {int Lock,Stopping,VSyncArmed,VSyncTimer,VSyncDpc;long VSyncTicks;volatile long VSyncEnabled;} BC250_WDDM;
 /* d3dkmddi.h values, SDK 10.0.26100.0: the only two types the DDI answers, plus one it must refuse. */
 typedef enum {DXGK_INTERRUPT_DMA_COMPLETED=1,DXGK_INTERRUPT_CRTC_VSYNC=3,
@@ -45,10 +53,12 @@ typedef struct {struct {unsigned PathPowerTransition,PathPoweredOff;} Flags;} DX
 typedef struct {
     BC250_WDDM* Wddm;
     BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     void *Mmio,*Framebuffer;size_t FramebufferLength;
     BOOLEAN DcnWriteEnabled,DcnBlanked,SourceVisible,VidPnFlipEnabled;
     volatile LONG StartVisibilityPending;
     volatile LONG CommitBlankPending;
+    volatile LONG RetainedPowerPhase;
     unsigned long DisplayStart;
     volatile LONG RuntimeDisplayChanged;
     volatile LONG VisibilityCalls,CommitPowerCalls,VisibilityLinkOff;
@@ -58,7 +68,10 @@ typedef struct {
     ULONG VisibilityTrueCalls,VisibilityFalseCalls,VisibilityFailures;
     NTSTATUS VisibilityFirstTrueStatus,VisibilityLastTrueStatus;
     BC250_VISIBILITY_EVENT VisibilityHistory[BC250_VISIBILITY_HISTORY_COUNT];
-    volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks,DcnVsyncAcked;
+    volatile long DcnVsyncArmed,DcnVsyncRefused,DcnVsyncTicks,DcnVsyncAckNoToken;
+    volatile LONG OtgActiveMask;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     volatile LONG64 DcnVsyncEntryTime,DcnVsyncAckTime;
     volatile LONG DcnVsyncNoMmio,DcnVsyncFlipDisabled,DcnVsyncUnarmed;
     volatile LONG DcnVsyncNoEvent,DcnVsyncReadFailed,DcnVsyncAckFailed,DcnVsyncLastStatus;
@@ -70,8 +83,6 @@ typedef struct {
 } BC250_DEVICE;
 #define BC250_WDDM_VSYNC_MS 16
 #define GuardLog(...) ((void)0)
-#define TRUE 1
-#define FALSE 0
 #define NT_SUCCESS(s) ((s)>=0)
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001u)
@@ -100,6 +111,8 @@ static struct {
 } color_model;
 static void ConnectorOperationAcquire(BC250_DEVICE*d){(void)d;CHECK(!ConnectorHeld);ConnectorHeld=1;}
 static void ConnectorOperationRelease(BC250_DEVICE*d){(void)d;CHECK(ConnectorHeld);ConnectorHeld=0;}
+static void WddmLogReadyPictureBlockedOnce(BC250_DEVICE*d,const char*w){(void)d;(void)w;}
+static BOOLEAN WddmRecoverTransientSync(BC250_DEVICE*d){(void)d;return FALSE;}
 static LONG64 KeQueryInterruptTime(void){return ++TestInterruptTime;}
 static LONG64 InterlockedExchange64(volatile LONG64*p,LONG64 v){LONG64 old=*p;CHECK(model.irq);*p=v;return old;}
 static LONG64 InterlockedCompareExchange64(volatile LONG64*p,LONG64 v,LONG64 c){LONG64 old=*p;if(old==c)*p=v;return old;}
@@ -113,10 +126,12 @@ typedef BOOLEAN (*PKSYNCHRONIZE_ROUTINE)(PVOID);
 #define DISPATCH_LEVEL 2
 #define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184u)
 static KIRQL KeGetCurrentIrql(void){return model.irq?3:0;}
+static NTSTATUS TestOpsVisUnsupported(BC250_DEVICE*d,BOOLEAN v,BOOLEAN o,BOOLEAN*t)
+{(void)d;(void)v;(void)o;if(t)*t=FALSE;return STATUS_NOT_SUPPORTED;}
+typedef struct { NTSTATUS (*SetVisibilityCore)(BC250_DEVICE*,BOOLEAN,BOOLEAN,BOOLEAN*); } BC250_DISPLAY_OPS;
+static const BC250_DISPLAY_OPS g_test_display_ops={TestOpsVisUnsupported};
+static const BC250_DISPLAY_OPS* Bc250DisplayOpsOf(const BC250_DEVICE*d){(void)d;return &g_test_display_ops;}
 static NTSTATUS DcnVsyncEnable(BC250_DEVICE*,BOOLEAN);
-static long InterlockedExchange(volatile long*p,long v){long old=*p;*p=v;return old;}
-static long InterlockedCompareExchange(volatile long*p,long v,long expected){long old=*p;if(old==expected)*p=v;return old;}
-static long InterlockedIncrement(volatile long*p){return ++*p;}
 static NTSTATUS MockSync(void*h,BOOLEAN(*f)(void*),void*c,ULONG message,BOOLEAN*out)
 {
     (void)h;CHECK(!model.irq && message==0);model.sync_calls++;
@@ -214,7 +229,8 @@ int main(void)
     BC250_DEVICE d={0};BC250_WDDM w={0};DXGKARG_SETVIDPNSOURCEVISIBILITY visible={0};
     ULONG fb[16],before[16];unsigned i,writes,arms;
     const ULONG other=OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_INT_EN_MASK|OTG0_OTG_GLOBAL_SYNC_STATUS__VREADY_INT_EN_MASK;
-    d.Wddm=&w;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.Mmio=&model;d.Framebuffer=fb;d.FramebufferLength=sizeof(fb);d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.SourceVisible=TRUE;
+    d.Wddm=&w;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.DcnCaps=&Bc250DcnCaps201;d.Mmio=&model;d.Framebuffer=fb;d.FramebufferLength=sizeof(fb);d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.SourceVisible=TRUE;
+    Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0u,0u);
     d.Dxgk.DxgkCbSynchronizeExecution=MockSync;d.Dxgk.DxgkCbQueueDpc=MockQueue;
     model.sync=other|ALL_CLEAR;
     color_model.otg0=OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK;   // a running OTG unless a case says otherwise (BD-195)
@@ -223,7 +239,7 @@ int main(void)
     CHECK(model.sync&OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK);
     model.sync|=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
     model.irq=1;CHECK(DcnVsyncInterrupt(&d));model.irq=0;
-    CHECK(d.DcnVsyncTicks==1 && d.DcnVsyncAcked==1 && model.queues==1);
+    CHECK(d.DcnVsyncTicks==1 && d.Otg[0].PendingAckGen==d.Otg[0].RouteGen && model.queues==1);
     CHECK((model.sync&other)==other && d.DcnVsyncArmed==1);
     CHECK(d.DcnVsyncEntryTime>0 && d.DcnVsyncAckTime>d.DcnVsyncEntryTime);
     model.irq=1;
@@ -234,7 +250,7 @@ int main(void)
     model.sync|=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
     TestReadFail=1;CHECK(!DcnVsyncInterrupt(&d) && d.DcnVsyncReadFailed==1);TestReadFail=0;
     d.DcnWriteEnabled=FALSE;CHECK(!DcnVsyncInterrupt(&d) && d.DcnVsyncAckFailed==1);d.DcnWriteEnabled=TRUE;
-    CHECK(d.DcnVsyncTicks==1 && d.DcnVsyncAcked==1 && model.queues==1);
+    CHECK(d.DcnVsyncTicks==1 && d.Otg[0].PendingAckGen==d.Otg[0].RouteGen && model.queues==1);
     model.irq=0;
     CHECK(DcnVsyncEnable(&d,FALSE)==STATUS_SUCCESS);
     CHECK(d.DcnVsyncArmed==0 && !(model.sync&OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK));
@@ -268,6 +284,14 @@ int main(void)
     CHECK(!(model.blank&(OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK |
         OTG0_OTG_BLANK_CONTROL__OTG_CURRENT_BLANK_STATE_MASK)));
     CHECK(memcmp(fb,before,sizeof(fb))==0);
+    // With OTG0 routed to source 1, a source 0 update changes its mask only.
+    Bc250OtgBind(&d.Otg[0],&d.OtgActiveMask,0u,0u,1u);
+    visible.Visible=FALSE;
+    DisplayUpdateSourceVisible(&d,&visible);
+    CHECK(d.SourceVisible && !(d.DisplayLifecycle.TargetVisibleMask & 1ul));
+    Bc250OtgBind(&d.Otg[0],&d.OtgActiveMask,0u,0u,0u);
+    visible.Visible=TRUE;
+    DisplayUpdateSourceVisible(&d,&visible);
     // Already-visible positive path samples hardware and avoids redundant writes.
     writes=model.writes;CHECK(DcnSetVisibility(&d,TRUE)==STATUS_SUCCESS);CHECK(model.writes==writes);
     // BD-341: a start without a firmware display has no pipe of its own until a runtime mode exists. The OS request
@@ -560,6 +584,75 @@ int main(void)
             CHECK(DcnBeginStartVisibility(&d,&touched)==STATUS_NOT_SUPPORTED && !touched && model.writes==writes_before);
             model.irq=1;CHECK(!DcnVsyncInterrupt(&d) && model.writes==writes_before);model.irq=0;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+        }
+        // Fail-closed EpochInvalidationPending handling on DCN 2.01 ISR, DcnVsyncEnable, and WddmVSyncArm.
+        {
+            LONG oldGen;
+            unsigned queuesBefore, writesBefore;
+            d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+            d.Mmio=&model;d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.DcnVsyncArmed=1;
+            w.Stopping=0;w.VSyncArmed=0;
+            d.Dxgk.DxgkCbSynchronizeExecution=MockSync;model.sync_status=STATUS_SUCCESS;
+            Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0x250001u,0u);
+            oldGen=d.Otg[0].RouteGen;
+            // DcnVsyncInterrupt refuses the ACK token while EpochInvalidationPending != 0, yet it dismissed the
+            // hardware event, so the shared-line answer is "handled" and only the DPC is suppressed.
+            Bc250OtgMarkInvalidationPending(d.Otg,0u);
+            model.sync=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK |
+                       OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_EVENT_OCCURRED_MASK;
+            queuesBefore=model.queues;writesBefore=model.writes;
+            d.DcnVsyncAckNoToken=0;d.DcnVsyncTicks=0;d.DcnVsyncAckTime=0;
+            model.irq=1;CHECK(DcnVsyncInterrupt(&d));model.irq=0;
+            CHECK(model.writes==writesBefore+1 && d.Otg[0].PendingAckGen==0 &&
+                  model.queues==queuesBefore && d.Otg[0].EpochInvalidationPending==1);
+            // The dismissed event leaves its trace: one counted token refusal, no tick, and the ack stamp of
+            // the vblank the driver really did claim.
+            CHECK(d.DcnVsyncAckNoToken==1 && d.DcnVsyncTicks==0 && d.DcnVsyncAckTime>0);
+            // DcnVsyncEnable(TRUE) fails closed on failing sync, preserving pending state.
+            d.DcnVsyncArmed=0;
+            d.Otg[0].PendingAckGen=oldGen;
+            d.Otg[0].LatchedGenToken=5u;
+            model.sync_status=STATUS_UNSUCCESSFUL;
+            CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_UNSUCCESSFUL);
+            CHECK(d.DcnVsyncArmed==0 && d.Otg[0].EpochInvalidationPending==1 &&
+                  d.Otg[0].RouteGen==oldGen && d.Otg[0].PendingAckGen==oldGen && d.Otg[0].LatchedGenToken==5u);
+            // When sync runs, DcnVsyncEnableSynchronized flushes BEFORE MMIO enable (even if MMIO read fails).
+            model.sync_status=STATUS_SUCCESS;
+            TestReadFail=1;
+            CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_DEVICE_NOT_READY);
+            TestReadFail=0;
+            CHECK(d.DcnVsyncArmed==0 && d.Otg[0].EpochInvalidationPending==0 &&
+                  d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
+            // Clean recovery: DcnVsyncEnable(TRUE) flushes pending invalidation and arms hardware VSync.
+            oldGen=d.Otg[0].RouteGen;
+            d.Otg[0].PendingAckGen=oldGen;
+            d.Otg[0].LatchedGenToken=7u;
+            Bc250OtgMarkInvalidationPending(d.Otg,0u);
+            CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_SUCCESS);
+            CHECK(d.DcnVsyncArmed==1 && d.Otg[0].EpochInvalidationPending==0 &&
+                  d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
+            // WddmVSyncArm(TRUE) retries flush even if DcnVsyncArmed is already 1.
+            oldGen=d.Otg[0].RouteGen;
+            d.Otg[0].PendingAckGen=oldGen;
+            d.Otg[0].LatchedGenToken=9u;
+            Bc250OtgMarkInvalidationPending(d.Otg,0u);
+            WddmVSyncArm(&d,TRUE);
+            CHECK(d.DcnVsyncArmed==1 && d.Otg[0].EpochInvalidationPending==0 &&
+                  d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
+            // SW timer branch: WddmVSyncArm(TRUE) blocks arming on failing sync and succeeds on recovery.
+            d.VidPnFlipEnabled=FALSE;w.VSyncArmed=0;
+            oldGen=d.Otg[0].RouteGen;
+            d.Otg[0].PendingAckGen=oldGen;
+            d.Otg[0].LatchedGenToken=11u;
+            Bc250OtgMarkInvalidationPending(d.Otg,0u);
+            model.sync_status=STATUS_UNSUCCESSFUL;
+            WddmVSyncArm(&d,TRUE);
+            CHECK(!w.VSyncArmed && d.Otg[0].EpochInvalidationPending==1 &&
+                  d.Otg[0].RouteGen==oldGen && d.Otg[0].PendingAckGen==oldGen && d.Otg[0].LatchedGenToken==11u);
+            model.sync_status=STATUS_SUCCESS;
+            WddmVSyncArm(&d,TRUE);
+            CHECK(w.VSyncArmed && d.Otg[0].EpochInvalidationPending==0 &&
+                  d.Otg[0].RouteGen!=oldGen && d.Otg[0].PendingAckGen==0 && d.Otg[0].LatchedGenToken==0u);
         }
     }
     printf("display visibility/sync: %u checks, %u failures\n",checks,failures);return failures?1:0;

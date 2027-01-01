@@ -40,10 +40,16 @@ DdiResource::PlanarMapEntry *find_planar_map(DdiResource &resource,UINT baseSub)
 HRESULT dispatch_resource_map(ID3D11DeviceContext &context,DdiResource &resource,UINT subresource,
     D3D10_DDI_MAP type,UINT flags,D3D10DDI_MAPPED_SUBRESOURCE *output) {
     if (output) *output={};
-    if (!resource.object) return D3DDDIERR_DEVICEREMOVED;
     D3D11_MAP mappedType{}; UINT mappedFlags=0;
     HRESULT hr=convert_map(type,flags,mappedType,mappedFlags);
     if (FAILED(hr)) return D3DDDIERR_DEVICEREMOVED;
+    // The CPU owns the DXVA input buffer. It has one subresource and never waits on the engine.
+    if (resource.decoder_bytes) {
+        if (!output || subresource!=0 || !resource.decoder_bytes_size) return D3DDDIERR_DEVICEREMOVED;
+        *output=host_decoder_map(resource);
+        return S_OK;
+    }
+    if (!resource.object) return D3DDDIERR_DEVICEREMOVED;
 
     const bool planar=format_plane_count(resource.format)>1;
     UINT baseSub=subresource,plane=0;
@@ -108,6 +114,7 @@ HRESULT dispatch_resource_map(ID3D11DeviceContext &context,DdiResource &resource
     return S_OK;
 }
 void dispatch_resource_unmap(ID3D11DeviceContext &context,DdiResource &resource,UINT subresource) {
+    if (resource.decoder_bytes) return;
     const bool planar=format_plane_count(resource.format)>1;
     UINT baseSub=subresource,plane=0;
     if (!decode_planar_subresource(resource,subresource,baseSub,plane)) return;
@@ -134,7 +141,7 @@ BC250_UMD_NOINLINE void APIENTRY map(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handl
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
         auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
-        if (!s || !s->object) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing); return; }
+        if (!s || (!s->object && !s->decoder_bytes)) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing); return; }
         const HRESULT hr=dispatch_resource_map(context,*s,subresource,type,flags,output);
         if (FAILED(hr)) {
             if (hr==D3DDDIERR_DEVICEREMOVED) latch_device_lost(owner.bridge());
@@ -146,7 +153,7 @@ BC250_UMD_NOINLINE void APIENTRY unmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE han
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
         auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
-        if (!s || !s->object) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED); return; }
+        if (!s || (!s->object && !s->decoder_bytes)) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED); return; }
         dispatch_resource_unmap(context,*s,subresource);
     });
 }

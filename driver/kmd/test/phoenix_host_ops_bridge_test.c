@@ -852,6 +852,105 @@ static void test_bar5_and_smn_allowlists(void)
     CHECK(Bc250PhxHostAllowBar5Offset(&zeroB5Inv, bar5Legion, 0x34C0u, 0x8E20u, 1) == 0);
     CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x8E20u << 2, 0) == 0);
     CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x10400u + 0x4F0AFBu, 1) == 0);
+
+    /* 4. Exact DMUB seg2 RW/RO allow-list and MMHUBBUB_SOFT_RESET bit-8 guard. */
+    {
+        static const uint32_t kDmubRw[] = {
+            0x0198u, 0x0199u, 0x01A2u,
+            0x01A8u, 0x01A9u, 0x01AAu, 0x01ABu,
+            0x01B0u, 0x01B1u, 0x01B2u, 0x01B3u,
+            0x01BBu, 0x01BCu, 0x01BDu, 0x01BEu, 0x01BFu, 0x01C0u, 0x01C1u, 0x01C2u,
+            0x01D4u, 0x01D5u, 0x01D6u, 0x01D7u, 0x01D8u, 0x01D9u,
+            0x01DAu, 0x01DBu, 0x01DCu, 0x01DDu, 0x01DEu, 0x01DFu,
+            0x01E3u, 0x01EAu, 0x01F1u, 0x01F2u,
+            0x01F6u, 0x01F8u, 0x0200u, 0x0342u
+        };
+        static const uint32_t kDmubRo[] = {
+            0x00CAu, 0x01E4u, 0x01F9u, 0x01CEu,
+            0x01A5u, 0x01A6u, 0x01A7u,
+            0x01ADu, 0x01AEu, 0x01AFu,
+            0x01B5u, 0x01B6u, 0x01B7u, 0x01B8u, 0x01B9u, 0x01BAu
+        };
+        static const uint32_t kDmubDeniedWr[] = {
+            0x0000u, 0x00CAu, 0x017Au,
+            0x017Fu, 0x0180u, 0x0181u, 0x0182u, 0x0183u, 0x0184u, 0x0185u,
+            0x01A5u, 0x01A6u, 0x01A7u, 0x01ACu,
+            0x01ADu, 0x01AEu, 0x01AFu, 0x01B4u,
+            0x01B5u, 0x01B6u, 0x01B7u, 0x01B8u, 0x01B9u, 0x01BAu,
+            0x01CEu, 0x01E4u, 0x01F7u, 0x01F9u,
+            0x0475u, 0x0476u, 0x0477u,
+            0x0600u, 0x0AFFu, 0x2F15u, 0x2F19u, 0x2F1Bu
+        };
+        uint32_t k;
+        NagiPhxInventory harvDmu = mockInv;
+
+        for (k = 0u; k < (uint32_t)(sizeof(kDmubRw) / sizeof(kDmubRw[0])); k++) {
+            CHECK(Bc250PhxHostAllowDmubSeg2Rel(kDmubRw[k], 0) == 1);
+            CHECK(Bc250PhxHostAllowDmubSeg2Rel(kDmubRw[k], 1) == 1);
+            CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x34C0u + kDmubRw[k], 0) == 1);
+            CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x34C0u + kDmubRw[k], 1) == 1);
+        }
+        for (k = 0u; k < (uint32_t)(sizeof(kDmubRo) / sizeof(kDmubRo[0])); k++) {
+            CHECK(Bc250PhxHostAllowDmubSeg2Rel(kDmubRo[k], 0) == 1);
+            CHECK(Bc250PhxHostAllowDmubSeg2Rel(kDmubRo[k], 1) == 0);
+            CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x34C0u + kDmubRo[k], 0) == 1);
+            CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x34C0u + kDmubRo[k], 1) == 0);
+        }
+        for (k = 0u; k < (uint32_t)(sizeof(kDmubDeniedWr) / sizeof(kDmubDeniedWr[0])); k++) {
+            CHECK(Bc250PhxHostAllowDmubSeg2Rel(kDmubDeniedWr[k], 1) == 0);
+            CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x34C0u + kDmubDeniedWr[k], 1) == 0);
+        }
+        /* Mismatched DmuSeg2Dw or harvested DMU must deny DMUB writes. */
+        CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x3500u, 0x34C0u + 0x01F6u, 1) == 0);
+        harvDmu.ip_rows[1].harvest = (uint8_t)NAGI_PHX_HARVEST_HARVESTED;
+        CHECK(Bc250PhxHostAllowBar5Offset(&harvDmu, bar5Mock, 0x34C0u, 0x34C0u + 0x01F6u, 1) == 0);
+
+        /* MMHUBBUB_SOFT_RESET (0x0342) allows toggling bit 8 only. */
+        CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0x00000005u, 0x00000105u) == 1);
+        CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0x00000105u, 0x00000005u) == 1);
+        CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0x00000005u, 0x00000104u) == 0);
+        CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0x00000005u, 0x00000107u) == 0);
+        CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0x00000000u, 0x00000001u) == 0);
+        CHECK(Bc250PhxHostDmubSoftResetWriteAllowed(0xFFFFFFFFu, 0xFFFFFF00u) == 0);
+
+        /* DMUB boot/resume failure classification (fail-closed vs eDP-only fail-soft). */
+        {
+            NagiPhxStatus dmubSt;
+            memset(&dmubSt, 0, sizeof(dmubSt));
+            dmubSt.started = true;
+            dmubSt.gfx_power_state = NAGI_PHX_GFX_POWER_ON;
+
+            /* Clean soft-fail (missing VFCT/FW, cleanly halted timeout) -> STATUS_SUCCESS. */
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 0);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_SUCCESS);
+
+            /* Poisoned same-boot rebind -> STATUS_DEVICE_HARDWARE_ERROR. */
+            dmubSt.same_boot_rebind_forbidden = true;
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            dmubSt.same_boot_rebind_forbidden = false;
+
+            /* Trapped adapter -> STATUS_DEVICE_HARDWARE_ERROR. */
+            dmubSt.trapped = true;
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            dmubSt.trapped = false;
+
+            /* Lost hardware access (D3 / HIBERNATE) -> STATUS_DEVICE_HARDWARE_ERROR. */
+            dmubSt.gfx_power_state = NAGI_PHX_GFX_POWER_D3;
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            dmubSt.gfx_power_state = NAGI_PHX_GFX_POWER_HIBERNATE;
+            CHECK(Bc250PhxDmubFailureIsFatal(&dmubSt) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            dmubSt.gfx_power_state = NAGI_PHX_GFX_POWER_ON;
+
+            /* Status query error or NULL -> fail closed to STATUS_DEVICE_HARDWARE_ERROR. */
+            CHECK(Bc250PhxDmubFailureIsFatal(0) == 1);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_ERR_INVALID, &dmubSt) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+            CHECK(Bc250PhxDmubBootFailureToNtStatus(NAGI_PHX_OK, 0) == BC250_PHX_NTSTATUS_DEVICE_HARDWARE_ERROR);
+        }
+    }
 }
 
 int main(void)

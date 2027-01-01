@@ -52,6 +52,8 @@ static long EnableAux(BC250_DISP_IO* io, unsigned long value)
     return 0;
 }
 
+static long RecoverAux(BC250_DISP_IO* Io);
+
 static long OpenAux(BC250_AUX_SESSION* Session, BC250_DISP_IO* Io, int Enable)
 {
     unsigned long v;
@@ -61,10 +63,20 @@ static long OpenAux(BC250_AUX_SESSION* Session, BC250_DISP_IO* Io, int Enable)
     Session->Open = 0;
     Session->PadModeSet = 0;
     Session->ControlChanged = 0;
+    Session->FirstCleanupStatus = 0;
+    Session->ReleasePending = 0;
+    Session->ReleaseStatus = 0;
     Session->CleanupStatus = 0;
     Session->Transactions = Session->Attempts = Session->Defers = Session->Timeouts = 0;
     Session->Invalid = Session->Nacks = Session->Busy = 0;
     Session->LastStatus = Session->LastReply = Session->LastResult = 0;
+    Session->AuxControl = 0;
+    if (Io->AuxPath && Io->AuxPath->RestoreFailure < 0) {
+        Session->FirstCleanupStatus = Io->AuxPath->RestoreFailure;
+        Session->CleanupStatus = RecoverAux(Io);
+        if (Session->CleanupStatus < 0) return Session->CleanupStatus;
+    }
+    Session->Generation = Io->AuxPath ? Io->AuxPath->Generation : 0;
     TRY(Bc250DispRead(Io, R_CONTROL, &Session->AuxControl));
     TRY(Bc250DispRead(Io, R_DDC_MASK, &Session->DdcMaskBefore));
     TRY(Bc250DispRead(Io, R_AUX_CTRL5, &Session->AuxCtrl5Before));
@@ -72,7 +84,7 @@ static long OpenAux(BC250_AUX_SESSION* Session, BC250_DISP_IO* Io, int Enable)
     // reads the EDID itself, so an enabled engine is the expected state; anything else is a refusal to log.
     if (!(Session->AuxControl & DP_AUX0_AUX_CONTROL__AUX_EN_MASK) && !Enable) return BC250_DISP_STATUS_MISMATCH;
     TRY(Bc250DispRead(Io,R_ARB,&v));
-    if (Bc250DispGet(v,DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK)==DMCU_CAN_ACCESS_AUX)
+    if (Bc250DispGet(v,DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK)>=DMCU_CAN_ACCESS_AUX)
         return BC250_DISP_STATUS_BUSY;
     // Record the cleanup obligation before the first attempted write. A failed
     // callback can mean a posted write followed by a failed readback.
@@ -104,52 +116,141 @@ long Bc250AuxOpen(BC250_AUX_SESSION* Session, BC250_DISP_IO* Io)
 long Bc250AuxOpenForDetection(BC250_AUX_SESSION* Session, BC250_DISP_IO* Io)
 { return OpenAux(Session,Io,1); }
 
-// Not in Linux, which leaves the pad in AUX mode: the next owner (Basic Display, the firmware after a restart) finds
-// the two named bits as the firmware left them. Every other bit of both registers is written back as read.
+// Only a requested software grant can need a release. An unsuccessful write
+// may have reached the engine. A retry samples the current owner and request.
+static long ReleaseGrant(BC250_DISP_IO* io, int* Pending)
+{
+    unsigned long v, owner;
+    long s;
+
+    if (!*Pending) return BC250_DISP_STATUS_SUCCESS;
+    TRY(Bc250DispRead(io, R_ARB, &v));
+    owner = Bc250DispGet(v, DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK);
+    if (owner >= DMCU_CAN_ACCESS_AUX) return BC250_DISP_STATUS_BUSY;
+    if (owner == SW_CAN_ACCESS_AUX || (v & DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK)) {
+        v &= ~DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK;
+        s = Bc250DispWrite(io, R_ARB, v | DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG_MASK);
+        if (s < 0) return s;
+    }
+    *Pending = 0;
+    return BC250_DISP_STATUS_SUCCESS;
+}
+
+static BC250_AUX_RESTORE SavedState(const BC250_AUX_SESSION* Session)
+{
+    BC250_AUX_RESTORE state;
+    state.AuxCtrl5 = Session->AuxCtrl5Before & DC_GPIO_AUX_CTRL_5__DDC_PAD1_I2CMODE_MASK;
+    state.Control = Session->AuxControl & (DP_AUX0_AUX_CONTROL__AUX_EN_MASK | DP_AUX0_AUX_CONTROL__AUX_RESET_MASK);
+    state.ReleasePending = Session->ReleasePending;
+    state.RestoreI2c = 1;
+    state.RestorePad = Session->PadModeSet;
+    state.RestoreControl = Session->ControlChanged;
+    return state;
+}
+
+static void FinishGrant(BC250_AUX_SESSION* Session)
+{
+    BC250_AUX_PATH* path = Session->Io->AuxPath;
+    long s = ReleaseGrant(Session->Io, &Session->ReleasePending);
+    if (s >= 0) return;
+    if (Session->ReleaseStatus >= 0) Session->ReleaseStatus = s;
+    // One immediate retry. A failed transfer must not start another transaction.
+    s = ReleaseGrant(Session->Io, &Session->ReleasePending);
+    if (s < 0 && path) {
+        path->RestoreFailure = Session->ReleaseStatus;
+        path->Pending = SavedState(Session);
+    }
+}
+
+// Read the owner immediately before each write. Do not replay a whole
+// register, a completed step or a previous owner's callbacks.
+static long RestoreField(BC250_DISP_IO* Io, unsigned long Offset, unsigned long Mask, unsigned long Bits)
+{
+    unsigned long v, arb;
+    TRY(Bc250DispRead(Io, Offset, &v));
+    TRY(Bc250DispRead(Io, R_ARB, &arb));
+    if (Bc250DispGet(arb, DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK) >= DMCU_CAN_ACCESS_AUX ||
+        (arb & DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK)) return BC250_DISP_STATUS_BUSY;
+    return Bc250DispWrite(Io, Offset, (v & ~Mask) | (Bits & Mask));
+}
+
+// One bounded pass. A callback can fail after posting a write.
+// On retry take a new sample and change only the requested bits.
+static long RestoreAux(BC250_DISP_IO* Io, BC250_AUX_RESTORE* State)
+{
+    TRY(ReleaseGrant(Io, &State->ReleasePending));
+    if (State->RestoreI2c) {
+        TRY(RestoreField(Io, R_AUX_CTRL5, DC_GPIO_AUX_CTRL_5__DDC_PAD1_I2CMODE_MASK, State->AuxCtrl5));
+        State->RestoreI2c = 0;
+    }
+    if (State->RestorePad) {
+        TRY(RestoreField(Io, R_DDC_MASK, DC_GPIO_DDC1_MASK__AUX_PAD1_MODE_MASK, 0));
+        State->RestorePad = 0;
+    }
+    if (State->RestoreControl) {
+        TRY(RestoreField(Io, R_CONTROL, DP_AUX0_AUX_CONTROL__AUX_EN_MASK | DP_AUX0_AUX_CONTROL__AUX_RESET_MASK,
+                         State->Control));
+        State->RestoreControl = 0;
+    }
+    return BC250_DISP_STATUS_SUCCESS;
+}
+
+static long RecoverAux(BC250_DISP_IO* Io)
+{
+    BC250_AUX_PATH* path = Io->AuxPath;
+    if (!path->Pending.RestoreI2c && !path->Pending.RestorePad && !path->Pending.RestoreControl)
+        return path->RestoreFailure;
+    TRY(RestoreAux(Io, &path->Pending));
+    Bc250AuxPathReset(path); // retire the old session even when the next Open fails
+    return BC250_DISP_STATUS_SUCCESS;
+}
+
 long Bc250AuxClose(BC250_AUX_SESSION* Session)
 {
     BC250_DISP_IO* io = Session->Io;
-    long first = BC250_DISP_STATUS_SUCCESS, s;
+    BC250_AUX_PATH* path;
+    long s;
 
-    if (!Session->Open) return BC250_DISP_STATUS_SUCCESS;
-    s = Bc250DispUpdate(io, R_AUX_CTRL5, DC_GPIO_AUX_CTRL_5__DDC_PAD1_I2CMODE_MASK, Session->AuxCtrl5Before);
-    if (s < 0) first = s;
-    if (Session->PadModeSet) {
-        s = Bc250DispUpdate(io, R_DDC_MASK, DC_GPIO_DDC1_MASK__AUX_PAD1_MODE_MASK, 0);
-        if (s < 0 && first >= 0) first = s;
+    if (!Session->Open) return Session->CleanupStatus;
+    path = io->AuxPath;
+    if (path && Session->Generation != path->Generation) {
+        // Power loss or recovery by another caller retired this session.
+        s = BC250_DISP_STATUS_SUCCESS;
+    } else if (path && path->RestoreFailure < 0) {
+        s = RecoverAux(io);
+        Session->ReleasePending = path->Pending.ReleasePending;
+    } else {
+        BC250_AUX_RESTORE state = SavedState(Session);
+        s = RestoreAux(io, &state);
+        Session->ReleasePending = state.ReleasePending;
+        if (s < 0 && path) {
+            path->RestoreFailure = s;
+            path->Pending = state;
+        }
     }
-    if (Session->ControlChanged) {
-        s=Bc250DispUpdate(io,R_CONTROL,DP_AUX0_AUX_CONTROL__AUX_EN_MASK | DP_AUX0_AUX_CONTROL__AUX_RESET_MASK,
-            Session->AuxControl);
-        if (s<0 && first>=0) first=s;
-    }
-    Session->CleanupStatus=first;
-    if (first>=0) Session->Open=0; // failed cleanup can be retried while the owner holds the session
-    return first;
+    if (s < 0 && Session->FirstCleanupStatus >= 0) Session->FirstCleanupStatus = s;
+    Session->CleanupStatus = s;
+    if (s >= 0) Session->Open = Session->ReleasePending = 0;
+    return s;
 }
 
 // acquire_engine without the enable branch (Bc250AuxOpen checked AUX_EN): refuse when the DMCU holds the engine,
 // request it for software, and require the grant.
-static unsigned long Acquire(BC250_DISP_IO* Io)
+static unsigned long Acquire(BC250_AUX_SESSION* Session)
 {
+    BC250_DISP_IO* Io = Session->Io;
     unsigned long v;
     if (Bc250DispRead(Io, R_ARB, &v) < 0) return BC250_AUX_REGISTER;
-    if (Bc250DispGet(v, DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK) == DMCU_CAN_ACCESS_AUX)
+    if (Bc250DispGet(v, DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK) >= DMCU_CAN_ACCESS_AUX)
         return BC250_AUX_ENGINE_BUSY;
-    if (Bc250DispUpdate(Io, R_ARB, DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK,
-                        DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK) < 0) return BC250_AUX_REGISTER;
+    // The request can be posted even if the write or grant readback fails.
+    Session->ReleasePending = 1;
+    v &= ~DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG_MASK;
+    if (Bc250DispWrite(Io, R_ARB, v | DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK) < 0)
+        return BC250_AUX_REGISTER;
     if (Bc250DispRead(Io, R_ARB, &v) < 0) return BC250_AUX_REGISTER;
     return Bc250DispGet(v, DP_AUX0_AUX_ARB_CONTROL__AUX_REG_RW_CNTL_STATUS_MASK) == SW_CAN_ACCESS_AUX
         ? BC250_AUX_OK : BC250_AUX_ENGINE_BUSY;
-}
-
-// release_engine: AUX_SW_DONE_USING_AUX_REG 1, AUX_SW_USE_AUX_REG_REQ 0.
-static void Release(BC250_DISP_IO* Io)
-{
-    (void)Bc250DispUpdate(Io, R_ARB,
-                          DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG_MASK |
-                          DP_AUX0_AUX_ARB_CONTROL__AUX_SW_USE_AUX_REG_REQ_MASK,
-                          DP_AUX0_AUX_ARB_CONTROL__AUX_SW_DONE_USING_AUX_REG_MASK);
 }
 
 // REG_WAIT(AUX_SW_STATUS, AUX_SW_DONE, Want, 10, ...): poll in BC250_AUX_POLL_US stalls, at most
@@ -249,6 +350,27 @@ static long Attempt(BC250_AUX_SESSION* Session, unsigned long Action, unsigned l
     return BC250_DISP_STATUS_SUCCESS;
 }
 
+// A retry needs a fresh grant. A failed acquisition finishes its own cleanup.
+static long BeginAttempt(BC250_AUX_SESSION* Session, BC250_DISP_IO* Io)
+{
+    unsigned long result;
+    Session->LastStatus = Session->LastReply = 0;
+    Session->LastResult = BC250_AUX_REGISTER;
+    if (Session->ReleasePending || Session->CleanupStatus < 0 ||
+        (Io->AuxPath && (Io->AuxPath->RestoreFailure < 0 || Session->Generation != Io->AuxPath->Generation)))
+        return BC250_DISP_STATUS_DEVICE;
+    result = Acquire(Session);
+    if (result == BC250_AUX_OK) return BC250_DISP_STATUS_SUCCESS;
+    FinishGrant(Session);
+    Session->LastReply = 0;
+    Session->LastResult = result;
+    if (result == BC250_AUX_ENGINE_BUSY) {
+        Session->Busy++;
+        return BC250_DISP_STATUS_BUSY;
+    }
+    return BC250_DISP_STATUS_DEVICE;
+}
+
 long Bc250AuxTransfer(BC250_AUX_SESSION* Session, unsigned long Action, unsigned long Address, unsigned char* Data,
                       unsigned long Length, unsigned long* Got)
 {
@@ -262,15 +384,10 @@ long Bc250AuxTransfer(BC250_AUX_SESSION* Session, unsigned long Action, unsigned
         return BC250_DISP_STATUS_INVALID;
     Session->Transactions++;
     for (;;) {
-        result = Acquire(io);
-        if (result != BC250_AUX_OK) {
-            Session->LastResult = result;
-            if (result == BC250_AUX_ENGINE_BUSY) { Session->Busy++; Release(io); return BC250_DISP_STATUS_BUSY; }
-            return BC250_DISP_STATUS_DEVICE;
-        }
+        TRY(BeginAttempt(Session, io));
         s = Attempt(Session, Action, Address, Data, Length, isWrite, &result, &reply, &got);
-        Release(io);
-        Session->LastResult = result;
+        FinishGrant(Session);
+        Session->LastResult = s < 0 ? BC250_AUX_REGISTER : result;
         Session->LastReply = reply;
         if (s < 0) return s;
         switch (result) {
@@ -304,7 +421,10 @@ long Bc250AuxDpcdRead(BC250_AUX_SESSION* Session, unsigned long Address, unsigne
     while (done < Length) {
         unsigned long n = Length - done > BC250_AUX_MAX_PAYLOAD ? BC250_AUX_MAX_PAYLOAD : Length - done;
         TRY(Bc250AuxTransfer(Session, BC250_AUX_DP_READ, Address + done, Data + done, n, &got));
-        if (got == 0) return BC250_DISP_STATUS_DEVICE;
+        if (got == 0) {
+            Session->LastResult = BC250_AUX_INVALID_REPLY;
+            return BC250_DISP_STATUS_DEVICE;
+        }
         done += got;                            // a short reply is followed by a request for the rest
     }
     return BC250_DISP_STATUS_SUCCESS;
@@ -343,13 +463,21 @@ static long ReadBlock(BC250_AUX_SESSION* Session, unsigned long Block, unsigned 
                                                                                  : BC250_EDID_BLOCK - done;
         s = Bc250AuxTransfer(Session, BC250_AUX_I2C_READ_MOT, BC250_AUX_EDID_ADDRESS, Out + done, n, &got);
         if (s < 0) break;
-        if (got == 0) { s = BC250_DISP_STATUS_DEVICE; break; }
+        if (got == 0) {
+            Session->LastResult = BC250_AUX_INVALID_REPLY;
+            s = BC250_DISP_STATUS_DEVICE;
+            break;
+        }
         done += got;                            // an I2C read may come back short: the next request continues
     }
     // The stop, also after a failed read, so the sink's I2C state machine is not left mid-transfer.
     {
+        unsigned long result = Session->LastResult, reply = Session->LastReply, status = Session->LastStatus;
         long stop = Bc250AuxTransfer(Session, BC250_AUX_I2C_READ, BC250_AUX_EDID_ADDRESS, 0, 0, &got);
-        if (s >= 0) s = stop;
+        if (s >= 0) return stop;
+        Session->LastResult = result;
+        Session->LastReply = reply;
+        Session->LastStatus = status;
     }
     return s;
 }

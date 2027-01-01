@@ -1,0 +1,15 @@
+4026532930     86.804 wddm summary: SetVidPnSourceAddress            1801  first at 861
+4026532934     86.806 wddm summary: adapter info type  15       1  first at 346
+4026532942     86.806 wddm summary: adapter info type  16       1  first at 359
+4026533032     86.806 wddm summary: flip flags mode/immediate/shared-transition/independent 0/722/4/1444, redirected presents 0
+4026533033     86.806 wddm summary: plane formats 1, flips argb8888/abgr8888/abgr2101010 1801/0/0, changes 0 refused 0
+4026533035     86.806 wddm summary: MPO3 flips 1801 failed 0 kept 0 empty 0 refused 0 converted 0 post-presents 0
+4026533036     86.806 wddm summary: MPO3 reports 2308 without a plane 0, flips with odd planes 0 retried 0, checks 1 ok 1
+4026533037     86.806 wddm summary: MPO3 frame time mode 1079 fixed 0 (last 0) variable 722 (none given 722), no-tearing 0
+4026533038     86.806 wddm summary: VRR armed 1 lines 1100-2291 now 1100-1100
+4026533039     86.806 wddm summary: MPO3 check no count/src/layer/geom/rot/flags 0/0/0/0/0/0
+4026533040     86.806 wddm summary: MPO3 check no blend/color/post/scanout/gate 0/0/0/0/0
+log lines 1074
+   406      1.412 wddm: display UpdateMonitorLinkInfo call 1 detail 0x0 -> 0x00000000
+   484      1.578 connector-link: enabled generation 1 protocol 3 1920x1080 pitch 7680 pixel 228800 kHz lanes 4 rate 0
+   485      1.578 connector-link: commit generation 1 attempts 1 completed 1 refused 0 active 1 status 00000000

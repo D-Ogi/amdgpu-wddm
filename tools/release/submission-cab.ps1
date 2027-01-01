@@ -4,7 +4,10 @@
 # No certificate, private key, registry or device operation here.
 function New-DriverSubmissionCab {
     param([Parameter(Mandatory)][string]$DriverDirectory, [Parameter(Mandatory)][string]$Destination,
-        [Parameter(Mandatory)][string]$KmdPdb, [Parameter(Mandatory)][string]$PdbReader)
+        [Parameter(Mandatory)][string]$KmdPdb, [Parameter(Mandatory)][string]$PdbReader,
+        [string]$FamilyId = 'cyan-skillfish', [string]$InfName = '', [string]$CatName = '')
+    if (-not $InfName) { $InfName = Get-DriverStoreFamilyInfDefault $FamilyId }
+    if (-not $CatName) { $CatName = [IO.Path]::ChangeExtension($InfName, '.cat') }
     $source = [IO.Path]::GetFullPath($DriverDirectory).TrimEnd('\')
     $out = [IO.Path]::GetFullPath($Destination)
     $symbols = [IO.Path]::GetFullPath($KmdPdb)
@@ -19,19 +22,23 @@ function New-DriverSubmissionCab {
         (Join-Path $PSScriptRoot 'check_pdb.py'), '--image', (Join-Path $source 'bc250kmd.sys'),
         '--pdb', $symbols, '--reader', $PdbReader) -TimeoutSeconds 90
     if ($pdbCheck.code -ne 0) { throw $pdbCheck.text }
-    foreach ($required in 'bc250kmd.inf','bc250kmd.cat','bc250kmd.sys','amdgpu-state.bin') {
+    foreach ($required in $InfName,$CatName,'bc250kmd.sys','amdgpu-state.bin') {
         if (-not (Test-Path -LiteralPath (Join-Path $source $required) -PathType Leaf)) { throw "incomplete submission: $required" }
     }
     $entries = @(Get-ChildItem -LiteralPath $source -Recurse -Force)
     if (@($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) { throw 'submission contains a reparse point' }
     $files = @($entries | Where-Object { -not $_.PSIsContainer })
+    $infsInDir = @($files | Where-Object { $_.Extension -ieq '.inf' })
+    if ($infsInDir.Count -ne 1 -or $infsInDir[0].Name -cne $InfName) {
+        throw "submission CAB must contain exactly one INF ($InfName); found $($infsInDir.Name -join ', ')"
+    }
     $relative = @($files | ForEach-Object { $_.FullName.Substring($source.Length + 1) })
     if (@($files | Where-Object { $_.Extension -notin '.inf','.cat','.sys','.dll','.exe','.json','.config','.bin' }).Count) {
         throw 'submission driver folder contains a non-driver file'
     }
-    $firmwareNames = @(Get-DriverStoreFirmwareNames)
+    $firmwareNames = @(Get-DriverStoreFirmwareNames -FamilyId $FamilyId)
     foreach ($required in $firmwareNames) { if ($relative -notcontains $required) { throw "submission lacks pinned firmware $required" } }
-    Test-DriverCatalogMembers $source @($relative | Where-Object { $_ -ine 'bc250kmd.cat' })
+    Test-DriverCatalogMembers -Directory $source -Names @($relative | Where-Object { $_ -ine $CatName }) -CatName $CatName
     $parent = Split-Path $out
     [void][IO.Directory]::CreateDirectory($parent)
     $work = Join-Path $parent ('cab-work-' + [Guid]::NewGuid().ToString('N'))
@@ -72,9 +79,9 @@ function New-DriverSubmissionCab {
                 throw "submission CAB did not preserve $r"
             }
         }
-        Test-DriverCatalogMembers $inside @($relative | Where-Object { $_ -ine 'bc250kmd.cat' })
+        Test-DriverCatalogMembers -Directory $inside -Names @($relative | Where-Object { $_ -ine $CatName }) -CatName $CatName
         [IO.File]::Move($cab, $out)
-        Write-Host "Unsigned Partner Center CAB: $out ($($files.Count) driver files including the catalog, plus matching PDB). Sign the CAB with EV before submission."
+        Write-Host "Unsigned Partner Center CAB ($FamilyId / $InfName): $out ($($files.Count) driver files including $CatName, plus matching PDB). Sign the CAB with EV before submission."
     } finally {
         # This operation owns only a fresh child of the chosen output directory.
         $resolvedWork = [IO.Path]::GetFullPath($work)

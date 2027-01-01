@@ -1,0 +1,35 @@
+{
+  "scope": "service",
+  "read": "DriverEntry",
+  "type": "REG_DWORD",
+  "groups": {
+    "all": [
+      "DpmGovernorMode",
+      "DwmForceCpu",
+      "DwmUseDxvk",
+      "EnableHardwarePointer",
+      "LargePagesSmallCarveout",
+      "SystemPages64K",
+      "SystemSizes64K"
+    ],
+    "lab": [
+      "EnableVcn",
+      "LabAccessRecord",
+      "LabAllocLogMiB",
+      "LabComposeWindows",
+      "LabCpuRevertFault",
+      "LabCpuVisibleOnDemand",
+      "LabGdiHwAccel",
+      "LabGfxHang",
+      "LabPagingHang",
+      "LabPowerDownFault",
+      "LabQueueReset",
+      "LabScaledPlane",
+      "LabSharedV1Local",
+      "PagingBoundaryMode"
+    ]
+  },
+  "defaults_v2": [
+    "LabAccessRecord"
+  ]
+}

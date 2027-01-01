@@ -49,6 +49,7 @@ typedef struct _DCN_CURSOR {
     BOOLEAN Visible;                    // the last SetPointerPosition's Visible
     BOOLEAN SwitchOpen;                 // the last change of surface may not be latched yet
     BC250_CURSOR_PIPE Pipe;
+    ULONG BoundSource;                  // VidPnSourceId bound to this hardware cursor pipe
     BC250_CURSOR_IMAGE Image;
     ULONG ImageAngle, ImageWidth, ImageHeight, XHot, YHot;
     ULONG Current;                      // the surface the registers name
@@ -64,6 +65,11 @@ typedef struct _DCN_CURSOR {
 static DCN_CURSOR* CursorOf(_In_opt_ const BC250_DEVICE* Device)
 {
     return Device ? (DCN_CURSOR*)Device->Cursor : NULL;
+}
+
+static ULONG CursorSourceCount(_In_ const BC250_DEVICE* Device)
+{
+    return (ULONG)Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Sources;
 }
 
 static BOOLEAN CursorLogLine(_Inout_ DCN_CURSOR* c)
@@ -477,10 +483,27 @@ void DcnCursorRelease(_Inout_ BC250_DEVICE* Device)
 void DcnCursorOffQuiet(_Inout_ BC250_DEVICE* Device)
 {
     const DCN_CURSOR* c = CursorOf(Device);
+    ULONG pipeMask, k;
     if (!c || Device->Mmio == NULL || !CursorExitWrites(Device, c)) return;
+    if (Bc250DisplayZeroMmioBlocked(InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0),
+                                    Device->DisplayLifecycle.AccessLostFence, 0))
+        return;
+    pipeMask = Bc250DisplayLifecycleActivePipeMask(
+        (ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0), BC250_OTG_COUNT);
     (void)CursorLock(Device, FALSE);
-    (void)CursorUpdate(Device, BC250_REG_DMU_CURSOR0_0_CURSOR_CONTROL, CURSOR0_0_CURSOR_CONTROL__CURSOR_ENABLE_MASK, 0);
-    (void)CursorUpdate(Device, BC250_REG_DMU_CNVC_CUR0_CURSOR0_CONTROL, CNVC_CUR0_CURSOR0_CONTROL__CUR0_ENABLE_MASK, 0);
+    for (k = 0u; k < BC250_OTG_COUNT; k++) {
+        ULONG regHubp = BC250_REG_DMU_CURSOR0_0_CURSOR_CONTROL;
+        ULONG regCnvc = BC250_REG_DMU_CNVC_CUR0_CURSOR0_CONTROL;
+        if ((pipeMask & (1ul << k)) == 0ul) continue;
+#ifdef BC250_TEST_CURSOR_PIPE_REGS
+        if (!BC250_TEST_CURSOR_PIPE_REGS(k, &regHubp, &regCnvc)) continue;
+#else
+        /* DCN 2.01 hardware currently allowlists pipe 0 only; extra pipes enable when multi-pipe MMIO allowlist lands. */
+        if (k != 0u) continue;
+#endif
+        (void)CursorUpdate(Device, regHubp, CURSOR0_0_CURSOR_CONTROL__CURSOR_ENABLE_MASK, 0);
+        (void)CursorUpdate(Device, regCnvc, CNVC_CUR0_CURSOR0_CONTROL__CUR0_ENABLE_MASK, 0);
+    }
 }
 
 // ---- the pipe (connector_link.c, modeset.c, display.c) ---------------------------------------------------------------
@@ -497,6 +520,34 @@ void DcnCursorPipeGone(_Inout_ BC250_DEVICE* Device)
     c->Ready = FALSE;
     CursorOffLocked(Device, c);
     KeReleaseSpinLock(&c->Lock, irql);
+}
+
+// Write the inherited pipe's two cursor TTU words (hubp2 program_deadline) after range-checking each field. Lock held.
+static NTSTATUS CursorWriteTtuLocked(_In_ const BC250_DEVICE* Device, _Inout_ DCN_CURSOR* c,
+    _In_ const BC250_CURSOR_PIPE* Pipe)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    if (Pipe->Delivery > HUBPREQ0_DCN_CUR0_TTU_CNTL0__REFCYC_PER_REQ_DELIVERY_MASK ||
+        Pipe->DeliveryPre > HUBPREQ0_DCN_CUR0_TTU_CNTL1__REFCYC_PER_REQ_DELIVERY_PRE_MASK ||
+        Pipe->QosLevelFixed > 0xFu || Pipe->QosRampDisable > 1u) return STATUS_INVALID_PARAMETER;
+    status = MmioDcnWriteEx(Device, BC250_REG_DMU_HUBPREQ0_DCN_CUR0_TTU_CNTL0,
+        Bc250DispField(HUBPREQ0_DCN_CUR0_TTU_CNTL0__REFCYC_PER_REQ_DELIVERY_MASK, Pipe->Delivery) |
+        Bc250DispField(HUBPREQ0_DCN_CUR0_TTU_CNTL0__QoS_LEVEL_FIXED_MASK, Pipe->QosLevelFixed) |
+        Bc250DispField(HUBPREQ0_DCN_CUR0_TTU_CNTL0__QoS_RAMP_DISABLE_MASK, Pipe->QosRampDisable), TRUE);
+    if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_HUBPREQ0_DCN_CUR0_TTU_CNTL1,
+        Bc250DispField(HUBPREQ0_DCN_CUR0_TTU_CNTL1__REFCYC_PER_REQ_DELIVERY_PRE_MASK, Pipe->DeliveryPre), TRUE);
+    if (NT_SUCCESS(status)) InterlockedIncrement(&c->TtuWrites);
+    return status;
+}
+
+// Rebinding the hardware cursor pipe to a different VidPn source clears the old source's cached shape and position
+// so the previous source's pointer cannot leak onto the newly bound source. ShapeLock and Lock held.
+static void CursorResetSourceStateLocked(_Inout_ DCN_CURSOR* c)
+{
+    c->ShapeValid = FALSE;
+    c->Visible = FALSE;
+    c->X = 0;
+    c->Y = 0;
 }
 
 // A pipe is on the screen with a cursor in its plan. The connector calls this at the end of a successful Apply and for
@@ -516,20 +567,11 @@ void DcnCursorPipeReady(_Inout_ BC250_DEVICE* Device, _In_ const BC250_CURSOR_PI
     c->Ready = FALSE;
     CursorOffLocked(Device, c);
     if (!c->Stopped && Pipe->CursorWidth >= BC250_CURSOR_MAX_SIZE && Pipe->RefClockKhz && Pipe->PixelClockKhz) {
-        if (Pipe->WriteTtu) {
-            if (Pipe->Delivery > HUBPREQ0_DCN_CUR0_TTU_CNTL0__REFCYC_PER_REQ_DELIVERY_MASK ||
-                Pipe->DeliveryPre > HUBPREQ0_DCN_CUR0_TTU_CNTL1__REFCYC_PER_REQ_DELIVERY_PRE_MASK ||
-                Pipe->QosLevelFixed > 0xFu || Pipe->QosRampDisable > 1u) status = STATUS_INVALID_PARAMETER;
-            if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_HUBPREQ0_DCN_CUR0_TTU_CNTL0,
-                Bc250DispField(HUBPREQ0_DCN_CUR0_TTU_CNTL0__REFCYC_PER_REQ_DELIVERY_MASK, Pipe->Delivery) |
-                Bc250DispField(HUBPREQ0_DCN_CUR0_TTU_CNTL0__QoS_LEVEL_FIXED_MASK, Pipe->QosLevelFixed) |
-                Bc250DispField(HUBPREQ0_DCN_CUR0_TTU_CNTL0__QoS_RAMP_DISABLE_MASK, Pipe->QosRampDisable), TRUE);
-            if (NT_SUCCESS(status)) status = MmioDcnWriteEx(Device, BC250_REG_DMU_HUBPREQ0_DCN_CUR0_TTU_CNTL1,
-                Bc250DispField(HUBPREQ0_DCN_CUR0_TTU_CNTL1__REFCYC_PER_REQ_DELIVERY_PRE_MASK, Pipe->DeliveryPre), TRUE);
-            if (NT_SUCCESS(status)) InterlockedIncrement(&c->TtuWrites);
-        }
+        if (Pipe->WriteTtu) status = CursorWriteTtuLocked(Device, c, Pipe);
         if (NT_SUCCESS(status)) {
+            if (c->BoundSource != Pipe->SourceId) CursorResetSourceStateLocked(c);
             c->Pipe = *Pipe;
+            c->BoundSource = Pipe->SourceId;
             c->Ready = TRUE;
             c->EverReady = TRUE;
             c->ImageValid = FALSE;      // drawn again below, for this pipe's rotation
@@ -611,12 +653,12 @@ NTSTATUS DcnCursorSetShape(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETP
     unsigned int verdict, bytes;
     ULONG surface = 0;
     NTSTATUS status = STATUS_SUCCESS;
-    BOOLEAN ready = FALSE, expected = FALSE;
+    BOOLEAN ready = FALSE, expected = FALSE, bound = FALSE;
     KIRQL irql;
 
     RtlZeroMemory(&image, sizeof(image));
     if (!Device || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) || !c || !Arg) return STATUS_NOT_SUPPORTED;
-    if (Arg->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
+    if (Arg->VidPnSourceId >= CursorSourceCount(Device)) return STATUS_INVALID_PARAMETER;
     in.Flags = Arg->Flags.Value;
     in.Width = Arg->Width;
     in.Height = Arg->Height;
@@ -628,9 +670,14 @@ NTSTATUS DcnCursorSetShape(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETP
     if (verdict == BC250_CURSOR_SHAPE_OK) {
         ExAcquireFastMutex(&c->ShapeLock);
         KeAcquireSpinLock(&c->Lock, &irql);
+        bound = Arg->VidPnSourceId == c->BoundSource;
         ready = c->Ready && !c->Stopped;
         expected = CursorExpectedLocked(Device, c);
         KeReleaseSpinLock(&c->Lock, irql);
+        if (!bound) {
+            ExReleaseFastMutex(&c->ShapeLock);
+            return STATUS_NOT_SUPPORTED;
+        }
         if (ready || expected) {
             bytes = Bc250CursorShapeBytes(&in);
             RtlCopyMemory(c->Raw, in.Pixels, bytes);
@@ -667,9 +714,14 @@ NTSTATUS DcnCursorSetPosition(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_S
     DCN_CURSOR* c = CursorOf(Device);
     NTSTATUS status = STATUS_SUCCESS;
     KIRQL irql;
-    if (!Device || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) || !c || !Arg || Arg->VidPnSourceId != 0)
+    if (!Device || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) || !c || !Arg ||
+        Arg->VidPnSourceId >= CursorSourceCount(Device))
         return STATUS_SUCCESS;
     KeAcquireSpinLock(&c->Lock, &irql);
+    if (Arg->VidPnSourceId != c->BoundSource) {
+        KeReleaseSpinLock(&c->Lock, irql);
+        return STATUS_SUCCESS;
+    }
     c->Visible = Arg->Flags.Visible != 0;
     if (c->Visible) { c->X = Arg->X; c->Y = Arg->Y; }
     if (c->Ready && !c->Stopped && c->ImageValid) status = CursorBatch(Device, c, FALSE, c->Current);

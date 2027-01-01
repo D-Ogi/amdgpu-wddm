@@ -100,8 +100,13 @@ VkImageUsageFlags describedUsage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_COLOR
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 unsigned imageWraps=0,bufferWraps=0,waits=0,releases=0; HRESULT waitResult=S_OK; ULONG remainingRefs=0;
 int engineIdentity;
+static UINT decoderDescriptions=0;
 HRESULT describe_image(void *engine,const D3D11_TEXTURE2D_DESC1 *d,VkImageCreateInfo *i) {
     check(engine==&engineIdentity,"engine pointer");
+    if (d->BindFlags&D3D11_BIND_DECODER) {
+        ++decoderDescriptions;
+        check((d->BindFlags&kEngineDecoderTextureBind)==kEngineDecoderTextureBind,"decoder engine description");
+    }
     *i={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; i->pNext=&formatList; i->flags=VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     i->imageType=VK_IMAGE_TYPE_2D; i->format=describedFormat; i->extent={d->Width,d->Height,1};
     i->mipLevels=d->MipLevels; i->arrayLayers=d->ArraySize; i->samples=VK_SAMPLE_COUNT_1_BIT;
@@ -334,6 +339,24 @@ int main() {
               is(why,BC250_SR_WHY_LAYOUT),"NV12 plane1 offset change mismatches");
         layoutSalt=0;
         destroy_engine_resource(device,dispatch,nv12Res);
+        // The extra view flags are local on both sides of a shared decoder array.
+        memoryRequirements.size=131072;
+        nv12.texture.ArraySize=2;
+        nv12.texture.CPUAccessFlags=0;
+        nv12.texture.BindFlags=D3D11_BIND_DECODER|D3D11_BIND_SHADER_RESOURCE;
+        const UINT requested=nv12.texture.BindFlags;
+        RuntimeEngineResource arrayCreator{},arrayOpener{};
+        check(prepare_engine_resource(runtime,device,dispatch,nv12,arrayCreator,&why)==S_OK,"decoder array create");
+        check(arrayCreator.record.BindFlags==requested && arrayCreator.desc.texture.BindFlags==requested,
+              "decoder array creator record");
+        check(match_engine_resource(runtime,device,dispatch,arrayCreator.record,memoryRequirements.size,arrayOpener,&why)==S_OK,
+              "decoder array open");
+        check(arrayOpener.record.BindFlags==requested && arrayOpener.desc.texture.BindFlags==requested,
+              "decoder array opener record");
+        check(decoderDescriptions==2,"both engine descriptions include decoder access");
+        destroy_engine_resource(device,dispatch,arrayOpener);
+        destroy_engine_resource(device,dispatch,arrayCreator);
+        memoryRequirements.size=98304;
         describedFormat=VK_FORMAT_R8G8B8A8_UNORM;
     }
 

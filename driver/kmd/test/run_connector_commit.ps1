@@ -12,9 +12,9 @@ $source=Get-Content "$repo/driver/kmd/display.c" -Raw
 $code=''
 $names=@('ScalingFromPath','ScalingPinned','DisplaySourcePlanned','SourceModeIsPinned','TargetModeIsPinned',
     'DisplayRecordRotation','ConnectorSignal','ConnectorPathValid','ConnectorTargetPlanned','ConnectorSourceMatches','ConnectorSignalMatches',
-    'ConnectorFindTiming','ConnectorVidPn','DisplayRetainCommitPower',
-    'DisplayStaticRouteStatus','DisplayScalingForSource','DisplayStaticModeStatus','DisplayAcquireStaticPath','DisplayPathCommitLocked','DisplayPathCommit',
-    'Bc250CommitVidPn')
+    'ConnectorFindTiming','DisplayReadTopology','ConnectorCommitDetach','ConnectorVidPn','DisplayRetainCommitPower',
+    'DisplayStaticRouteStatus','DisplayScalingForSource','DisplayStaticModeStatus','DisplayAcquireStaticPath','DisplayPathCommitLocked','DisplayPathValidateInputs','DisplayPathCommit',
+    'DisplayCheckCommitTarget','DisplayCheckCommitTopology','Bc250CommitVidPn')
 foreach($name in $names) {
     $found=[regex]::Matches($source,'(?m)^(static [^\r\n]*\b|NTSTATUS )'+$name+'\(')
     if ($found.Count -ne 1) { throw "Actual function ${name}: $($found.Count) definitions" }
@@ -38,7 +38,7 @@ $mutations=@(
         }','if (!sourcePinned) goto unsupported;'),
     @('unpinned-target-committed','        if (!targetPinned) goto unsupported;',''),
     @('no-timing-admitted','    if (!timing) goto unsupported;',''),
-    @('detach-without-link','if (Commit) status = ConnectorLinkCommitResult(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);',''),
+    @('detach-without-link','return ConnectorLinkCommitResult(Device, Snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);','(void)PathFlags; (void)Result; return STATUS_SUCCESS;'),
     @('generation-keeps-mode','        if (Commit) Device->ModeActive = FALSE;',''),
     @('format-not-committed','Device->CommittedSourceFormat = (ULONG)source.Format.Graphics.PixelFormat;',''),
     @('link-failure-commits','        if (!NT_SUCCESS(status)) goto done;

@@ -20,6 +20,27 @@ typedef long (*BC250_DISP_READ_FN)(void* Context, unsigned long Offset, unsigned
 typedef long (*BC250_DISP_WRITE_FN)(void* Context, unsigned long Offset, unsigned long Value);
 typedef void (*BC250_DISP_STALL_FN)(void* Context, unsigned long Microseconds);
 
+// Per physical AUX engine. Passive callers serialize use of the engine.
+// Retain only the bits to return. The next caller supplies its own I/O context.
+typedef struct _BC250_AUX_RESTORE {
+    unsigned long AuxCtrl5, Control;
+    int ReleasePending, RestoreI2c, RestorePad, RestoreControl;
+} BC250_AUX_RESTORE;
+
+typedef struct _BC250_AUX_PATH {
+    long RestoreFailure;                    // first error until all pending work is complete
+    unsigned long Generation;
+    BC250_AUX_RESTORE Pending;
+} BC250_AUX_PATH;
+
+static __inline void Bc250AuxPathReset(BC250_AUX_PATH* Path)
+{
+    const BC250_AUX_RESTORE empty = {0};
+    Path->Generation++;
+    Path->RestoreFailure = 0;
+    Path->Pending = empty;
+}
+
 typedef struct _BC250_DISP_IO {
     void* Context;
     BC250_DISP_READ_FN Read;
@@ -28,6 +49,7 @@ typedef struct _BC250_DISP_IO {
     unsigned long BudgetUs;                 // the stall time the whole operation may spend; 0 = no stall allowed
     unsigned long StalledUs;                // stall time spent so far
     unsigned long Reads, Writes, Refusals;
+    BC250_AUX_PATH* AuxPath;                // required on a hardware AUX path, optional in host models
 } BC250_DISP_IO;
 
 int Bc250DispReadAllowed(unsigned long Offset);

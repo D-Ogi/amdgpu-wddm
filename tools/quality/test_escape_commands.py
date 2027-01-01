@@ -77,12 +77,25 @@ class EscapeCommands(unittest.TestCase):
             with self.subTest(definition=definition):
                 self.assertIn("duplicate command number 33", gate.check_sources(sources)[1][0])
 
+    def test_nagi_escape_in_contract_collides_with_kmd(self):
+        sources = self.fixture()
+        sources["driver/kmd/cec.h"] = "#define BC250_ESCAPE_RUN_CEC 40u\n"
+        sources["driver/contract/nagi_telemetry.h"] = "#define NAGI_ESCAPE_GET_TELEMETRY 40u\n"
+        _, errors = gate.check_sources(sources)
+        self.assertEqual(1, len(errors))
+        self.assertIn("duplicate command number 40", errors[0])
+        self.assertIn("BC250_ESCAPE_RUN_CEC", errors[0])
+        self.assertIn("NAGI_ESCAPE_GET_TELEMETRY", errors[0])
+        sources["driver/contract/nagi_telemetry.h"] = "#define NAGI_ESCAPE_GET_TELEMETRY 41u\n"
+        self.assertEqual([], gate.check_sources(sources)[1])
+
     def test_repository(self):
         commands, errors = gate.check(Path(__file__).resolve().parents[2])
         self.assertEqual([], errors)
         self.assertGreaterEqual(len(commands), 33)
-        self.assertIn({"name": "BC250_HIP_JOURNAL_COMMAND", "number": 35},
-                      [{"name": c["name"], "number": c["number"]} for c in commands])
+        pairs = [{"name": c["name"], "number": c["number"]} for c in commands]
+        self.assertIn({"name": "BC250_HIP_JOURNAL_COMMAND", "number": 35}, pairs)
+        self.assertIn({"name": "NAGI_ESCAPE_GET_TELEMETRY", "number": 41}, pairs)
 
 
 if __name__ == "__main__":

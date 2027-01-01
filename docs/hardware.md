@@ -91,6 +91,23 @@ Things marked TBD are filled in from the first diagnostic run (E01). Community k
   the byte offsets `regcalc` computes for `C2PMSG_66`, `C2PMSG_82` and `C2PMSG_90`, in the
   same three roles. All five of our messages have a handler there
   ([M791](facts/hardware.md#m791)).
+- Phoenix DCN 3.1.4 display-clock SMU messages (lab builds only): on Phoenix (MP1 13.0.4/13.0.5),
+  the display-clock VBIOSSMC mailbox uses `MP1_SMN_C2PMSG_67` (message), `C2PMSG_83` (parameter
+  and reply) and `C2PMSG_91` (status), serialized under the per-adapter `PASSIVE_LEVEL` `SmuLock`.
+  `Bc250PhxDcn314SmuMsgAllowed` admits only the seven Linux `dcn314_smu.c` display-clock opcodes
+  below and refuses every other opcode before any register access:
+
+  | Message | Opcode | Semantics |
+  |---|---|---|
+  | `SetDispclkFreq` | `0x04` | set DISPCLK target in MHz (ceiling from kHz) |
+  | `SetDppclkFreq` | `0x06` | set global DPPCLK target in MHz (100 MHz minimum floor, raise `DPPCLK0_DTO_PARAM` before lowering global DPPCLK while Pipe 0 eDP is active) |
+  | `SetHardMinDcfclkByFreq` | `0x07` | set minimum DCFCLK target in MHz |
+  | `SetDisplayIdleOptimizations` | `0x12` | set display idle optimization bitmask |
+  | `GetDprefclkFreq` | `0x13` | read DPREFCLK in MHz |
+  | `AllowZstatesEntry` | `0x15` | allow or disallow Z-states (parameter `0` disallows Z-state entry) |
+  | `SetDtbClk` | `0x17` | enable or disable DTBCLK (`1` or `0`) |
+
+  Opcodes `0x09` and `0x16` are not on this allowlist and are refused.
 - The case fan: the board turns it, our driver reads it. A Nuvoton NCT6686D hardware monitor holds the fan
   curve, and the BIOS "Fan Setting" option selects which curve it uses. That option stays as it is
   (2026-10-05). The chip sits on the I/O window `0x0A20-0x0A2F` and publishes five tachometer channels, five

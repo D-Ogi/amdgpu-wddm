@@ -143,9 +143,14 @@ function Complete-GuiBounded($C,$Child,[long]$Deadline) {
     return @{exit_code=$Child.process.ExitCode;receipt=$r}
 }
 function ConvertFrom-GuiTemperatureText([string]$Text) {
-    $m=[regex]::Matches($Text,'(?m)^dpm .* temperature_c=(-?\d+(?:\.\d+)?)(\S*) ')
-    if($m.Count -ne 1 -or $m[0].Groups[2].Value -ne ''){throw 'Missing/stale thermal reading'}
-    $value=[double]::Parse($m[0].Groups[1].Value,[Globalization.CultureInfo]::InvariantCulture)
+    # Count rows before parsing the value. A stale or unavailable second sample is still ambiguous.
+    $rows=[regex]::Matches($Text,'(?m)^[ \t]*(?:dpm [^\r\n]* temperature_c=|gfx_temp[ \t]+)([^\r\n]*)')
+    if($rows.Count -ne 1){throw 'Missing/stale thermal reading'}
+    $line=$rows[0].Value.Trim()
+    if($line -notmatch '^(?:dpm .* temperature_c=(?<c>-?\d+(?:\.\d+)?) gfx_mhz=\d|gfx_temp[ \t]+(?<c>-?\d+(?:\.\d+)?)[ \t]+C$)'){
+        throw 'Missing/stale thermal reading'
+    }
+    $value=[double]::Parse($Matches.c,[Globalization.CultureInfo]::InvariantCulture)
     if($value -lt -20 -or $value -gt 130){throw 'Implausible thermal reading'}
     return $value
 }

@@ -29,6 +29,10 @@ if($LASTEXITCODE -ne 0){throw 'Provider host compile failed'}
 $output=@(& "$Out\board_provider_test.exe" "$Out\board-caps.bin");$code=$LASTEXITCODE
 $output | Set-Content "$Out\checks.txt";$output | Write-Output
 Get-FileHash "$repo\driver\kmd\board_provider.c","$repo\driver\kmd\bc250kmd_escape.h","$Out\bc250_board_envelope.h","$repo\driver\shim\bc250_clock.c","$repo\driver\shim\bc250_fan.c","$repo\driver\shim\bc250_hwmon.c","$repo\driver\shim\bc250_board_gpu_points.inc","$repo\driver\shim\bc250_board_fan_profiles.inc","$PSScriptRoot\board_provider_test.c","$PSCommandPath","$Out\board_provider_test.exe","$Out\board-caps.bin" | Select-Object Path,Hash | ConvertTo-Json | Set-Content "$Out\pins.json"
-if($Mutation -eq 'none'){if($code -ne 0){throw 'Provider checks failed'}}
+if($Mutation -eq 'none'){
+    if($code -ne 0){throw 'Provider checks failed'}
+    & python -I -B "$repo\tools\quality\family_manifest_check.py" --root $repo --skip-hardcoded-check --board-caps "$Out\board-caps.bin"
+    if($LASTEXITCODE -ne 0){throw 'Board functions disagree with the family manifest'}
+}
 elseif($code -ne 1 -or -not ($output -match '^FAIL CHECK')){throw 'Mutation did not fail runtime checks'}
 exit 0

@@ -388,6 +388,17 @@ try {
         Assert-ClangX86Policy $recipe.gate['x86_policy'] $Build
     }
 
+    if ($Config -eq 'radv-system' -and $Compiler -eq 'clang-cl' -and
+            $options -contains '-Db_lto=true' -and $options -contains '-Db_lto_mode=thin') {
+        try {
+            $recipe.gate['vulkan_header'] = Test-RadvHeaderMaps $Source $Build
+        } catch {
+            $recipe.status = 'configure-gate-failed'
+            Write-Recipe $recipePath $recipe
+            throw
+        }
+        Write-Recipe $recipePath $recipe
+    }
     if ($ConfigureOnly) { Write-Host "configured only: $Build (recipe: $recipePath)"; return }
 
     # -d keeprsp: the response file of each link step stays in the build directory, as the record of what the link

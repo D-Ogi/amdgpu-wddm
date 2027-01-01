@@ -10,6 +10,7 @@
 // (driver/kmd/gen_regs.py's DCN_REGISTERS, tools/regcalc, ip DMU) - never amdgpu's trace, because there is no
 // Windows trace of this IP yet: proving these offsets from Windows is what this command is for.
 #include "bc250kmd.h"
+#include "display_ops.h"
 #include "connector_surface.h"
 #include "bc250kmd_escape.h"
 #include "regs.generated.h"
@@ -25,7 +26,7 @@
 #include "dcn_plane.h"               // BD-223 stage S2: the verdicts of DcnPlaneCheck
 #include "bd289_probe.h"             // BD-289: the lab-flavour probes of the present blit's source mapping
 #include "scanout_map.h"             // BD-289: the flip target mapping and its rule, shared with a host test
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_dcn314.h"
 #endif
 #include <ntstrsafe.h>
@@ -743,27 +744,52 @@ static NTSTATUS DcnReadPrimaryPhysical(_In_ const BC250_DEVICE* Device, _Out_ UL
     return status;
 }
 
+static void DcnImmediatePublishRecord(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_DCN_IMMEDIATE_RECORD* Record)
+{
+    BC250_DCN_IMMEDIATE_RECORD* slot;
+    LONG sequence, previousFrame;
+
+    InterlockedIncrement(&Device->DcnImmediateOutcomes[Record->Outcome]);
+    if (Record->Outcome == BC250_DCN_IMMEDIATE_DONE)
+    {
+        InterlockedExchangeAdd64(&Device->DcnImmediateDoneSumUs, Record->DoneUs);
+        DcnImmediateMax(&Device->DcnImmediateDoneMaxUs, Record->DoneUs);
+    }
+    if (Record->EndUs >= 0) DcnImmediateMax(&Device->DcnImmediateObserveMaxUs, Record->EndUs);
+    sequence = InterlockedIncrement(&Device->DcnImmediateRecordNext);
+    if (Record->Samples)
+    {
+        previousFrame = InterlockedExchange(&Device->DcnImmediateLastFrame, (LONG)Record->Frame);
+        if (sequence > 1 && previousFrame == (LONG)Record->Frame) InterlockedIncrement(&Device->DcnImmediateSameFrame);
+    }
+    // The slot's sequence lock (BC250_DCN_IMMEDIATE_RECORD): odd while the fields change, even again after them.
+    Record->Sequence = sequence;
+    slot = &Device->DcnImmediateRecords[(ULONG)(sequence - 1) % BC250_DCN_IMMEDIATE_RECORDS];
+    InterlockedIncrement(&slot->Version);
+    RtlCopyMemory((PUCHAR)slot + FIELD_OFFSET(BC250_DCN_IMMEDIATE_RECORD, Sequence),
+                  (const UCHAR*)Record + FIELD_OFFSET(BC250_DCN_IMMEDIATE_RECORD, Sequence),
+                  sizeof(*Record) - FIELD_OFFSET(BC250_DCN_IMMEDIATE_RECORD, Sequence));
+    InterlockedIncrement(&slot->Version);
+}
+
 ULONG DcnImmediateObserve(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddress, ULONGLONG Physical,
     LONGLONG ProgramStartQpc, LONGLONG ProgramEndQpc, _In_ volatile LONG* Generation, ULONG ExpectedGeneration,
     ULONG Flags)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-        return PhoenixDcn314ImmediateObserve(Device, CardAddress, Physical, ProgramStartQpc, ProgramEndQpc,
-                                             Generation, ExpectedGeneration, Flags);
-    }
-#endif
     BC250_DCN_IMMEDIATE_RECORD record;
-    BC250_DCN_IMMEDIATE_RECORD* slot;
     const LONGLONG frequency = Device->DcnQpcFrequency;
     const ULONGLONG request = DcnPrimaryNormalized(Physical);
     LARGE_INTEGER now;
     LONG us;
     ULONGLONG primary = 0;
     ULONG value, steps;
-    LONG sequence, previousFrame;
     BOOLEAN pendingSet = TRUE;
     NTSTATUS status;
+
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+        return Bc250DisplayOpsOf(Device)->ImmediateObserve(Device, CardAddress, Physical, ProgramStartQpc,
+                                                           ProgramEndQpc, Generation, ExpectedGeneration, Flags);
+    }
 
     RtlZeroMemory(&record, sizeof(record));
     record.CardAddress = CardAddress;
@@ -831,27 +857,7 @@ ULONG DcnImmediateObserve(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddress, U
         else record.Outcome = BC250_DCN_IMMEDIATE_PRIMARY_OTHER;
     }
 
-    InterlockedIncrement(&Device->DcnImmediateOutcomes[record.Outcome]);
-    if (record.Outcome == BC250_DCN_IMMEDIATE_DONE)
-    {
-        InterlockedExchangeAdd64(&Device->DcnImmediateDoneSumUs, record.DoneUs);
-        DcnImmediateMax(&Device->DcnImmediateDoneMaxUs, record.DoneUs);
-    }
-    if (record.EndUs >= 0) DcnImmediateMax(&Device->DcnImmediateObserveMaxUs, record.EndUs);
-    sequence = InterlockedIncrement(&Device->DcnImmediateRecordNext);
-    if (record.Samples)
-    {
-        previousFrame = InterlockedExchange(&Device->DcnImmediateLastFrame, (LONG)record.Frame);
-        if (sequence > 1 && previousFrame == (LONG)record.Frame) InterlockedIncrement(&Device->DcnImmediateSameFrame);
-    }
-    // The slot's sequence lock (BC250_DCN_IMMEDIATE_RECORD): odd while the fields change, even again after them.
-    record.Sequence = sequence;
-    slot = &Device->DcnImmediateRecords[(ULONG)(sequence - 1) % BC250_DCN_IMMEDIATE_RECORDS];
-    InterlockedIncrement(&slot->Version);
-    RtlCopyMemory((PUCHAR)slot + FIELD_OFFSET(BC250_DCN_IMMEDIATE_RECORD, Sequence),
-                  (const UCHAR*)&record + FIELD_OFFSET(BC250_DCN_IMMEDIATE_RECORD, Sequence),
-                  sizeof(record) - FIELD_OFFSET(BC250_DCN_IMMEDIATE_RECORD, Sequence));
-    InterlockedIncrement(&slot->Version);
+    DcnImmediatePublishRecord(Device, &record);
     return record.Outcome;
 }
 
@@ -1169,14 +1175,9 @@ static NTSTATUS DcnSetVisibilityCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Visib
     ULONG value, waited=0, color, wanted;
     BOOLEAN stopped=FALSE;
     NTSTATUS status;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-        if (Touched != NULL) *Touched = FALSE;
-        return OsRequest ? PhoenixDcn314SetSourceVisibility(Device, Visible)
-                         : PhoenixDcn314SetVisibility(Device, Visible);
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        return Bc250DisplayOpsOf(Device)->SetVisibilityCore(Device, Visible, OsRequest, Touched);
     }
-#endif
-    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     // A mode commit can restore a surface before the OS grants visibility.
     // Keep the startup hold through those internal restore calls. The OS DDI
     // bypasses it without publishing an early release to another caller.
@@ -1259,13 +1260,21 @@ NTSTATUS DcnSetVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
     return DcnSetVisibilityCore(Device,Visible,FALSE,NULL);
 }
 
+NTSTATUS Dcn201SetVisibilityCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN OsRequest,
+                                 _Out_opt_ BOOLEAN* Touched)
+{
+    if (Touched != NULL) *Touched = FALSE;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    return DcnSetVisibilityCore(Device, Visible, OsRequest, Touched);
+}
+
 NTSTATUS DcnBeginStartVisibility(_Inout_ BC250_DEVICE* Device, _Out_ BOOLEAN* Touched)
 {
     ULONG active=0,peer=0;
     NTSTATUS status;
     *Touched=FALSE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314BeginStartVisibility(Device, Touched);
     }
 #endif
@@ -1285,11 +1294,26 @@ NTSTATUS DcnBeginStartVisibility(_Inout_ BC250_DEVICE* Device, _Out_ BOOLEAN* To
 NTSTATUS DcnSetSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
 {
     NTSTATUS status;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314SetSourceVisibility(Device, Visible);
     }
 #endif
+    if (Visible &&
+        Device->DisplayLifecycle.AccessLostFence == BC250_DISPLAY_FENCE_NONE &&
+        Device->DisplayLifecycle.WriterGate.AdmissionClosed == BC250_WRITER_BARRIER_NONE &&
+        InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0) == BC250_POWER_ACTIVE &&
+        (Bc250WriterGateIsSyncUncertain(&Device->DisplayLifecycle.WriterGate) ||
+         Bc250OtgAnyInvalidationPending(Device->Otg))) {
+        (void)WddmRecoverTransientSync(Device);
+    }
+    if (Visible && !Bc250DisplayReadyPictureAllowed(&Device->DisplayLifecycle)) {
+        Device->SourceVisible = TRUE;
+        InterlockedExchange(&Device->StartVisibilityPending, 0);
+        InterlockedExchange(&Device->CommitBlankPending, 1);
+        WddmLogReadyPictureBlockedOnce(Device, "dcn-vis");
+        return STATUS_SUCCESS;
+    }
     // Clear any pending commit-time blank under the interrupt lock before touching OTG_BLANK_CONTROL
     // so a concurrent DIRQL flip cannot unblank underneath a PASSIVE_LEVEL visibility transition.
     WddmCommitBlankClear(Device);
@@ -1308,7 +1332,8 @@ NTSTATUS DcnSetSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
     return status;
 }
 
-static NTSTATUS DcnRuntimeSurfaceAuthorized(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN Serialized);
+static NTSTATUS DcnRuntimeSurfaceAuthorized(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN Serialized,
+                                            _In_opt_ const BC250_WRITER_CLAIM* Claim);
 static long RuntimeRead(void* Context, unsigned long Offset, unsigned long* Value);
 static long RuntimeWrite(void* Context, unsigned long Offset, unsigned long Value);
 
@@ -1331,12 +1356,13 @@ static NTSTATUS DcnResumeOwnedFetch(_Inout_ BC250_DEVICE* Device)
     return (NTSTATUS)status;
 }
 
-static NTSTATUS DcnFirmwareSurfaceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Unblank, BOOLEAN Serialized)
+static NTSTATUS DcnFirmwareSurfaceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Unblank, BOOLEAN Serialized,
+                                       _In_opt_ const BC250_WRITER_CLAIM* Claim)
 {
     NTSTATUS status;
     ULONG waited=0;
     if (!Serialized) {
-        status = WddmWriterResume(Device);
+        status = WddmWriterResumeClaim(Device, Claim);
         if (!NT_SUCCESS(status)) return status;
     }
     // Captured before any address write, so this also covers a bugcheck midway
@@ -1380,48 +1406,68 @@ static NTSTATUS DcnFirmwareSurfaceCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Unb
     return STATUS_SUCCESS;
 }
 
-NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device)
+NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim)
 {
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0))
-        return DcnRuntimeSurface(Device,TRUE);
-    return DcnFirmwareSurfaceCore(Device,TRUE,FALSE);
+        return DcnRuntimeSurface(Device,TRUE,Claim);
+    return DcnFirmwareSurfaceCore(Device,TRUE,FALSE,Claim);
 }
 
 // Only the OS's serialized bugcheck/reset/stop callbacks use this entry. A failed normal writer section never
 // selects it, and high IRQL alone is not an authorization to bypass the writer protocol.
 NTSTATUS DcnRestorePostDisplaySerialized(_Inout_ BC250_DEVICE* Device)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314RestorePostDisplaySerialized(Device);
     }
 #endif
     if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    if (Bc250DisplayZeroMmioBlocked(InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0),
+                                    Device->DisplayLifecycle.AccessLostFence, 0))
+        return STATUS_DEVICE_NOT_READY;
     if (InterlockedExchange(&Device->CommittedVrrActive, 0) != 0 &&
         Device->Mmio != NULL && Device->DcnWriteEnabled)
     {
-        ULONG vt = 0;
-        if (NT_SUCCESS(MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL, &vt)))
+        const ULONG pipeMask = Bc250DisplayLifecycleActivePipeMask(
+            (ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0), BC250_OTG_COUNT);
+        ULONG k;
+        for (k = 0u; k < BC250_OTG_COUNT; k++)
         {
-            vt &= OTG0_OTG_V_TOTAL__OTG_V_TOTAL_MASK;
-            (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MAX, vt, TRUE);
-            (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_MIN, vt, TRUE);
+            ULONG regTotal = BC250_REG_DMU_OTG0_OTG_V_TOTAL;
+            ULONG regMax = BC250_REG_DMU_OTG0_OTG_V_TOTAL_MAX;
+            ULONG regMin = BC250_REG_DMU_OTG0_OTG_V_TOTAL_MIN;
+            ULONG regCtrl = BC250_REG_DMU_OTG0_OTG_V_TOTAL_CONTROL;
+            ULONG vt = 0;
+            if ((pipeMask & (1ul << k)) == 0ul) continue;
+#ifdef BC250_TEST_OTG_VRR_REGS
+            if (!BC250_TEST_OTG_VRR_REGS(k, &regTotal, &regMax, &regMin, &regCtrl)) continue;
+#else
+            /* DCN 2.01 hardware currently allowlists pipe 0 only; extra pipes enable when multi-pipe MMIO allowlist lands. */
+            if (k != 0u) continue;
+#endif
+            if (NT_SUCCESS(MmioDcnRead(Device, regTotal, &vt)))
+            {
+                vt &= OTG0_OTG_V_TOTAL__OTG_V_TOTAL_MASK;
+                (void)MmioDcnWriteEx(Device, regMax, vt, TRUE);
+                (void)MmioDcnWriteEx(Device, regMin, vt, TRUE);
+            }
+            (void)MmioDcnWriteEx(Device, regCtrl, 0, TRUE);
         }
-        (void)MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_V_TOTAL_CONTROL, 0, TRUE);
     }
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0))
-        return DcnRuntimeSurfaceAuthorized(Device,TRUE,TRUE);
-    return DcnFirmwareSurfaceCore(Device,TRUE,TRUE);
+        return DcnRuntimeSurfaceAuthorized(Device,TRUE,TRUE,NULL);
+    return DcnFirmwareSurfaceCore(Device,TRUE,TRUE,NULL);
 }
 
 // modeset.c, before the viewport grows: the plane back on the firmware surface, which holds the native size, so that
 // a larger viewport never reads past the end of the smaller surface it scanned. The source's visibility is the
 // OS's business (SetVidPnSourceVisibility) and stays as it is. PASSIVE_LEVEL in practice; same rules as above.
-NTSTATUS DcnFlipToFirmwareSurface(_Inout_ BC250_DEVICE* Device)
+NTSTATUS DcnFlipToFirmwareSurface(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim)
 {
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0))
-        return DcnRuntimeSurface(Device,FALSE);
-    return DcnFirmwareSurfaceCore(Device,FALSE,FALSE);
+        return DcnRuntimeSurface(Device,FALSE,Claim);
+    return DcnFirmwareSurfaceCore(Device,FALSE,FALSE,Claim);
 }
 
 static long RuntimeRead(void* Context, unsigned long Offset, unsigned long* Value)
@@ -1836,8 +1882,8 @@ ULONG DcnPlanePitch(_In_ BC250_DEVICE* Device)
 int DcnHubpDrained(_In_ const BC250_DEVICE* Device)
 {
     ULONG value = 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314HubpDrained(Device);
     }
 #endif
@@ -1854,8 +1900,8 @@ int DcnHubpDrained(_In_ const BC250_DEVICE* Device)
 int DcnPlaneBlanked(_In_ const BC250_DEVICE* Device)
 {
     ULONG value = 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314PlaneBlanked(Device);
     }
 #endif
@@ -1863,12 +1909,24 @@ int DcnPlaneBlanked(_In_ const BC250_DEVICE* Device)
     return (value & HUBP0_DCHUBP_CNTL__HUBP_BLANK_EN_MASK) ? 1 : 0;
 }
 
+int DcnPlaneBlankedForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex)
+{
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return -1;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (OtgIndex == 1u && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+        return PhoenixDcn314PlaneBlankedPipe1(Device);
+    }
+#endif
+    if (OtgIndex != 0u) return -1;
+    return DcnPlaneBlanked(Device);
+}
+
 // OTG running: OTG0_OTG_CONTROL.OTG_MASTER_EN. 1 running, 0 stopped, -1 the read failed (Bc250WriterEnd).
 int DcnOtgRunning(_In_ const BC250_DEVICE* Device)
 {
     ULONG value = 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314OtgRunning(Device);
     }
 #endif
@@ -1883,8 +1941,8 @@ NTSTATUS DcnFaultBlank(_Inout_ BC250_DEVICE* Device)
 {
     ULONG value = 0;
     long status;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314FaultBlank(Device);
     }
 #endif
@@ -1972,7 +2030,7 @@ NTSTATUS DcnWitnessRead(_In_ const BC250_DEVICE* Device, _Out_ BC250_DCN_WITNESS
 // Caller owns the primary writer, or explicitly holds OS bugcheck/stop serialization.
 // No allocation, software lock, logger or floating-point work is reachable.
 static NTSTATUS DcnReservedSurfaceCore(_Inout_ BC250_DEVICE* Device, ULONG Width, ULONG Height, ULONG Pitch,
-    BOOLEAN Visible, BOOLEAN PreserveVisibility, BOOLEAN Serialized)
+    BOOLEAN Visible, BOOLEAN PreserveVisibility, BOOLEAN Serialized, _In_opt_ const BC250_WRITER_CLAIM* Claim)
 {
     BC250_DISP_IO io={0};
     BC250_PLANE_REGISTERS format;
@@ -1988,7 +2046,7 @@ static NTSTATUS DcnReservedSurfaceCore(_Inout_ BC250_DEVICE* Device, ULONG Width
         !DcnPlaneFormatRegisters(Device,BC250_PLANE_FORMAT_ARGB8888,&format))
         return STATUS_DEVICE_NOT_READY;
     if (!Serialized) {
-        status = WddmWriterResume(Device);
+        status = WddmWriterResumeClaim(Device, Claim);
         if (!NT_SUCCESS(status)) return status;
     }
     io.Context=Device; io.Read=RuntimeRead; io.Write=RuntimeWrite; io.Stall=RuntimeStall;
@@ -2045,18 +2103,19 @@ failed:
     return status;
 }
 
-static NTSTATUS DcnRuntimeSurfaceAuthorized(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN Serialized)
+static NTSTATUS DcnRuntimeSurfaceAuthorized(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN Serialized,
+                                            _In_opt_ const BC250_WRITER_CLAIM* Claim)
 {
     if (!InterlockedCompareExchange(&Device->RuntimePostValid,0,0) ||
         Device->RuntimePost.PhysicAddress.QuadPart!=Device->RuntimeFramebufferPhysical.QuadPart)
         return STATUS_DEVICE_NOT_READY;
     return DcnReservedSurfaceCore(Device,Device->RuntimePost.Width,Device->RuntimePost.Height,
-        Device->RuntimePost.Pitch,Visible,TRUE,Serialized);
+        Device->RuntimePost.Pitch,Visible,TRUE,Serialized,Claim);
 }
 
-NTSTATUS DcnRuntimeSurface(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
+NTSTATUS DcnRuntimeSurface(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, _In_ const BC250_WRITER_CLAIM* Claim)
 {
-    return DcnRuntimeSurfaceAuthorized(Device,Visible,FALSE);
+    return DcnRuntimeSurfaceAuthorized(Device,Visible,FALSE,Claim);
 }
 
 // Caller holds primary exclusion. No writes or ownership changes occur here.
@@ -2107,7 +2166,8 @@ NTSTATUS DcnLinkSurfaceCapture(BC250_DEVICE* Device, ULONG Width, ULONG Height, 
     *Surface=saved;return STATUS_SUCCESS;
 }
 
-NTSTATUS DcnLinkSurfaceRestore(BC250_DEVICE* Device, const BC250_LINK_SURFACE* Surface)
+NTSTATUS DcnLinkSurfaceRestore(BC250_DEVICE* Device, const BC250_LINK_SURFACE* Surface,
+                               const BC250_WRITER_CLAIM* Claim)
 {
     // Rollback restores the mode and its visibility, not a saved application allocation. The reserved runtime
     // buffer outlives the long writer; the latest saved application primary is selected only by End under L.
@@ -2115,7 +2175,7 @@ NTSTATUS DcnLinkSurfaceRestore(BC250_DEVICE* Device, const BC250_LINK_SURFACE* S
         Surface->Physical!=(ULONGLONG)Device->RuntimeFramebufferPhysical.QuadPart)
         return STATUS_DEVICE_NOT_READY;
     return DcnReservedSurfaceCore(Device,Surface->Width,Surface->Height,Surface->Pitch,
-                                 Surface->Visible != 0 ? TRUE : FALSE,FALSE,FALSE);
+                                 Surface->Visible != 0 ? TRUE : FALSE,FALSE,FALSE,Claim);
 }
 
 NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device)
@@ -2125,8 +2185,8 @@ NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device)
     ULONG hubp=0;
     if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
         DcnUnmapScanout(Device);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
             return PhoenixDcn314Stop(Device);
         }
 #endif
@@ -2229,8 +2289,8 @@ void DcnPipeConnectorPlan(_Inout_ BC250_DEVICE* Device, ULONG DetPlane1)
 BOOLEAN DcnFlipIsAddressOnly(_In_ const BC250_DEVICE* Device, _In_opt_ const BC250_SCALER_PLAN* Shape,
                              ULONG Pitch, ULONG PlaneFormat)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314FlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat);
     }
 #endif
@@ -2260,13 +2320,16 @@ NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG Card
     BOOLEAN cursorPlaneChanged;
 
     *Wrote = FALSE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-        return PhoenixDcn314FlipSourceAddressShaped(Device, CardAddress, Pitch, PlaneFormat,
-                                                    AllocationBytes, Immediate, Shape, PhysicalOut, Wrote);
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        BC250_FLIP_REQ req;
+        req.CardAddress = CardAddress;
+        req.AllocationBytes = AllocationBytes;
+        req.Shape = Shape;
+        req.Pitch = Pitch;
+        req.PlaneFormat = PlaneFormat;
+        req.Immediate = Immediate;
+        return Bc250DisplayOpsOf(Device)->FlipSourceAddressShaped(Device, &req, PhysicalOut, Wrote);
     }
-#endif
-    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->VidPnFlipEnabled) return STATUS_DEVICE_NOT_READY;
     width=Shape ? Shape->SourceWidth : DisplaySourceWidth(Device);
     height=Shape ? Shape->SourceHeight : DisplaySourceHeight(Device);
@@ -2359,17 +2422,73 @@ NTSTATUS DcnFlipSourceAddress(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddres
                                       Wrote);
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS DcnFlipPhoenixForSource(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _In_ const BC250_FLIP_REQ* Req,
+    _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote)
+{
+    const BOOLEAN hit0 = (BOOLEAN)(Bc250OtgIsRunning(&Device->Otg[0]) && Device->Otg[0].SourceId == SourceId);
+    const BOOLEAN hit1 = (BOOLEAN)(Bc250OtgIsRunning(&Device->Otg[1]) && Device->Otg[1].SourceId == SourceId);
+    NTSTATUS st0 = STATUS_SUCCESS;
+    NTSTATUS st1 = STATUS_SUCCESS;
+    BOOLEAN w0 = FALSE, w1 = FALSE;
+
+    if (!hit0 && !hit1) {
+        if (SourceId == 0u &&
+            InterlockedCompareExchange(&Device->Otg[0].RouteGen, 0, 0) == 0 &&
+            !Bc250OtgIsBound(&Device->Otg[1])) {
+            return PhoenixDcn314FlipSourceAddressShaped(Device, Req->CardAddress, Req->Pitch, Req->PlaneFormat,
+                                                        Req->AllocationBytes, Req->Immediate, Req->Shape,
+                                                        PhysicalOut, Wrote);
+        }
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (hit0 && hit1 && !PhoenixDcn314Pipe1CanAcceptFlip(Device, Req)) {
+        InterlockedIncrement(&Device->DcnFlipRefused);
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (hit0) {
+        st0 = PhoenixDcn314FlipSourceAddressShaped(Device, Req->CardAddress, Req->Pitch, Req->PlaneFormat,
+                                                   Req->AllocationBytes, Req->Immediate, Req->Shape,
+                                                   PhysicalOut, &w0);
+    }
+    if (hit1 && NT_SUCCESS(st0)) {
+        st1 = PhoenixDcn314FlipPipe1Ex(Device, Req, hit0 ? NULL : PhysicalOut, &w1);
+    }
+    *Wrote = (BOOLEAN)(w0 || w1);
+    return NT_SUCCESS(st0) ? st1 : st0;
+}
+#endif
+
+NTSTATUS DcnFlipSourceAddressForSource(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _In_ const BC250_FLIP_REQ* Req,
+    _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote)
+{
+    *Wrote = FALSE;
+    if (Req == NULL) return STATUS_INVALID_PARAMETER;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+        return DcnFlipPhoenixForSource(Device, SourceId, Req, PhysicalOut, Wrote);
+    }
+#else
+    UNREFERENCED_PARAMETER(SourceId);
+#endif
+    return DcnFlipSourceAddressShaped(Device, Req->CardAddress, Req->Pitch, Req->PlaneFormat, Req->AllocationBytes,
+                                      Req->Immediate, Req->Shape, PhysicalOut, Wrote);
+}
+
 // Lift a commit-time blank (BC250_PATH_BLANK_UNTIL_PLANE) only on an OS plane flip inside L, never on an
 // internal restore or bridge flip and never bypassing StartVisibilityPending or an explicit OS Visible=FALSE.
 void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         PhoenixDcn314CommitBlankLift(Device);
         return;
     }
 #endif
     if (InterlockedCompareExchange(&Device->CommitBlankPending,0,0)==0) return;
+    if (Device->DisplayLifecycle.AccessLostFence != BC250_DISPLAY_FENCE_NONE ||
+        InterlockedCompareExchange(&Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain, 0L, 0L) != 0L)
+        return;
     if (!InterlockedCompareExchange(&Device->StartVisibilityPending,0,0) &&
         Device->SourceVisible && Device->DcnWriteEnabled)
     {
@@ -2422,6 +2541,7 @@ static ULONG DcnRuntimeBridgePitch(_In_ BC250_DEVICE* Device)
 // stays as it is, so presents and the system display paths stay refused until a commit applies a mode.
 void DcnLinkSurfaceAdopt(BC250_DEVICE* Device)
 {
+    BC250_POST_TARGET rec;
     if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0) || !Device->RuntimeFramebuffer ||
         !Device->RuntimeFramebufferLength) return;
     Device->RuntimePost = Device->Post;
@@ -2430,7 +2550,32 @@ void DcnLinkSurfaceAdopt(BC250_DEVICE* Device)
     Device->RuntimePost.Pitch = DcnRuntimeBridgePitch(Device);
     Device->RuntimePost.PhysicAddress = Device->RuntimeFramebufferPhysical;
     Device->RuntimePost.ColorFormat = D3DDDIFMT_A8R8G8B8;
-    Device->RuntimePost.TargetId = BC250_CHILD_UID;
+    Device->RuntimePost.TargetId = Bc250PostTargetNormalizeRuntimeUid(
+        Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Children,
+        Device->DisplayLifecycle.PostTarget.TargetId);
+    RtlZeroMemory(&rec, sizeof(rec));
+    rec.Flags = BC250_POST_TARGET_FLAG_RUNTIME | BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+    rec.TargetId = Device->RuntimePost.TargetId;
+    rec.Width = Device->RuntimePost.Width;
+    rec.Height = Device->RuntimePost.Height;
+    rec.Pitch = Device->RuntimePost.Pitch;
+    rec.ColorFormat = (ULONG)Device->RuntimePost.ColorFormat;
+    rec.PhysicalAddress = (ULONGLONG)Device->RuntimePost.PhysicAddress.QuadPart;
+    rec.CpuLength = (ULONGLONG)Device->RuntimeFramebufferLength;
+    (void)Bc250PostTargetRecord(&Device->DisplayLifecycle.PostTarget, &rec);
+}
+
+static BOOLEAN DcnWriterBridgeFirmwareCurrent(_In_ const BC250_DEVICE* Device)
+{
+    ULONGLONG bytes = 0;
+
+    return (Device->Framebuffer && Device->DcnFirmwareKnown && Device->FramebufferLength &&
+            Device->DcnFirmwareAddress == (ULONGLONG)Device->Post.PhysicAddress.QuadPart &&
+            Device->DcnFirmwarePitch == Device->Post.Pitch &&
+            DcnSurfaceBytes(DisplaySourceWidth(Device), DisplaySourceHeight(Device), Device->DcnFirmwarePitch, &bytes) &&
+            bytes <= Device->FramebufferLength &&
+            DcnAddressFits(Device->DcnFirmwareAddress, (ULONGLONG)Device->VramPhysical.QuadPart, Device->VramLength, bytes) &&
+            DcnWriterBridgeCurrent(Device, Device->DcnFirmwareAddress, Device->DcnFirmwarePitch)) ? TRUE : FALSE;
 }
 
 // WriterActive and the odd generation are published under L before this call. The old application allocation
@@ -2448,24 +2593,16 @@ NTSTATUS DcnWriterBridge(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG* Gener
 
     *Wrote = FALSE;
     RtlZeroMemory(Bridge, sizeof(*Bridge));
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-        return PhoenixDcn314WriterBridge(Device, Generation, ExpectedGeneration, Wrote, Bridge);
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+        return Bc250DisplayOpsOf(Device)->WriterBridge(Device, Generation, ExpectedGeneration, Wrote, Bridge);
     }
-#endif
     if (!Device->Mmio || !Device->VidPnFlipEnabled || !Device->VramEnabled) return STATUS_DEVICE_NOT_READY;
     if (Device->DcnQpcFrequency <= 0) return STATUS_DEVICE_NOT_READY;
     if ((ULONG)InterlockedCompareExchange(Generation, 0, 0) != ExpectedGeneration) return STATUS_DEVICE_BUSY;
     start = KeQueryPerformanceCounter(NULL);
     // Firmware remains a valid owned bridge even when the preferred runtime buffer is available but has not yet
     // been latched. This covers a stopped inherited pipe without a write that would need the stopped timing.
-    if (Device->Framebuffer && Device->DcnFirmwareKnown && Device->FramebufferLength &&
-        Device->DcnFirmwareAddress == (ULONGLONG)Device->Post.PhysicAddress.QuadPart &&
-        Device->DcnFirmwarePitch == Device->Post.Pitch &&
-        DcnSurfaceBytes(DisplaySourceWidth(Device), DisplaySourceHeight(Device), Device->DcnFirmwarePitch, &bytes) &&
-        bytes <= Device->FramebufferLength &&
-        DcnAddressFits(Device->DcnFirmwareAddress, (ULONGLONG)Device->VramPhysical.QuadPart, Device->VramLength, bytes) &&
-        DcnWriterBridgeCurrent(Device, Device->DcnFirmwareAddress, Device->DcnFirmwarePitch)) {
+    if (DcnWriterBridgeFirmwareCurrent(Device)) {
         now = KeQueryPerformanceCounter(NULL);
         if (DcnQpcUs(now.QuadPart - start.QuadPart, Device->DcnQpcFrequency) >= (LONG)BC250_DCN_IMMEDIATE_OBSERVE_US)
             return STATUS_IO_TIMEOUT;
@@ -2543,6 +2680,15 @@ NTSTATUS DcnWriterBridge(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG* Gener
     return STATUS_SUCCESS;
 }
 
+// A failed link commit leaves the OTG stopped (connector_link.c, ApplyPipe). It has no frame end then, so EARLIEST never
+// moves. The plane reads nothing when it is also drained, and it starts at the bridge address.
+static BOOLEAN DcnStoppedPlaneIdle(_In_ const BC250_DEVICE* Device, ULONGLONG Physical)
+{
+    ULONGLONG primary = 0;
+    return DcnOtgRunning(Device) == 0 && DcnHubpDrained(Device) == 1 &&
+        NT_SUCCESS(DcnReadPrimaryPhysical(Device, &primary)) && primary == Physical;
+}
+
 // EARLIEST can follow the immediate request at the next vblank (M902). Waiting for it under L within 50 us
 // falsely faulted a normal one-frame delay. Keep the writer's exclusion gate, but wait only at PASSIVE_LEVEL.
 // Every sample must fit the original deadline, including entry delay, read time and an overscheduled sleep.
@@ -2553,8 +2699,8 @@ NTSTATUS DcnWriterBridgeRetire(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG*
     LONG elapsed;
     ULONG steps;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314WriterBridgeRetire(Device, Generation, ExpectedGeneration, Bridge);
     }
 #endif
@@ -2568,7 +2714,8 @@ NTSTATUS DcnWriterBridgeRetire(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG*
         elapsed = DcnQpcUs(now.QuadPart - Bridge->ProgramEndQpc, Device->DcnQpcFrequency);
         if (elapsed < 0 || elapsed >= (LONG)BC250_DCN_WRITER_RETIRE_US) break;
         if ((ULONG)InterlockedCompareExchange(Generation, 0, 0) != ExpectedGeneration) return STATUS_DEVICE_BUSY;
-        effective = DcnWriterBridgeCurrent(Device, Bridge->Physical, Bridge->Pitch);
+        effective = DcnWriterBridgeCurrent(Device, Bridge->Physical, Bridge->Pitch) ||
+            DcnStoppedPlaneIdle(Device, Bridge->Physical);
         now = KeQueryPerformanceCounter(NULL);
         elapsed = DcnQpcUs(now.QuadPart - Bridge->ProgramEndQpc, Device->DcnQpcFrequency);
         if (elapsed < 0 || elapsed > (LONG)BC250_DCN_WRITER_RETIRE_US) break;
@@ -2594,8 +2741,8 @@ NTSTATUS DcnReadScanoutAddress(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG*
     ULONGLONG physical, offset;
     NTSTATUS status;
     *CardAddress = 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314ReadScanoutAddress(Device, CardAddress);
     }
 #endif
@@ -2609,13 +2756,27 @@ NTSTATUS DcnReadScanoutAddress(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG*
     return STATUS_SUCCESS;
 }
 
+NTSTATUS DcnReadScanoutAddressForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ ULONGLONG* CardAddress)
+{
+    if (CardAddress == NULL) return STATUS_INVALID_PARAMETER;
+    *CardAddress = 0;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (OtgIndex == 1u && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+        return PhoenixDcn314ReadScanoutAddressPipe1(Device, CardAddress);
+    }
+#endif
+    if (OtgIndex != 0u) return STATUS_NOT_SUPPORTED;
+    return DcnReadScanoutAddress(Device, CardAddress);
+}
+
 BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddress)
 {
     ULONG value;
     ULONGLONG scanned;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device != NULL && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314FlipPending(Device, RequestedAddress);
     }
 #endif
@@ -2626,17 +2787,36 @@ BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddre
     return scanned != RequestedAddress;
 }
 
+BOOLEAN DcnFlipPendingForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, ULONGLONG RequestedAddress)
+{
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return TRUE;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (OtgIndex == 1u && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+        return PhoenixDcn314FlipPendingPipe1(Device, RequestedAddress);
+    }
+#endif
+    if (OtgIndex != 0u) return TRUE;
+    return DcnFlipPending(Device, RequestedAddress);
+}
+
 // PROVENANCE: Linux AMD display dc/optc/dcn10/dcn10_optc.c (MIT),
 // optc1_get_position / optc1_get_crtc_scanoutpos. Sample the vertical counter,
 // with the static mode's blank bounds, rather than a software timer's phase.
 // Deriving blank from that same counter avoids a status/position boundary race.
-NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine)
+NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine)
 {
     ULONG bounds, total, position, start, end, line;
     NTSTATUS status;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+    if (OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (OtgIndex == 1u && Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+        return PhoenixDcn314ReadScanLinePipe1(Device, InBlank, ScanLine);
+    }
+#endif
+    if (OtgIndex != 0u) return STATUS_NOT_SUPPORTED;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314ReadScanLine(Device, InBlank, ScanLine);
     }
 #endif
@@ -2691,17 +2871,63 @@ typedef struct _BC250_DCN_VSYNC_CHANGE {
 // WDDM lock here: callers may already hold it while preserving arm/stop order.
 static BOOLEAN DcnVsyncEnableSynchronized(_In_ PVOID Context)
 {
-    BC250_DCN_VSYNC_CHANGE* change=(BC250_DCN_VSYNC_CHANGE*)Context;
-    ULONG value;
-    change->Status=MmioDcnRead(change->Device,BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS,&value);
-    if (!NT_SUCCESS(change->Status)) return FALSE;
-    if (change->On) value|=OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK;
-    else value&=~OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK;
-    change->Status=MmioDcnWriteEx(change->Device,BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS,
-                                DcnVsyncAckValue(value),TRUE);
-    if (NT_SUCCESS(change->Status))
-        InterlockedExchange(&change->Device->DcnVsyncArmed,change->On?1:0);
-    return NT_SUCCESS(change->Status);
+    BC250_DCN_VSYNC_CHANGE* change = (BC250_DCN_VSYNC_CHANGE*)Context;
+    BC250_DEVICE* device = change->Device;
+    const ULONG onBit = OTG0_OTG_GLOBAL_SYNC_STATUS__VUPDATE_NO_LOCK_INT_EN_MASK;
+    const int onFlag = (change->On != FALSE);
+    const ULONG setBit = Bc250DisplayLifecycleVsyncBitVal(onBit, onFlag);
+    const ULONG mask = Bc250DisplayLifecycleVsyncMask(
+        (ULONG)InterlockedCompareExchange(&device->OtgActiveMask, 0, 0),
+        device->DisplayLifecycle.VsyncArmedMask, BC250_OTG_COUNT, onFlag);
+    ULONG armedMask = Bc250DisplayLifecycleInitialArmedMask(
+        device->DisplayLifecycle.VsyncArmedMask,
+        InterlockedCompareExchange(&device->DcnVsyncArmed, 0, 0) != 0, onFlag);
+    ULONG newlyArmed = 0ul;
+    ULONG rbMask;
+    NTSTATUS firstErr = STATUS_SUCCESS;
+    ULONG k;
+
+    if (onFlag) Bc250OtgFlushPendingLocked(device->Otg);
+    for (k = 0u; k < BC250_OTG_COUNT; k++) {
+        ULONG reg = BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS;
+        ULONG value = 0;
+        NTSTATUS st;
+#ifdef BC250_TEST_OTG_GLOBAL_SYNC_REG
+        reg = BC250_TEST_OTG_GLOBAL_SYNC_REG(k);
+        if ((mask & (1ul << k)) == 0ul || reg == 0xFFFFFFFFu) continue;
+#else
+        /* DCN 2.01 hardware currently allowlists pipe 0 only; extra pipes enable when multi-pipe MMIO allowlist lands. */
+        if ((mask & (1ul << k)) == 0ul || k != 0u) continue;
+#endif
+        st = MmioDcnRead(device, reg, &value);
+        if (NT_SUCCESS(st))
+            st = MmioDcnWriteEx(device, reg, DcnVsyncAckValue((value & ~onBit) | setBit), TRUE);
+        if (NT_SUCCESS(st)) {
+            newlyArmed = Bc250DisplayLifecycleTrackNewVsyncBit(newlyArmed, armedMask, k, onFlag);
+            armedMask = Bc250DisplayLifecycleApplyVsyncBit(armedMask, k, onFlag);
+            continue;
+        }
+        firstErr = (NTSTATUS)Bc250DisplayLifecycleFirstError((long)firstErr, (long)st);
+        if (onFlag) break;
+    }
+    rbMask = Bc250DisplayLifecycleRollbackMask(onFlag, (long)firstErr, newlyArmed);
+    for (k = 0u; rbMask != 0ul && k < BC250_OTG_COUNT; k++) {
+        ULONG reg = BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS;
+        ULONG value = 0;
+        if ((rbMask & (1ul << k)) == 0ul) continue;
+#ifdef BC250_TEST_OTG_GLOBAL_SYNC_REG
+        reg = BC250_TEST_OTG_GLOBAL_SYNC_REG(k);
+#endif
+        if (NT_SUCCESS(MmioDcnRead(device, reg, &value)) &&
+            NT_SUCCESS(MmioDcnWriteEx(device, reg, DcnVsyncAckValue(value & ~onBit), TRUE)))
+            armedMask = Bc250DisplayLifecycleApplyVsyncBit(armedMask, k, 0);
+    }
+    if (onFlag && NT_SUCCESS(firstErr) && armedMask == 0ul)
+        firstErr = STATUS_NOT_SUPPORTED;
+    device->DisplayLifecycle.VsyncArmedMask = armedMask;
+    change->Status = firstErr;
+    InterlockedExchange(&device->DcnVsyncArmed, (LONG)(armedMask != 0ul));
+    return NT_SUCCESS(firstErr);
 }
 
 NTSTATUS DcnVsyncEnable(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
@@ -2709,8 +2935,8 @@ NTSTATUS DcnVsyncEnable(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
     BC250_DCN_VSYNC_CHANGE change;
     BOOLEAN returned=FALSE;
     NTSTATUS status;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
         return PhoenixDcn314VsyncEnable(Device, On);
     }
 #endif
@@ -2799,21 +3025,32 @@ void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device)
 // MmioDcnWriteEx take no lock (mmio.c, a mapped BAR5 and a binary search over a static table), which is what
 // makes both legal here. The enable callback changes DcnVsyncArmed and the RMW
 // under this interrupt's synchronization, so it cannot lose a disable to this ACK.
-BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
+// Per-OTG GLOBAL_SYNC_STATUS register offset. On live DCN 2.0.1 hardware only OTG 0 is wired until
+// multi-stream hardware enablement; host tests may supply synthetic offsets for additional OTGs.
+//
+// Two answers, not one. The hardware acknowledgment and the DPC token are separate facts, so they travel
+// separately: the return value says that this driver read and dismissed the event, and QueueDpc says that
+// Bc250OtgAckIsr also accepted the generation token. Once the ACK write succeeds the interrupt was this
+// driver's, whatever the token says; reporting it as unhandled would leave the adapter's own dismissed
+// interrupt unclaimed on the supported shared line, which the kernel answers by looking for another owner.
+// A refused token only suppresses the DPC, so no stale generation is ever reported.
+static BOOLEAN DcnVsyncCheckOtg(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _Inout_ BOOLEAN* QueueDpc)
 {
     ULONG status;
+    NTSTATUS readStatus, writeStatus;
 
-    InterlockedExchange64(&Device->DcnVsyncEntryTime, (LONG64)KeQueryInterruptTime());
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-        return PhoenixDcn314VsyncInterrupt(Device);
+    if (!Bc250OtgIsRunning(&Device->Otg[OtgIndex])) return FALSE;
+#ifdef BC250_TEST_OTG_GLOBAL_SYNC_REG
+    {
+        const ULONG reg = BC250_TEST_OTG_GLOBAL_SYNC_REG(OtgIndex);
+        if (reg == 0xFFFFFFFFu) return FALSE;
+        readStatus = MmioDcnRead(Device, reg, &status);
     }
+#else
+    if (OtgIndex != 0u) return FALSE;
+    readStatus = MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS, &status);
 #endif
-    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return FALSE;
-    if (Device->Mmio == NULL) { InterlockedIncrement(&Device->DcnVsyncNoMmio); return FALSE; }
-    if (!Device->VidPnFlipEnabled) { InterlockedIncrement(&Device->DcnVsyncFlipDisabled); return FALSE; }
-    if (Device->DcnVsyncArmed == 0) { InterlockedIncrement(&Device->DcnVsyncUnarmed); return FALSE; }
-    if (!NT_SUCCESS(MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS, &status)))
+    if (!NT_SUCCESS(readStatus))
     {
         InterlockedIncrement(&Device->DcnVsyncReadFailed);
         InterlockedIncrement(&Device->DcnVsyncRefused);
@@ -2825,24 +3062,61 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
         InterlockedIncrement(&Device->DcnVsyncNoEvent);
         return FALSE;
     }
-
-    // Acknowledge only our event, preserving unrelated enable fields. The
-    // synchronized enable callback cannot interleave this read-modify-write.
-    // Quiet = TRUE (review 16 section 24): this runs at DIRQL, once every vblank, for as long as the hardware
-    // vsync stays armed - MmioDcnWriteEx's own per-write GuardLog would call DbgPrintEx from here on every frame,
-    // forever, which is exactly the kind of unbounded ISR-path cost this driver's hardware-safety rules ask to
-    // avoid (worse under a kernel debugger, where DbgPrint can block on the transport). DcnVsyncTicks below is
-    // the counter that says this ran; nothing here needs a log line to be trusted.
-    if (!NT_SUCCESS(MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS,
-                                   DcnVsyncAckValue(status), TRUE)))
+#ifdef BC250_TEST_OTG_GLOBAL_SYNC_WRITE
+    writeStatus = BC250_TEST_OTG_GLOBAL_SYNC_WRITE(Device, OtgIndex, DcnVsyncAckValue(status));
+#else
+    writeStatus = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_GLOBAL_SYNC_STATUS, DcnVsyncAckValue(status), TRUE);
+#endif
+    if (!NT_SUCCESS(writeStatus))
     {
+        // The write sequence failed, so the event may still stand. Claiming it without dismissing it would
+        // invite the same interrupt again without end.
         InterlockedIncrement(&Device->DcnVsyncAckFailed);
         InterlockedIncrement(&Device->DcnVsyncRefused);
         return FALSE;
     }
-    InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
+    if (!Bc250OtgAckIsr(&Device->Otg[OtgIndex]))
+    {
+        // Dismissed, but the token was refused. The count keeps the case visible in the summary: without it an
+        // acknowledged event that queues no DPC leaves no trace at all.
+        InterlockedIncrement(&Device->DcnVsyncAckNoToken);
+        return TRUE;
+    }
     InterlockedIncrement(&Device->DcnVsyncTicks);
-    InterlockedIncrement(&Device->DcnVsyncAcked);
+    *QueueDpc = TRUE;
+    return TRUE;
+}
+
+BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
+{
+    ULONG active;
+    ULONG k;
+    BOOLEAN anyAcked = FALSE;
+    BOOLEAN queueDpc = FALSE;
+
+    InterlockedExchange64(&Device->DcnVsyncEntryTime, (LONG64)KeQueryInterruptTime());
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+        return PhoenixDcn314VsyncInterrupt(Device);
+    }
+#endif
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return FALSE;
+    if (Device->Mmio == NULL) { InterlockedIncrement(&Device->DcnVsyncNoMmio); return FALSE; }
+    if (!Device->VidPnFlipEnabled) { InterlockedIncrement(&Device->DcnVsyncFlipDisabled); return FALSE; }
+    if (Device->DcnVsyncArmed == 0) { InterlockedIncrement(&Device->DcnVsyncUnarmed); return FALSE; }
+    active = (ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0);
+    if (active == 0u) { InterlockedIncrement(&Device->DcnVsyncNoEvent); return FALSE; }
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        if ((active & (1u << k)) == 0u || !Bc250OtgIsRunning(&Device->Otg[k])) continue;
+        if (DcnVsyncCheckOtg(Device, k, &queueDpc)) anyAcked = TRUE;
+    }
+    if (!anyAcked) return FALSE;
+    // The stamp belongs to the acknowledgment, not to the DPC, so it is taken for every dismissed event.
+    InterlockedExchange64(&Device->DcnVsyncAckTime, (LONG64)KeQueryInterruptTime());
+    // Dismissed, but no OTG accepted the token: the interrupt is this driver's and is reported as handled, and
+    // the DPC that would report a stale generation is not requested.
+    if (!queueDpc) return TRUE;
     Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
     return TRUE;
 }

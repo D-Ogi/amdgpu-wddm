@@ -96,12 +96,16 @@ extern "C" {
 
 /* IH client / IRQ source IDs verified at compile time against Linux v7.3 headers
  * (soc15_ih_clientid.h & ivsrcid/gfx/irqsrcs_gfx_11_0_0.h). */
+#define NAGI_PHX_IH_CLIENTID_DCN       0x04u /* SOC21_IH_CLIENTID_DCN (DCN 3.1.4 HPD/VSync) */
 #define NAGI_PHX_IH_CLIENTID_GFX       0x0Au /* SOC21_IH_CLIENTID_GFX (UTCL2 + SDMA6) */
 #define NAGI_PHX_IH_CLIENTID_VCN       0x10u /* SOC15_IH_CLIENTID_VCN (VCN 4.0.2 unified) */
 #define NAGI_PHX_IH_CLIENTID_VMC       0x12u /* SOC21_IH_CLIENTID_VMC (MMHUB VM fault) */
 #define NAGI_PHX_IH_CLIENTID_GRBM_CP   0x14u /* SOC21_IH_CLIENTID_GRBM_CP (CP EOP & CP faults) */
 #define NAGI_PHX_IH_CLIENTID_DF        0x17u /* SOC21_IH_CLIENTID_DF (DF fault) */
 #define NAGI_PHX_IRQSRC_VM_FAULT       0u    /* UTCL2 / VMC / DF fault src_id */
+#define NAGI_PHX_IRQSRC_DCN_HPD        0x09u /* DCN_1_0__SRCID__DC_HPD1_INT (ctx 0..4 long, 6..10 RX) */
+#define NAGI_PHX_IRQSRC_DCN_VUPDATE_FIRST 0x57u /* OTG0..3 VUPDATE_NO_LOCK (single-owner DIRQL) */
+#define NAGI_PHX_IRQSRC_DCN_VUPDATE_LAST  0x5Au
 #define NAGI_PHX_IRQSRC_SDMA_TRAP      49u   /* GFX_11_0_0__SRCID__SDMA_TRAP (0x31) */
 #define NAGI_PHX_IRQSRC_SDMA_FENCE     67u   /* GFX_11_0_0__SRCID__SDMA_FENCE (0x43) */
 #define NAGI_PHX_IRQSRC_VCN_UNIFIED    119u  /* VCN_4_0__SRCID__UVD_ENC_GENERAL_PURPOSE (0x77) */
@@ -593,6 +597,8 @@ typedef struct NagiPhxIrqDrainStats {
     uint32_t mmhub_vm_fault_count;
     uint32_t df_fault_count;
     uint32_t vcn_unified_count;
+    uint32_t dcn_hpd_long_mask;
+    uint32_t dcn_hpd_rx_mask;
     uint32_t unhandled_count;
     uint32_t sdma_trap_recorded;
     uint32_t sdma_trap_rejected;
@@ -664,6 +670,58 @@ typedef struct NagiPhxSmuMetrics {
     uint32_t metrics_counter;
 } NagiPhxSmuMetrics;
 
+/* Full 160-byte SMU 13.0.4 metrics table mirror (SmuMetrics_t, TABLE_SMU_METRICS = 7, PASSIVE_LEVEL).
+ * Zero implicit padding; matches Linux v7.3 smu13_driver_if_v13_0_4.h:163-216 field for field.
+ * Indices [0] = VDDCR_VDD (GFX rail), [1] = VDDCR_SOC (SOC rail). */
+typedef struct NagiPhxSmuMetricsFull {
+    uint16_t gfxclk_mhz;
+    uint16_t socclk_mhz;
+    uint16_t vclk_mhz;
+    uint16_t dclk_mhz;
+    uint16_t memclk_mhz;
+    uint16_t spare;
+    uint16_t gfx_activity_centi;
+    uint16_t uvd_activity_centi;
+    uint16_t voltage_mv[2];
+    uint16_t current_ma[2];
+    uint16_t power_mw[2];
+    uint16_t core_frequency_mhz[8];
+    uint16_t core_power_mw[8];
+    uint16_t core_temperature_centi_c[8];
+    uint16_t l3_frequency_mhz;
+    uint16_t l3_temperature_centi_c;
+    uint16_t gfx_temp_centi_c;
+    uint16_t soc_temp_centi_c;
+    uint16_t throttler_status;
+    uint16_t current_socket_power_mw;
+    uint16_t stapm_opn_limit_w;
+    uint16_t stapm_current_limit_w;
+    uint32_t apu_power_mw;
+    uint32_t dgpu_power_mw;
+    uint16_t vdd_tdc_value_ma;
+    uint16_t soc_tdc_value_ma;
+    uint16_t vdd_edc_value_ma;
+    uint16_t soc_edc_value_ma;
+    uint16_t infra_cpu_max_freq_mhz;
+    uint16_t infra_gfx_max_freq_mhz;
+    uint16_t skin_temp_centi_c;
+    uint16_t device_state;
+    uint16_t cur_temp_centi_c;
+    uint16_t filter_alpha_value;
+    uint16_t avg_gfxclk_mhz;
+    uint16_t avg_fclk_mhz;
+    uint16_t avg_gfx_activity_centi;
+    uint16_t avg_socclk_mhz;
+    uint16_t avg_vclk_mhz;
+    uint16_t avg_vcn_activity_centi;
+    uint16_t avg_dram_reads;
+    uint16_t avg_dram_writes;
+    uint16_t avg_socket_power_mw;
+    uint16_t avg_core_power_mw;
+    uint16_t avg_core_c0_residency[8];
+    uint32_t metrics_counter;
+} NagiPhxSmuMetricsFull;
+
 /* SMU 13.0.4 AUTO DPM frequency range unlock result (PASSIVE_LEVEL). */
 #define NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK (1u << 0)
 #define NAGI_PHX_SMU_DPM_UNLOCK_FCLK   (1u << 1)
@@ -690,9 +748,10 @@ int    nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
 int    nagi_phx_smu_read_clocks_fast(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
 int    nagi_phx_smu_read_dpm_clocks(NagiPhxAdapter *adapter, NagiPhxSmuDpmClocks *out);
 int    nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out);
+int    nagi_phx_smu_read_metrics_full(NagiPhxAdapter *adapter,
+                                      NagiPhxSmuMetrics *out_basic,
+                                      NagiPhxSmuMetricsFull *out_full);
 int    nagi_phx_smu_unlock_auto_dpm(NagiPhxAdapter *adapter, NagiPhxSmuDpmUnlockResult *out);
-/* Only within the last successful AUTO GFX range. PASSIVE_LEVEL. */
-int    nagi_phx_smu_set_gfx_floor(NagiPhxAdapter *adapter, uint32_t mhz);
 int    nagi_phx_smu_set_workload_3d(NagiPhxAdapter *adapter, bool enable);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
 int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);
@@ -746,6 +805,9 @@ int    nagi_phx_psp_get_load_trace(const NagiPhxAdapter *adapter,
                                    uint32_t max_entries,
                                    uint32_t *out_count,
                                    bool *out_autoload_issued);
+int    nagi_phx_psp_load_dmub_fw(NagiPhxAdapter *adapter,
+                                 const uint8_t *ucode_data,
+                                 uint32_t ucode_size);
 int    nagi_phx_queue_mes_build_map_legacy(const NagiPhxMesLegacyQueue *q,
                                            uint32_t out_dwords[64]);
 int    nagi_phx_queue_mes_build_unmap_legacy(const NagiPhxMesLegacyQueue *q,
@@ -807,6 +869,54 @@ int    nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
                                  uint32_t arg0,
                                  uint32_t arg1,
                                  uint32_t *out_val);
+
+/* ---- 7. DCN 3.1.4 DMUB Control & Seg2 MMIO Allow-List ---- */
+#define NAGI_PHX_DMUB_MAX_VBIOS_BYTES (256u * 1024u)
+
+typedef struct NagiPhxDmubHaltInfo {
+    uint32_t hw_supported;
+    uint32_t pre_cntl;
+    uint32_t pre_scratch0;
+    uint32_t pre_scratch14;
+    uint32_t post_cntl;
+    uint32_t post_scratch0;
+    uint64_t duration_us;
+} NagiPhxDmubHaltInfo;
+
+typedef struct NagiPhxDmubBootInfo {
+    uint32_t fw_version;
+    uint32_t cntl;
+    uint32_t scratch0;
+    uint32_t scratch1;
+    uint32_t scratch14;
+    uint32_t dmub_bo_size;
+    uint64_t dmub_bo_mc_addr;
+    uint64_t cw4_mc_addr;
+} NagiPhxDmubBootInfo;
+
+/* Max IRQL: DIRQL (pure stateless check). */
+bool   nagi_phx_dmub_seg2_reg_allowed(uint32_t dmu_seg2_rel_dw, bool is_write);
+/* Max IRQL: DIRQL (reads resident BO/FW state only). */
+bool   nagi_phx_dmub_has_resident_bo(const NagiPhxAdapter *adapter);
+/* Max IRQL: DIRQL (reads DMUB ready/quarantine state only). */
+int    nagi_phx_dmub_is_ready(const NagiPhxAdapter *adapter);
+/* Max IRQL: PASSIVE_LEVEL. Unconditionally halts a foreign DMCUB instance and
+ * verifies DMCUB_CNTL.DMCUB_ENABLE == 0 (fail-closed on any error). */
+int    nagi_phx_dmub_halt_foreign(NagiPhxAdapter *adapter,
+                                  NagiPhxDmubHaltInfo *out_info);
+/* Max IRQL: PASSIVE_LEVEL. Loads DAL DMUB firmware into a driver-owned VRAM BO,
+ * authenticates via PSP LOAD_IP_FW(51), configures windows & boot options, and
+ * waits for auto-load. Frees BO & FW on initial-boot failure unless quarantined. */
+int    nagi_phx_dmub_load_and_init(NagiPhxAdapter *adapter,
+                                   const uint8_t *vbios_rom,
+                                   uint32_t vbios_bytes,
+                                   NagiPhxDmubBootInfo *out_info);
+/* Max IRQL: PASSIVE_LEVEL. Resumes DMUB across TDR/D3/S0ix using the resident
+ * VRAM BO and cached firmware image (zero VRAM allocation, zero disk I/O). */
+int    nagi_phx_dmub_resume(NagiPhxAdapter *adapter,
+                            const uint8_t *vbios_rom,
+                            uint32_t vbios_bytes,
+                            NagiPhxDmubBootInfo *out_info);
 
 #ifdef __cplusplus
 }

@@ -49,7 +49,7 @@ $kmdSrc    = (Get-Content "$repo\driver\kmd\phoenix_kmd.c" -Raw).Replace("`r`n",
 # Test 5: Static source-contract checks (only on positive run).
 if (-not $Mutation) {
     # 5.1 PhoenixKmdNodeBusy acquires QueueLock BEFORE BridgeLock.
-    $nodeBusyFn = SliceBetween $pagingSrc "BOOLEAN`nPhoenixKmdNodeBusy(" "BOOLEAN`nPhoenixKmdNodeUnreported(" 'static-node-busy'
+    $nodeBusyFn = SliceBetween $pagingSrc "BOOLEAN`nPhoenixKmdNodeBusy(" "BOOLEAN`nPhoenixKmdTryFreezeForReset(" 'static-node-busy'
     $qLockPos = $nodeBusyFn.IndexOf('KeAcquireSpinLock(&pg->QueueLock', [StringComparison]::Ordinal)
     $bLockPos = $nodeBusyFn.IndexOf('KeAcquireSpinLock(&state->BridgeLock', [StringComparison]::Ordinal)
     if ($qLockPos -lt 0 -or $bLockPos -lt 0 -or $qLockPos -ge $bLockPos) {

@@ -245,7 +245,7 @@ void run_with_hook(PsoJob* job) noexcept {
 
 // The oldest queued job, claimed, or null when the pool stops. Under the pool's lock, which the sleep releases.
 PsoJob* take_job(uint32_t slot) noexcept {
-    AcquireSRWLockExclusive(&g_pool.lock);
+    native12::SrwExclusive held(g_pool.lock);
     if (g_pool.boosted[slot]) {
         g_pool.boosted[slot] = false;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -255,14 +255,11 @@ PsoJob* take_job(uint32_t slot) noexcept {
             unlink_locked(job);
             job->runner.store(GetCurrentThreadId(), std::memory_order_relaxed);
             job->state.store(static_cast<uint32_t>(PsoState::Running), std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&g_pool.lock);
             return job;
         }
-        if (g_pool.stop) break;
+        if (g_pool.stop) return nullptr;
         SleepConditionVariableSRW(&g_pool.work, &g_pool.lock, INFINITE, 0);
     }
-    ReleaseSRWLockExclusive(&g_pool.lock);
-    return nullptr;
 }
 
 DWORD WINAPI pool_thread(void* arg) noexcept {

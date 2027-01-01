@@ -37,17 +37,30 @@ body='\n'.join([
     *(function(x) for x in (
         'static BOOLEAN WddmReadCompletedPrimary(',
         'static void WddmVSyncControlNote(',
+        'static void WddmVSyncDpcTick(',
         'static BOOLEAN WddmOwedUnshown(',
+        'static void WddmDcnVsyncOtg(',
+        'static void WddmDcnRetireStoppedRoutes(',
         'void WddmDcnVsync(',
+        'static void WddmUnbindAllOtgs(',
+        'static void WddmBindInitialOtg(',
         'static ULONG WddmImmediateRecordCopy(',
         'static NTSTATUS WddmPresentDmaFlip(')),
+    between('typedef struct _BC250_WDDM_OTG_EPOCH {','static ULONG WddmInitialSourceCount('),
+    function('static void WddmOtgInvalidateAll('),
     between('// ---- BD-170 r6: the flip state machine','// ---- interrupts'),
     *(function(x) for x in (
+        'static void WddmDestroyWaitScanoutTransition(',
         'static NTSTATUS Bc250WddmDestroyAllocation(',
         'static NTSTATUS WddmControlInterruptCommon(',
         'static NTSTATUS Bc250WddmControlInterrupt(',
-        'static NTSTATUS Bc250WddmControlInterrupt2('))])
+        'static NTSTATUS Bc250WddmControlInterrupt2(')),
+    between('#if defined(AMDGPU_WDDM_LAB_FLAVOUR)\n// ---- BD-223 (lab flavour): plane 0 of the multiplane-overlay DDIs',
+            '// ---- the table')])
 fixture=Path(__file__).with_name('vidpn_flip_test.c').read_text()
+otg_inc='#include "otg_vsync.h"    /* per-source and per-OTG VSync state, as the driver has it */'
+if fixture.count(otg_inc)!=1: raise SystemExit('the fixture has no single otg_vsync.h include')
+otg_header=a.source.with_name('otg_vsync.h').read_text()
 if fixture.count('/* ACTUAL_SOURCE */')!=1: raise SystemExit('the fixture has no single /* ACTUAL_SOURCE */ marker')
-a.out.write_text(fixture.replace('/* ACTUAL_SOURCE */',body),newline='\n')
+a.out.write_text(fixture.replace(otg_inc,otg_header).replace('/* ACTUAL_SOURCE */',body),newline='\n')
 print('Extracted the flip path from',a.source)

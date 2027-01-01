@@ -196,7 +196,7 @@ class RuntimeHeapImports final {
     Record* held_{},*held_tail_{};
     uint32_t held_count_{};
     uint64_t held_bytes_{},deposits_{};
-    bool draining_{};
+    bool draining_{},drain_retry_{};
     ImportReleasePolicy policy_{};
     // M15.14: what the scan-out decision needs. force_cpu_ is the desktop route's kill switch, which decides
     // whether the compositor is the CPU UMD and therefore whether any flip exists; it is taken once, in the
@@ -212,7 +212,8 @@ class RuntimeHeapImports final {
     unsigned long force_cpu_{};
     bool force_cpu_denied_{};
     unsigned (*desktop_route_reader_)(bc250_desktop_route*) noexcept{};
-    ScanoutModeList (*mode_list_reader_)(UINT64 luid,unsigned width,unsigned height) noexcept{};
+    ScanoutModeList (*mode_list_reader_)(UINT64 luid,D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
+                                         unsigned width,unsigned height) noexcept{};
     ProgressSource progress_{};
     // What a request inside the shareable envelope gets (EnvelopeCreate), from the experiment list, once per
     // device. envelope_tiled_: the probes that the runtime accepted, each a private texture that stayed tiled;
@@ -320,9 +321,11 @@ public:
     // Whether the adapter's video present source offers a width x height source mode now. allocate() calls
     // it only for a primary whose first answer was SourceGeometry (C71); a device without an adapter asks
     // with LUID 0, which the shell's reader answers Failed.
-    ScanoutModeList mode_list_now(unsigned width,unsigned height) const noexcept;
+    ScanoutModeList mode_list_now(D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
+                                  unsigned width,unsigned height) const noexcept;
     // The host tests' seam: a reader in place of the kernel driver's mode list.
-    void read_mode_list_with(ScanoutModeList (*reader)(UINT64,unsigned,unsigned) noexcept) noexcept {
+    void read_mode_list_with(
+        ScanoutModeList (*reader)(UINT64,D3DDDI_VIDEO_PRESENT_SOURCE_ID,unsigned,unsigned) noexcept) noexcept {
         mode_list_reader_=reader;
     }
     // The policy of the shareable envelope, and the host tests' seam for it: the process's experiment list is

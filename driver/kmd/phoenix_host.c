@@ -6,7 +6,7 @@
 #include <ntstrsafe.h>
 #include "phoenix_kmd.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
 #define PHOENIX_BO_HANDLE_MAGIC      0x5048424Fu /* 'PHBO' */
 #define PHOENIX_HOST_MAX_BO_BYTES    0x10000000ULL /* 256 MiB per single BO */
@@ -257,6 +257,20 @@ PhxOpWreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_flags)
     if (!PhxOpAllowMmio(ctx, dword_off, true)) {
         PhoenixHostRecordFault(state, "wreg32", NAGI_PHX_ERR_ALLOWLIST);
         return;
+    }
+    if (state->DmuSeg2Dw != 0u &&
+        dword_off == (state->DmuSeg2Dw + BC250_PHX_DMUB_MMHUBBUB_SOFT_RESET_REL))
+    {
+        ULONG curVal = 0xFFFFFFFFu;
+        status = PhoenixHostReadMmio32(state, dword_off, &curVal);
+        if (!NT_SUCCESS(status) ||
+            !Bc250PhxHostDmubSoftResetWriteAllowed((uint32_t)curVal, val))
+        {
+            PhoenixHostRecordFault(state, "wreg32", NAGI_PHX_ERR_ALLOWLIST);
+            return;
+        }
+        val = ((uint32_t)curVal & ~BC250_PHX_DMUB_DMUIF_SOFT_RESET_MASK) |
+              (val & BC250_PHX_DMUB_DMUIF_SOFT_RESET_MASK);
     }
     status = PhoenixHostWriteMmio32(state, dword_off, val);
     if (!NT_SUCCESS(status)) {
@@ -2803,13 +2817,22 @@ PhxOpReleaseFirmware(void *ctx, const uint8_t *data)
 static int
 PhxOpReadVfct(void *ctx, uint8_t *out_buf, size_t buf_len, size_t *out_len)
 {
-    UNREFERENCED_PARAMETER(ctx);
-    UNREFERENCED_PARAMETER(out_buf);
-    UNREFERENCED_PARAMETER(buf_len);
-    if (out_len != NULL) {
-        *out_len = 0u;
+    const PHOENIX_KMD_STATE *state = (const PHOENIX_KMD_STATE *)ctx;
+    const BC250_ATOM_IMAGE *rom;
+
+    if (!out_len) return NAGI_PHX_ERR_INVALID;
+    *out_len = 0u;
+    if (!state || !out_buf) return NAGI_PHX_ERR_INVALID;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return NAGI_PHX_ERR_IRQL;
+    /* The consumer requests the selected PCI ROM, not the ACPI envelope. */
+    rom = &state->DisplayRom.Image;
+    if (!rom->Bytes || !rom->Length || rom->Length > NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+        return NAGI_PHX_ERR_NOTSUPP;
     }
-    return NAGI_PHX_ERR_NOTSUPP;
+    if (buf_len < rom->Length) return NAGI_PHX_ERR_NOSPC;
+    RtlCopyMemory(out_buf, rom->Bytes, rom->Length);
+    *out_len = rom->Length;
+    return NAGI_PHX_OK;
 }
 
 /* ---- Logging & Trap Notification --------------------------------------------------------------------------- */
@@ -2920,4 +2943,4 @@ PhoenixHostInitOps(_Inout_ PHOENIX_KMD_STATE *State)
 
 #else
 typedef int phoenix_host_disabled_tu_t;
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

@@ -11,11 +11,53 @@
 static unsigned g_checks, g_failures;
 #define CHECK(x) do { ++g_checks; if (!(x)) { ++g_failures; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
 
+static void CheckDisplayInventory(void)
+{
+    BC250_DCN_CAPS row = Bc250DcnCaps201;
+    BC250_DISPLAY_INVENTORY inv;
+    BC250_DISPLAY_BACKEND phx = Bc250DisplayBackendSelectForProfile(1u, BC250_DCN_3_1_4, 0);
+
+    inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_NONE, &row);
+    CHECK(!inv.Pipes && !inv.TimingGenerators && !inv.Sources && !inv.Children);
+    inv = Bc250DisplayStartInventory((BC250_DISPLAY_BACKEND)99, &row);
+    CHECK(!inv.Pipes && !inv.TimingGenerators && !inv.Sources && !inv.Children);
+    inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_DCN_2_01, &row);
+    CHECK(inv.Pipes == 4u && inv.TimingGenerators == 2u);
+    CHECK(inv.Sources == 1u && inv.Children == 1u);
+    inv = Bc250DisplayStartInventory(phx, 0);
+    CHECK(inv.Pipes == 4u && inv.TimingGenerators == 4u);
+    CHECK(inv.Sources == 2u && inv.Children == 2u);
+    inv = Bc250DisplayStartInventory(Bc250DisplayBackendSelectForProfile(0u, BC250_DCN_3_1_4, 0), 0);
+    CHECK(!inv.Pipes && !inv.TimingGenerators && !inv.Sources && !inv.Children);
+    inv = Bc250DisplayStartInventory(Bc250DisplayBackendSelectForProfile(1u, 999u, 0), 0);
+    CHECK(!inv.Pipes && !inv.TimingGenerators && !inv.Sources && !inv.Children);
+    CHECK(!Bc250DcnCapsForPci(0x1002u, 0x15bfu));
+    inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_DCN_2_01, 0);
+    CHECK(!inv.Sources && !inv.Children);
+    row.Pipes = 10u;
+    row.TimingGenerators = 7u;
+    inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_DCN_2_01, &row);
+    CHECK(inv.Pipes == 10u && inv.TimingGenerators == 7u);
+    CHECK(inv.Sources == 1u && inv.Children == 1u);
+    row.TimingGenerators = 0u;
+    inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_DCN_2_01, &row);
+    CHECK(!inv.Sources && !inv.Children);
+    row.TimingGenerators = 2u;
+    row.Pipes = 0u;
+    inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_DCN_2_01, &row);
+    CHECK(!inv.Sources && !inv.Children);
+    row = Bc250DcnCaps201;
+    row.Version = BC250_DCN_3_1_4;
+    inv = Bc250DisplayStartInventory(BC250_DISPLAY_BACKEND_DCN_2_01, &row);
+    CHECK(!inv.Sources && !inv.Children);
+}
+
 int main(void)
 {
     const BC250_DCN_CAPS* c = Bc250DcnCapsForPci(0x1002u, 0x13FEu);
     BC250_DCN_CAPS synth;
 
+    CheckDisplayInventory();
     CHECK(c == &Bc250DcnCaps201);
     CHECK(Bc250DcnCapsForPci(0x1002u, 0x9999u) == 0);
     CHECK(Bc250DcnCapsForPci(0x10DEu, 0x13FEu) == 0);

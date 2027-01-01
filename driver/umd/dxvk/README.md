@@ -701,16 +701,38 @@ What the device does:
 
 What the device does not do (known deviations):
 
-- No decoder and no content protection. The decoder profile count is 0, the
-  content protection caps are 0, and each decoder, crypto and channel entry
-  refuses with a status that its reference page permits. The
-  `ddi_error_policy` gate reads those statuses.
+- The release build reports zero decoder profiles. The lab build reports
+  H.264 VLD without film grain synthesis, with NV12 output. Both builds
+  report no content protection. Unsupported calls return documented errors. The
+  `ddi_error_policy` gate reads those statuses. The decoder entries, the
+  decoder output view and the WDDM 2.0 capability queries are in
+  `ddi-video-decode.cpp`. The processor, the content protection and the table
+  builders stay in `ddi-video.cpp`. Both units refuse through the one
+  `kVideoRefusals` table (`video_refusal`).
 - Progressive frames only. The rate conversion caps show no deinterlacing and
   no custom rate.
 - One input stream, no filters, no stereo, no rotation and no mirror.
 - No HDR. HDR metadata is accepted and has no effect.
 - The overlay answers stay "none" until the KMD reports the YUV plane
   (`bc250_scanout_mpo_yuv`).
+
+The resource path (`ddi-resource.cpp`) holds two rules for compute decode.
+
+- A buffer with `D3D11_DDI_BIND_DECODER` holds its bytes in host memory of the
+  shell and has no engine buffer. Such a buffer is one of the DXVA buffers of
+  a decode. The runtime writes it on the CPU and the slice parsing reads it on
+  the CPU, so an engine buffer only adds a readback. `ResourceMap` gives the
+  block itself and `ResourceUnmap` does no work. `host_decoder_buffer` decides
+  this, and the description goes through `convert_resource` first, so a bad
+  usage, flag or size has the same refusal as for any buffer.
+- A texture with `D3D11_DDI_BIND_DECODER` also carries
+  `D3D11_BIND_RENDER_TARGET` in its engine description. The lab build adds
+  `D3D11_BIND_UNORDERED_ACCESS` for the compute export pass. The DDI forbids
+  the runtime to send the two flags together, and that rule binds the runtime
+  and not the engine allocation. `convert_resource` does not add the flag, and
+  each shared-surface record keeps the bind flags that the runtime asked for.
+  `engine_texture_bind_flags` holds the rule, and each site that completes an
+  engine texture description calls it.
 
 Host test: `ddi-video-test.cpp` in `ddi-draw-test.exe`
 (`tools/build/test-umd-ddi-draw.ps1`). It checks the tables, the sub IDs,

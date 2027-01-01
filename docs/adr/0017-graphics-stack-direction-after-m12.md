@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0017: graphics stack direction after M12 (hosted ICD for M13, system D3D11 on DXVK, native D3D12 on vkd3d-proton)
 
-Date: 2026-09-26 (amended 2026-12-26: point 5 adds surgical D3D12 fast-paths first, with a standalone partially native engine over Mesa core as the next step). Status: accepted direction. Amends ADR 0009 point 2 (candidate routes) and point 3 (how the
+Date: 2026-09-26 (amended 2026-12-26: point 5 adds surgical D3D12 fast-paths first, with a standalone partially native engine over Mesa core as the next step). Amended 2026-12-29: point 5 records software VRS on gfx1013 as a conformance path. Status: accepted direction. Amends ADR 0009 point 2 (candidate routes) and point 3 (how the
 route is recorded). M13's acceptance criteria in the [main roadmap](../archive/00-goal-and-roadmap.md) and the
 [M13.1-M13.7 gates](../archive/m13-accelerated-desktop-roadmap.md) are unchanged. Nothing in this ADR is a measured
 result unless it cites a `facts.md` row.
@@ -75,6 +75,9 @@ The same notes settled what comes after M13
    command lists on a device. The standalone native engine builds as a separate LGPL-2.1-or-later DLL outside the
    PolyForm Noncommercial D3D12 shell. Making it the release default stays a separate project decision after
    feature parity and full HLK and game verification.
+   **Amendment (2026-12-29):** Software VRS on gfx1013 is strictly a Feature Level 12_2 conformance and
+   compatibility path, not a performance optimization, because hardware without a VRS rasterizer still
+   launches full fine 1x1 pixel waves.
 6. **Licensing.** No relicensing for this plan. vkd3d-proton (LGPL) is loaded as a separate DLL. The AGPL
    virtio-d3d11 prototype stays read-only prior art. Any reuse of its code is a new, specific decision. The
    project's Mesa-side changes are offered under Mesa's MIT terms in the public fork so that upstream can take

@@ -1,10 +1,10 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * driver/kmd/phoenix_kmd.c - M4 Phoenix (GC 11.0.1 / DCN 3.1.4 / MMHUB 3.0.1 /
- * NBIO 7.7.0 / SDMA 6.0.1) lab bring-up orchestration (ADR 0022).
+ * driver/kmd/phoenix_kmd.c - Phoenix (GC 11.0.1 / DCN 3.1.4 / MMHUB 3.0.1 /
+ * NBIO 7.7.0 / SDMA 6.0.1) bring-up and WDDM runtime orchestration (ADR 0022).
  *
- * Compiled and linked only in lab builds with AMDGPU_WDDM_PHOENIX_KMD enabled.
+ * Compiled and linked when AMDGPU_WDDM_PHOENIX_KMD is enabled (release and lab).
  */
 #include "bc250kmd.h"
 #include <ntstrsafe.h>
@@ -12,7 +12,9 @@
 #include "phoenix_paging.h"
 #include "phoenix_caps_bridge.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+
+#include "phoenix_dcn314_routes.h"
 
 #define PHX_PCI_STATUS_OFFSET        0x06u
 #define PHX_PCI_STATUS_CAP_LIST      0x0010u
@@ -1251,8 +1253,12 @@ static NTSTATUS PhoenixBuildInventoryAndBackings(_In_ const BC250_DEVICE *Device
     Scratch->HostInput.GartPdInSystem = 1u;
     Scratch->HostInput.RequireM4MemoryProof = 0u;
     Scratch->HostInput.EnableM5Runtime = 1u;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     Scratch->HostInput.EnableVcn =
         (State->VcnPresent && GuardLabPhoenixVcn() == 1u) ? 1u : 0u;
+#else
+    Scratch->HostInput.EnableVcn = 0u;
+#endif
 
     Scratch->HostInput.VramStart = vramStart;
     Scratch->HostInput.VramSize = vramSize;
@@ -2204,6 +2210,7 @@ static void PhoenixLogSmuStop(_In_ const PHOENIX_KMD_STATE *State)
              State->SmuClockStats.LastAvgFclkMhz, State->SmuClockStats.PeakAvgFclkMhz,
              State->SmuClockStats.LastMemclkMhz, State->SmuClockStats.PeakMemclkMhz,
              State->SmuClockStats.LastSocclkMhz, State->SmuClockStats.PeakSocclkMhz);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     /* A busy WDDM summary and the trace can exceed the rolling log tail.
      * Save the summary first when file logging is active and safe. The
      * normal PnP checkpoint appends the trace and the rest of the stop. */
@@ -2211,6 +2218,7 @@ static void PhoenixLogSmuStop(_In_ const PHOENIX_KMD_STATE *State)
         GuardLogKeep();
     }
     Bc250PhxSmuTraceLog(&State->SmuTrace, State->SmuMetricsSampleCount, GuardLog);
+#endif
 }
 
 static void PhoenixRecordSmuMetricsSample(_Inout_ PHOENIX_KMD_STATE *State,
@@ -2221,8 +2229,13 @@ static void PhoenixRecordSmuMetricsSample(_Inout_ PHOENIX_KMD_STATE *State,
     if (State == NULL || M == NULL) {
         return;
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     Bc250PhxSmuTraceRecord(&State->SmuTrace, State->SmuMetricsSampleCount,
                            (uint32_t)GuardLogMilliseconds(), Phase, M, Clocks);
+#else
+    UNREFERENCED_PARAMETER(Clocks);
+    UNREFERENCED_PARAMETER(Phase);
+#endif
     State->SmuMetricsSampleCount++;
     State->SmuThrottlerOrMask |= (ULONG)M->throttler_status;
     State->SmuLastThrottlerMask = (ULONG)M->throttler_status;
@@ -2298,13 +2311,86 @@ static void PhoenixRecordSmuClockSample(_Inout_ PHOENIX_KMD_STATE *State,
     }
 }
 
+static uint64_t PhoenixSensorLuid(_In_ const BC250_DEVICE *Device)
+{
+    return ((uint64_t)(uint32_t)Device->StartInfo.AdapterLuid.HighPart << 32) |
+           (uint32_t)Device->StartInfo.AdapterLuid.LowPart;
+}
+
+void PhoenixKmdSensorsStart(_Inout_ BC250_DEVICE *Device)
+{
+    KIRQL irql;
+    if (Device->PhoenixSensors == NULL) {
+        return;
+    }
+    KeAcquireSpinLock(&Device->SensorLock, &irql);
+    if (Device->Started && PhoenixKmdIsLiveWddm(Device))
+        Bc250PhxSensorsOpen(Device->PhoenixSensors, PhoenixSensorLuid(Device), KeQueryInterruptTime());
+    KeReleaseSpinLock(&Device->SensorLock, irql);
+}
+
+void PhoenixKmdSensorsStop(_Inout_ BC250_DEVICE *Device)
+{
+    KIRQL irql;
+    if (Device->PhoenixSensors == NULL) {
+        return;
+    }
+    KeAcquireSpinLock(&Device->SensorLock, &irql);
+    Bc250PhxSensorsClose(Device->PhoenixSensors);
+    KeReleaseSpinLock(&Device->SensorLock, irql);
+}
+
+uint64_t PhoenixKmdSensorsPause(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    uint64_t token;
+    KIRQL irql;
+    if (State->Device->PhoenixSensors == NULL) {
+        return 0ULL;
+    }
+    KeAcquireSpinLock(&State->Device->SensorLock, &irql);
+    token = Bc250PhxSensorsPause(State->Device->PhoenixSensors);
+    KeReleaseSpinLock(&State->Device->SensorLock, irql);
+    return token;
+}
+
+void PhoenixKmdSensorsResume(_Inout_ PHOENIX_KMD_STATE *State, uint64_t Token)
+{
+    KIRQL irql;
+    if (State->Device->PhoenixSensors == NULL) {
+        return;
+    }
+    KeAcquireSpinLock(&State->Device->SensorLock, &irql);
+    Bc250PhxSensorsResume(State->Device->PhoenixSensors, PhoenixSensorLuid(State->Device), Token, KeQueryInterruptTime());
+    KeReleaseSpinLock(&State->Device->SensorLock, irql);
+}
+
+static uint64_t PhoenixSensorBegin(_Inout_ BC250_DEVICE *Device, _Out_ uint64_t *Luid)
+{
+    KIRQL irql;
+    uint64_t epoch;
+    if (Device->PhoenixSensors == NULL) {
+        *Luid = 0ULL;
+        return 0ULL;
+    }
+    KeAcquireSpinLock(&Device->SensorLock, &irql);
+    *Luid = Device->PhoenixSensors->Luid;
+    epoch = Device->PhoenixSensors->Cache.Active ? Device->PhoenixSensors->Cache.Last.Epoch : 0;
+    KeReleaseSpinLock(&Device->SensorLock, irql);
+    return epoch;
+}
+
 /* Execute one SMU clock + metrics sample under caller-held SmuSampleRundown (or Force at stop). */
 static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLEAN CheckInterval)
 {
     NagiPhxAdapter *adapter;
     NagiPhxSmuClocks clk;
     NagiPhxSmuMetrics metrics;
+    NagiPhxSmuMetricsFull fullMetrics;
     const NagiPhxSmuClocks *sampled = NULL;
+    const NagiPhxSmuMetrics *table = NULL;
+    const NagiPhxSmuMetricsFull *fullTable = NULL;
+    uint64_t epoch = 0, luid = 0, clockTime = 0, tableTime = 0;
+    KIRQL irql;
     char samplePhase;
 
     if (CheckInterval) {
@@ -2339,21 +2425,41 @@ static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLE
             (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
             return;
         }
+        epoch = PhoenixSensorBegin(State->Device, &luid);
+        if (!epoch) {
+            (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
+            return;
+        }
     }
-
     RtlZeroMemory(&clk, sizeof(clk));
     if (nagi_phx_smu_read_clocks_fast(adapter, &clk) == NAGI_PHX_OK) {
+        clockTime = KeQueryInterruptTime();
         PhoenixRecordSmuClockSample(State, &clk, FALSE);
         sampled = &clk;
     }
     if (State->SmuTableReady) {
         RtlZeroMemory(&metrics, sizeof(metrics));
-        if (nagi_phx_smu_read_metrics(adapter, &metrics) == NAGI_PHX_OK) {
+        RtlZeroMemory(&fullMetrics, sizeof(fullMetrics));
+        if (nagi_phx_smu_read_metrics_full(adapter, &metrics, &fullMetrics) == NAGI_PHX_OK) {
+            tableTime = KeQueryInterruptTime();
+            table = &metrics;
+            fullTable = &fullMetrics;
             PhoenixRecordSmuMetricsSample(State, &metrics, sampled, samplePhase);
         }
     }
     (void)InterlockedExchange64(&State->SmuLastSampleTicks, (LONGLONG)KeQueryInterruptTime());
     if (CheckInterval) {
+        BC250_SENSOR_SNAPSHOT sample;
+        /* Internal observations only. Do not infer sensor availability
+         * from a successful table read. Keep only the update counter. */
+        Bc250PhxSensorSample(&sample, luid, epoch,
+                             BC250_SENSOR_CLOCK_BITS | BC250_SENSOR_BIT(MetricsCounter),
+                             sampled, table);
+        if (State->Device->PhoenixSensors != NULL) {
+            KeAcquireSpinLock(&State->Device->SensorLock, &irql);
+            (void)Bc250PhxSensorsPublish(State->Device->PhoenixSensors, &sample, fullTable, clockTime, tableTime);
+            KeReleaseSpinLock(&State->Device->SensorLock, irql);
+        }
         (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
     }
 }
@@ -2568,8 +2674,22 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
         return (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
     }
 
-    /* Keep node 3 closed until the user and kernel drivers agree. */
-    State->VcnLive = FALSE;
+    {
+        BOOLEAN vcnLive = (State->Inventory.enable_vcn &&
+                           Scratch->GfxCfg.vcn_fw_version != 0u) ? TRUE : FALSE;
+
+        if (vcnLive) {
+            uint32_t mmhubEng = 0u;
+            rc = nagi_phx_addr_alloc_vm_inv_eng(State->Adapter, NAGI_PHX_HUB_MM0, &mmhubEng);
+            if (rc != NAGI_PHX_OK) {
+                GuardLog("phx: live wddm alloc mmhub vm_inv_eng failed rc=%d", rc);
+                return (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
+            }
+            State->MmhubFlushInvEng = (ULONG)mmhubEng;
+            State->MmhubFlushInvEngAllocated = TRUE;
+        }
+        State->VcnLive = vcnLive;
+    }
 
     RtlZeroMemory(&Scratch->CapsHost, sizeof(Scratch->CapsHost));
     Scratch->CapsHost.PciDomain = 0u;
@@ -2965,13 +3085,14 @@ NTSTATUS PhoenixPanelBeginStartup(_Inout_ BC250_DEVICE *Device, _Out_ BOOLEAN *T
     if (!NT_SUCCESS(status)) {
         if (*Touched) return status;
         GuardLog("display: phoenix dcn314 start-blank refused without hw touch; falling back to Phase 1");
-        (void)PhoenixDcn314Stop(Device);
+        return PhoenixDcn314Stop(Device);
     }
-    return STATUS_SUCCESS;
+    return PhoenixDcn314HpdOpen(Device);
 }
 
 void PhoenixPanelDrainDevice(_Inout_ BC250_DEVICE *Device)
 {
+    PhoenixDcn314HpdClose(Device);
     if (Device->PhoenixKmd != NULL) {
         PhoenixPanelQueueDrain((PHOENIX_KMD_STATE *)Device->PhoenixKmd);
     }
@@ -3015,6 +3136,15 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     KeInitializeMutex(&state->VcnSubmitMutex, 0u);
     KeInitializeMutex(&state->VcnPowerMutex, 0u);
     KeInitializeMutex(&state->StablePowerMutex, 0u);
+    ExInitializeFastMutex(&state->Dcn314.BacklightLock);
+    ExInitializeFastMutex(&state->Dcn314.SmuLock);
+    state->Dcn314.SmuLockInitialized = TRUE;
+    KeInitializeMutex(&state->Dcn314.ExtPipeLock, 0u);
+    KeInitializeSpinLock(&state->Dcn314.HpdQueueLock);
+    KeInitializeEvent(&state->Dcn314.HpdIdleEvent, NotificationEvent, TRUE);
+    state->Dcn314.HpdWorkState = (LONG)PhxHpdWorkClosed;
+    InterlockedExchange(&state->Dcn314.HpdClosing, 1L);
+    PhxDualPipeInit(&state->Dcn314.ExtPipe);
     PhoenixGfxOffHysteresisInit(state);
     PhoenixPanelQueueInit(state);
     KeInitializeEvent(&state->WorkDrainedEvent, NotificationEvent, TRUE);
@@ -3060,11 +3190,142 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     state->VcnPresent = vcnFound;
 
     PhoenixSetPhase(state, PHOENIX_PHASE_CAPTURED);
-    Device->PhoenixKmd = state;
+    (void)InterlockedExchangePointer(&Device->PhoenixKmd, state);
+    ExReInitializeRundownProtection(&Device->PhoenixKmdRundown);
 
     GuardLog("phx: captured blocks=%u vram=%u MiB vcn402=%u ver=0x%08X harv=%u",
              state->CapturedTable.Count, state->VramMib,
              (ULONG)(state->VcnPresent ? 1u : 0u), vcnVer, vcnHarv);
+    return STATUS_SUCCESS;
+}
+
+/* Inventory is optional. Losing a port description does not disable the boot panel.
+ * Retain a valid bounded ACPI VFCT ROM image even if PhxPortsRead fails so DAL DMUB
+ * CW3 can consume the captured VBIOS table. */
+_IRQL_requires_(PASSIVE_LEVEL)
+static void PhoenixReadDisplayPorts(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    BC250_ATOM_STATUS reason;
+    BOOLEAN validRom = FALSE;
+    NTSTATUS status = AtomFirmwareCapture(State->Device, &State->DisplayRom, &reason);
+    if (NT_SUCCESS(status)) {
+        if (State->DisplayRom.Image.Bytes != NULL &&
+            State->DisplayRom.Image.Length > 0u &&
+            State->DisplayRom.Image.Length <= NAGI_PHX_DMUB_MAX_VBIOS_BYTES)
+        {
+            validRom = TRUE;
+            reason = PhxPortsRead(&State->DisplayRom.Image, &State->DisplayPorts);
+        } else {
+            GuardLog("phx: vfct rom rejected len=%u (max=%u)",
+                     (unsigned)State->DisplayRom.Image.Length,
+                     (unsigned)NAGI_PHX_DMUB_MAX_VBIOS_BYTES);
+            reason = BC250_ATOM_BOUNDS;
+        }
+    }
+    if (!validRom && State->DisplayRom.Storage) {
+        AtomFirmwareRelease(&State->DisplayRom);
+    }
+    State->DisplayPortsStatus = reason;
+    if (reason == BC250_ATOM_OK) {
+        unsigned i;
+        for (i = 0; i < State->DisplayPorts.Count; ++i) {
+            PHX_PORT_ROUTE route;
+            if (Phx314ResolvePins(&State->DisplayPorts.Items[i], &route)) {
+                GuardLog("phx: display path %u HPD%u AUX%u", i, route.HpdEngine, route.AuxEngine);
+            } else {
+                GuardLog("phx: display path %u has no pin match", i);
+            }
+        }
+    }
+    GuardLog("phx: display inventory status=%u paths=%u vfct=%u",
+             (unsigned)reason, State->DisplayPorts.Count,
+             validRom ? (unsigned)State->DisplayRom.Image.Length : 0u);
+}
+
+static void PhoenixReadDmubPanelRegs(_Inout_ PHOENIX_KMD_STATE *State,
+                                     _Out_ ULONG *OutBlPwmCntl,
+                                     _Out_ ULONG *OutBlPeriodCntl,
+                                     _Out_ ULONG *OutPwrseqState)
+{
+    *OutBlPwmCntl = 0u;
+    *OutBlPeriodCntl = 0u;
+    *OutPwrseqState = 0u;
+    if (State == NULL || State->DmuSeg2Dw == 0u) {
+        return;
+    }
+    (void)PhoenixHostReadMmio32(State, State->DmuSeg2Dw + BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL, OutBlPwmCntl);
+    (void)PhoenixHostReadMmio32(State, State->DmuSeg2Dw + BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL, OutBlPeriodCntl);
+    (void)PhoenixHostReadMmio32(State, State->DmuSeg2Dw + BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_STATE, OutPwrseqState);
+}
+
+static NTSTATUS PhoenixHaltForeignDmub(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    NagiPhxDmubHaltInfo haltInfo;
+    ULONG prePwm = 0u, prePer = 0u, preSeq = 0u;
+    ULONG postPwm = 0u, postPer = 0u, postSeq = 0u;
+    int rc;
+
+    State->Dcn314.DmubReady = FALSE;
+    PhoenixReadDmubPanelRegs(State, &prePwm, &prePer, &preSeq);
+    RtlZeroMemory(&haltInfo, sizeof(haltInfo));
+    rc = nagi_phx_dmub_halt_foreign(State->Adapter, &haltInfo);
+    PhoenixReadDmubPanelRegs(State, &postPwm, &postPer, &postSeq);
+
+    GuardLog("phx: dmub pre-halt pwm=0x%08X per=0x%08X seq=0x%08X cntl=0x%08X s0=0x%08X s14=0x%08X",
+             prePwm, prePer, preSeq, haltInfo.pre_cntl, haltInfo.pre_scratch0, haltInfo.pre_scratch14);
+    GuardLog("phx: dmub halt rc=%d sup=%u us=%llu post_cntl=0x%08X s0=0x%08X pwm=0x%08X per=0x%08X seq=0x%08X",
+             rc, haltInfo.hw_supported, (unsigned long long)haltInfo.duration_us,
+             haltInfo.post_cntl, haltInfo.post_scratch0, postPwm, postPer, postSeq);
+    if (rc != NAGI_PHX_OK) {
+        GuardLog("phx: foreign dmub halt failed rc=%d, aborting start", rc);
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS PhoenixBootDalDmub(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    const BC250_ATOM_IMAGE *rom = &State->DisplayRom.Image;
+    NagiPhxDmubBootInfo bootInfo;
+    NagiPhxStatus st;
+    ULONG pwm = 0u, per = 0u, seq = 0u;
+    int rc;
+    int stRc;
+    NTSTATUS failStatus;
+
+    State->Dcn314.DmubReady = FALSE;
+    if (rom->Bytes == NULL || rom->Length == 0u || rom->Length > NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+        GuardLog("phx: dmub skip: invalid vfct len=%u (eDP-only)", (unsigned)rom->Length);
+        return STATUS_SUCCESS;
+    }
+
+    RtlZeroMemory(&bootInfo, sizeof(bootInfo));
+    rc = nagi_phx_dmub_load_and_init(State->Adapter, rom->Bytes, (uint32_t)rom->Length, &bootInfo);
+    PhoenixReadDmubPanelRegs(State, &pwm, &per, &seq);
+
+    if (rc == NAGI_PHX_OK && nagi_phx_dmub_is_ready(State->Adapter) != 0) {
+        State->Dcn314.DmubReady = TRUE;
+        GuardLog("phx: dmub boot ok fw=0x%08X s0=0x%08X s1=0x%08X s14=0x%08X",
+                 bootInfo.fw_version, bootInfo.scratch0, bootInfo.scratch1, bootInfo.scratch14);
+        GuardLog("phx: dmub boot cw4=0x%llX bo=0x%X pwm=0x%08X per=0x%08X seq=0x%08X",
+                 (ULONGLONG)bootInfo.cw4_mc_addr, bootInfo.dmub_bo_size, pwm, per, seq);
+        return STATUS_SUCCESS;
+    }
+
+    State->Dcn314.DmubReady = FALSE;
+    RtlZeroMemory(&st, sizeof(st));
+    stRc = nagi_phx_get_status(State->Adapter, &st);
+    failStatus = (NTSTATUS)Bc250PhxDmubBootFailureToNtStatus(stRc, &st);
+    if (!NT_SUCCESS(failStatus)) {
+        GuardLog("phx: dmub boot fatal rc=%d rebind=%u trap=%u pwr=%d, aborting start",
+                 rc,
+                 (ULONG)(st.same_boot_rebind_forbidden ? 1u : 0u),
+                 (ULONG)(st.trapped ? 1u : 0u),
+                 (int)st.gfx_power_state);
+        return failStatus;
+    }
+    GuardLog("phx: dmub boot soft-fail rc=%d (eDP-only) pwm=0x%08X per=0x%08X seq=0x%08X",
+             rc, pwm, per, seq);
     return STATUS_SUCCESS;
 }
 
@@ -3073,7 +3334,6 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     PHOENIX_KMD_STATE *state;
     PHOENIX_START_SCRATCH *scratch;
     PHOENIX_KMD_PHASE phase;
-    BOOLEAN liveWddm;
     const NagiPhxSmuClocks *bootClocks = NULL;
     int rc;
     NTSTATUS status;
@@ -3104,8 +3364,8 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    liveWddm = GuardLabPhoenixWddm();
     state->LiveWddmActive = FALSE;
+    state->Dcn314.DmubReady = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
@@ -3143,8 +3403,8 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     state->FlushInvEng = 0u;
     state->FlushInvEngAllocated = FALSE;
     state->MaxKernelVramEnd = 0ULL;
-    state->OsApertureGartOffset = liveWddm ? PHX_OS_APERTURE_OFFSET : 0ULL;
-    state->OsApertureBytes = liveWddm ? PHX_OS_APERTURE_BYTES : 0ULL;
+    state->OsApertureGartOffset = PHX_OS_APERTURE_OFFSET;
+    state->OsApertureBytes = PHX_OS_APERTURE_BYTES;
     state->HwProgrammed = FALSE;
     (void)InterlockedExchange(&state->IrqSeenCount, 0);
     (void)InterlockedExchange(&state->DpcDrainedCount, 0);
@@ -3154,8 +3414,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     (void)InterlockedExchange64(&state->LastSdmaTrapGen, 0LL);
     (void)InterlockedExchange64(&state->LastIvTimestamp, 0LL);
 
-    GuardLog("phx: %s start begin (pre-bind ACPI thermal < 85 C enforced by bind script)",
-             liveWddm ? "M5 live WDDM" : "M4");
+    GuardLog("phx: live WDDM start begin");
 
     /* Step A: PCI BAR0/BAR2/BAR5 + translated resources + 3-point single-MSI + DeviceDirql. */
     status = PhoenixDiscoverResources(Device, state);
@@ -3174,6 +3433,9 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     if (!NT_SUCCESS(status)) {
         goto fail;
     }
+
+    state->DisplayPortsStatus = BC250_ATOM_NOT_FOUND;
+    PhoenixReadDisplayPorts(state);
 
     /* Step D: Read MMHUB 3.0.1 FB regs + NBIF seg2 MEMSIZE & validate Stage 1 UMA geometry. */
     status = PhoenixValidateUmaGeometry(state, scratch);
@@ -3234,6 +3496,20 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
+    /* Halt any foreign DMCUB instance strictly before VRAM probes or DMUB PSP load. */
+    status = PhoenixHaltForeignDmub(state);
+    if (!NT_SUCCESS(status)) {
+        goto fail;
+    }
+
+    /* Load DAL DMUB firmware into driver-owned VRAM BO before UMA probes and WDDM
+     * DisplayReservationEnd lock (fail-soft on clean soft error, fail-closed on
+     * unhalted DMCUB quarantine, trap, or lost hardware access). */
+    status = PhoenixBootDalDmub(state);
+    if (!NT_SUCCESS(status)) {
+        goto fail;
+    }
+
     /* Read-only SMU 13.0.4 live clock & DPM telemetry (fail-soft: never fails boot). */
     RtlZeroMemory(&scratch->SmuClocks, sizeof(scratch->SmuClocks));
     {
@@ -3277,10 +3553,6 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
             int unlockRc;
             RtlZeroMemory(&unlock, sizeof(unlock));
             unlockRc = nagi_phx_smu_unlock_auto_dpm(state->Adapter, &unlock);
-            if (unlockRc == NAGI_PHX_OK && (unlock.unlocked_mask & NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK)) {
-                state->FloorMin = unlock.gfxclk_min_mhz;
-                state->FloorMax = unlock.gfxclk_max_mhz;
-            }
             GuardLog("phx: smu auto dpm unlock rc=%d mask=0x%X err=%d fclk=%u..%u gfx=%u..%u soc=%u..%u MHz",
                      unlockRc, unlock.unlocked_mask, unlock.first_error,
                      unlock.fclk_min_mhz, unlock.fclk_max_mhz,
@@ -3312,11 +3584,9 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
-    if (liveWddm) {
-        status = PhoenixRunGfxComputeSelfTest(state);
-        if (!NT_SUCCESS(status)) {
-            goto fail;
-        }
+    status = PhoenixRunGfxComputeSelfTest(state);
+    if (!NT_SUCCESS(status)) {
+        goto fail;
     }
 
     RtlZeroMemory(&scratch->Status, sizeof(scratch->Status));
@@ -3336,39 +3606,30 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
              scratch->Journal.unwind_failed_mask,
              scratch->Journal.last_error);
 
-    if (liveWddm) {
-        status = PhoenixFinishLiveWddmStart(Device, state, scratch);
-        if (!NT_SUCCESS(status)) {
-            goto fail;
-        }
-        /* Release boot's STEP_SMU DisallowGfxOff hold (refcount 1 -> 0 -> SMU_MSG_AllowGfxOff)
-         * so GC 11.0.1 enters autonomous hardware GFXOFF at idle instead of draining STAPM.
-         * Open hysteresis rundown before acquiring StablePowerMutex (strict DAG, zero nesting). */
-        {
-            int gfxOffRc;
-            PhoenixGfxOffHysteresisOpen(state);
-            (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
-            gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
-            if (gfxOffRc == NAGI_PHX_OK) {
-                state->RuntimeGfxOffAllowed = TRUE;
-            }
-            KeReleaseMutex(&state->StablePowerMutex, FALSE);
-            if (gfxOffRc != NAGI_PHX_OK) {
-                PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
-            }
-            GuardLog("phx: runtime gfxoff enabled rc=%d hyst_wi=%u",
-                     gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
-        }
-        PhoenixFloorOpen(state);
-        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-        return STATUS_SUCCESS;
+    status = PhoenixFinishLiveWddmStart(Device, state, scratch);
+    if (!NT_SUCCESS(status)) {
+        goto fail;
     }
-
-    GuardLog("phx: M4 proof PASS, planned stop");
-
+    /* Release boot's STEP_SMU DisallowGfxOff hold (refcount 1 -> 0 -> SMU_MSG_AllowGfxOff)
+     * so GC 11.0.1 enters autonomous hardware GFXOFF at idle instead of draining STAPM.
+     * Open hysteresis rundown before acquiring StablePowerMutex (strict DAG, zero nesting). */
+    {
+        int gfxOffRc;
+        PhoenixGfxOffHysteresisOpen(state);
+        (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
+        gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
+        if (gfxOffRc == NAGI_PHX_OK) {
+            state->RuntimeGfxOffAllowed = TRUE;
+        }
+        KeReleaseMutex(&state->StablePowerMutex, FALSE);
+        if (gfxOffRc != NAGI_PHX_OK) {
+            PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
+        }
+        GuardLog("phx: runtime gfxoff enabled rc=%d hyst_wi=%u",
+                 gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
+    }
     ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
-    (void)PhoenixKmdStop(Device);
-    return STATUS_REQUEST_ABORTED;
+    return STATUS_SUCCESS;
 
 fail:
     ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
@@ -3377,6 +3638,9 @@ fail:
     } else {
         PhoenixSetPhase(state, PHOENIX_PHASE_FAILED);
         PhoenixHostDrainWork(state);
+        if (state->DisplayRom.Storage) {
+            AtomFirmwareRelease(&state->DisplayRom);
+        }
         PhoenixHostReleaseTrackedBos(state, TRUE);
         RtlZeroMemory(&state->GfxTestIbBo, sizeof(state->GfxTestIbBo));
         PhoenixUnmapBars(Device, state);
@@ -3420,7 +3684,9 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
         return STATUS_SUCCESS;
     }
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    PhoenixKmdSensorsStop(Device);
     PhoenixPanelQueueDrain(state);
+    PhoenixDcn314HpdClose(Device);
     phase = PhoenixGetPhase(state);
     switch (phase) {
     case PHOENIX_PHASE_STOPPING:
@@ -3450,7 +3716,6 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
      * while keeping Phase != STOPPED so PhxOpAllowMmio still permits order_stop teardown
      * MMIO writes. Flush DPCs twice: pass 1 drains any DPC that entered before the phase
      * change (and may have called DxgkCbQueueDpc), pass 2 drains that re-queued DPC. */
-    PhoenixFloorClose(state);
     PhoenixSetPhase(state, PHOENIX_PHASE_STOPPING);
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
@@ -3458,7 +3723,11 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
     state->VcnLive = FALSE;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    state->VcnContextRefCount = 0u;
+#endif
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
+    state->Dcn314.DmubReady = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
 
@@ -3550,6 +3819,9 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
         nagi_phx_adapter_destroy(state->Adapter);
         state->Adapter = NULL;
     }
+    if (state->DisplayRom.Storage) {
+        AtomFirmwareRelease(&state->DisplayRom);
+    }
 
     if (Device->GpuStopUnconfirmed) {
         gpuHaltOk = FALSE;
@@ -3557,6 +3829,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     if (gpuHaltOk) {
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_GFX);
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_COMPUTE);
+        PhoenixResetNodeBridge(state, BC250_PHX_NODE_VCN);
         PhoenixKmdDrainDeferredPagingBos(state);
         if (state->GfxTestIbBo.handle != NULL) {
             PhoenixHostFreeDmaBo(state, &state->GfxTestIbBo);
@@ -3646,19 +3919,23 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
     if (Device == NULL || Device->PhoenixKmd == NULL) {
         return;
     }
+    /* Block new NoAdapterSynchronization readers (Escape 41) and drain any in-flight
+     * reader BEFORE stopping, clearing Device->PhoenixKmd, and freeing state/workitem. */
+    ExWaitForRundownProtectionRelease(&Device->PhoenixKmdRundown);
     /* Defense-in-depth: stop paging worker/VMID state and unwind DCN 3.1.4
      * before PhoenixKmdStop unmaps BAR5. */
     PhoenixPagingStop(Device);
+    PhoenixDcn314HpdClose(Device);
     (void)PhoenixDcn314Stop(Device);
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
     (void)PhoenixKmdStop(Device);
     PhoenixPanelQueueFree(state);
     PhoenixGfxOffHysteresisFree(state);
+    (void)InterlockedExchangePointer(&Device->PhoenixKmd, NULL);
     if (state->SmuSampleWorkItem != NULL) {
         IoFreeWorkItem(state->SmuSampleWorkItem);
         state->SmuSampleWorkItem = NULL;
     }
-    Device->PhoenixKmd = NULL;
     ExFreePoolWithTag(state, PHOENIX_KMD_TAG);
 }
 
@@ -3751,6 +4028,8 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
         totalStats.sdma_trap_count += passStats.sdma_trap_count;
         totalStats.sdma_fence_count += passStats.sdma_fence_count;
         totalStats.vcn_unified_count += passStats.vcn_unified_count;
+        totalStats.dcn_hpd_long_mask |= passStats.dcn_hpd_long_mask;
+        totalStats.dcn_hpd_rx_mask |= passStats.dcn_hpd_rx_mask;
         totalStats.gfxhub_vm_fault_count += passStats.gfxhub_vm_fault_count;
         totalStats.mmhub_vm_fault_count += passStats.mmhub_vm_fault_count;
         totalStats.df_fault_count += passStats.df_fault_count;
@@ -3773,6 +4052,9 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
     if (anyOk && totalStats.cp_eop_count > 0u) {
         (void)InterlockedExchangeAdd(&state->CpEopCount, (LONG)totalStats.cp_eop_count);
         (void)KeSetEvent(&state->CpEopEvent, IO_NO_INCREMENT, FALSE);
+    }
+    if (anyOk && (totalStats.dcn_hpd_long_mask != 0u || totalStats.dcn_hpd_rx_mask != 0u)) {
+        PhoenixDcn314QueueHpdWork(Device, totalStats.dcn_hpd_long_mask, totalStats.dcn_hpd_rx_mask);
     }
 
     if (!liveWddm) {
@@ -4065,7 +4347,9 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
         return FALSE;
     }
 
+    PhoenixKmdSensorsStop(Device);
     PhoenixPanelQueueDrain(state);
+    PhoenixDcn314HpdClose(Device);
     /* A plane accepted before reset no longer proves scanout readiness. */
     (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
     PhoenixPagingLogHangDiag(Device, BC250_PHX_NODE_GFX, "tdr-reset");
@@ -4077,13 +4361,13 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
 
     PhoenixPagingStop(Device);
 
-    PhoenixFloorClose(state);
     PhoenixSetPhase(state, PHOENIX_PHASE_STOPPING);
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
     (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
+    state->Dcn314.DmubReady = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
@@ -4123,6 +4407,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     }
 
     if (confirmRc == NAGI_PHX_OK) {
+        WddmTdrPreserveDisplayState(Device);
         PhoenixKmdDrainDeferredPagingBos(state);
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_GFX);
         PhoenixResetNodeBridge(state, BC250_PHX_NODE_PAGING);
@@ -4148,6 +4433,33 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
              (ULONG)(st.same_boot_rebind_forbidden ? 1u : 0u),
              jr.unwind_failed_mask);
     return FALSE;
+}
+
+static BOOLEAN
+PhoenixWddmRestartDcn(_Inout_ BC250_DEVICE *Device,
+                      _Inout_ PHOENIX_KMD_STATE *State)
+{
+    BOOLEAN hpdReporting;
+    KIRQL irql;
+
+    if (!PhoenixDcn314IsActive(Device)) {
+        return TRUE;
+    }
+    (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
+    if (!PhoenixPanelQueueOpen(State)) {
+        return FALSE;
+    }
+    if (!NT_SUCCESS(PhoenixDcn314HpdOpen(Device))) {
+        PhoenixPanelQueueDrain(State);
+        return FALSE;
+    }
+    KeAcquireSpinLock(&Device->ConnectionChange.Lock, &irql);
+    hpdReporting = Device->ConnectionChange.Reporting;
+    KeReleaseSpinLock(&Device->ConnectionChange.Lock, irql);
+    if (hpdReporting) {
+        PhoenixDcn314SetExternalHpdIrq(Device, TRUE);
+    }
+    return TRUE;
 }
 
 BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
@@ -4202,6 +4514,45 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
+    /* Resume DAL DMUB using the already-resident VRAM BO and cached firmware image
+     * (zero VRAM allocation, zero disk I/O; skip cleanly if boot soft-failed). */
+    state->Dcn314.DmubReady = FALSE;
+    if (nagi_phx_dmub_has_resident_bo(state->Adapter)) {
+        const BC250_ATOM_IMAGE *rom = &state->DisplayRom.Image;
+        NagiPhxDmubBootInfo bootInfo;
+        int dmubRc;
+
+        RtlZeroMemory(&bootInfo, sizeof(bootInfo));
+        if (rom->Bytes != NULL && rom->Length > 0u && rom->Length <= NAGI_PHX_DMUB_MAX_VBIOS_BYTES) {
+            dmubRc = nagi_phx_dmub_resume(state->Adapter,
+                                          rom->Bytes,
+                                          (uint32_t)rom->Length,
+                                          &bootInfo);
+        } else {
+            dmubRc = NAGI_PHX_ERR_NOT_READY;
+        }
+        state->Dcn314.DmubReady = (nagi_phx_dmub_is_ready(state->Adapter) != 0) ? TRUE : FALSE;
+        if (dmubRc == NAGI_PHX_OK && state->Dcn314.DmubReady) {
+            GuardLog("phx: tdr dmub resume ok s0=0x%08X s1=0x%08X s14=0x%08X cw4=0x%llX",
+                     bootInfo.scratch0, bootInfo.scratch1, bootInfo.scratch14,
+                     (ULONGLONG)bootInfo.cw4_mc_addr);
+        } else {
+            NagiPhxStatus dmubSt;
+            int dmubStRc;
+            RtlZeroMemory(&dmubSt, sizeof(dmubSt));
+            dmubStRc = nagi_phx_get_status(state->Adapter, &dmubSt);
+            if (!NT_SUCCESS((NTSTATUS)Bc250PhxDmubBootFailureToNtStatus(dmubStRc, &dmubSt))) {
+                GuardLog("phx: tdr dmub resume fatal rc=%d rebind=%u trap=%u, aborting restart",
+                         dmubRc,
+                         (ULONG)(dmubSt.same_boot_rebind_forbidden ? 1u : 0u),
+                         (ULONG)(dmubSt.trapped ? 1u : 0u));
+                rc = (dmubRc != NAGI_PHX_OK) ? dmubRc : NAGI_PHX_ERR_IO;
+                goto fail;
+            }
+            GuardLog("phx: tdr dmub resume soft-fail rc=%d (eDP-only)", dmubRc);
+        }
+    }
+
     rc = nagi_phx_addr_alloc_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, &flushEng);
     if (rc != NAGI_PHX_OK) {
         goto fail;
@@ -4247,10 +4598,6 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         int unlockRc;
         RtlZeroMemory(&unlock, sizeof(unlock));
         unlockRc = nagi_phx_smu_unlock_auto_dpm(state->Adapter, &unlock);
-        if (unlockRc == NAGI_PHX_OK && (unlock.unlocked_mask & NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK)) {
-            state->FloorMin = unlock.gfxclk_min_mhz;
-            state->FloorMax = unlock.gfxclk_max_mhz;
-        }
         if (unlockRc == NAGI_PHX_OK) {
             state->SmuTableReady = TRUE;
         }
@@ -4297,6 +4644,7 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
     }
 
     (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     if (state->VcnLive && state->VcnContextRefCount > 0u) {
         rc = nagi_phx_vcn_context_acquire(state->Adapter);
         if (rc != NAGI_PHX_OK) {
@@ -4305,6 +4653,7 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
             goto fail;
         }
     }
+#endif
     KeMemoryBarrier();
     state->LiveWddmActive = TRUE;
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
@@ -4315,26 +4664,23 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
-    if (PhoenixDcn314IsActive(Device)) {
-        (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
-        if (!PhoenixPanelQueueOpen(state)) {
-            rc = NAGI_PHX_ERR_IO;
-            goto fail;
-        }
+    if (!PhoenixWddmRestartDcn(Device, state)) {
+        rc = NAGI_PHX_ERR_IO;
+        goto fail;
     }
-    PhoenixFloorOpen(state);
+    PhoenixKmdSensorsStart(Device);
     GuardLog("phx: RestartFromTimeout succeeded (live recovery)");
     return TRUE;
 
 fail:
     PhoenixPagingStop(Device);
-    PhoenixFloorClose(state);
     PhoenixSetPhase(state, PHOENIX_PHASE_STOPPING);
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
     (void)KeWaitForSingleObject(&state->VcnPowerMutex, Executive, KernelMode, FALSE, NULL);
     state->LiveWddmActive = FALSE;
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
+    state->Dcn314.DmubReady = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
     PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
@@ -4434,6 +4780,7 @@ void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled
     ExReleaseRundownProtection(&state->SmuSampleRundown);
 }
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 BOOLEAN PhoenixKmdHasVcn(_In_ const BC250_DEVICE *Device)
 {
     const PHOENIX_KMD_STATE *state;
@@ -4494,5 +4841,6 @@ void PhoenixKmdVcnContextRelease(_Inout_ BC250_DEVICE *Device)
     }
     KeReleaseMutex(&state->VcnPowerMutex, FALSE);
 }
+#endif /* AMDGPU_WDDM_LAB_FLAVOUR */
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

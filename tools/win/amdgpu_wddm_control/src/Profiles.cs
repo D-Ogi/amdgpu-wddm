@@ -99,6 +99,7 @@ namespace AmdgpuWddmControl
             "private-tiled", // 32-bit opt-in for tiled shareable-envelope probe; 64-bit enables it by default
             "private-tiled-off", // 64-bit rollback to linear shareable-envelope surfaces (BD-217), not a routine toggle
             "private-slab-off", // 64-bit rollback disabling private committed slab suballocation, not a routine toggle
+            "shadow-primary-off", // 64-bit rollback disabling OPTIMAL shadow backing for linear primaries, not a routine toggle
             "adaptive-replay-off", // A/B rollback disabling adaptive short-list inline replay (always queues to worker)
         };
 

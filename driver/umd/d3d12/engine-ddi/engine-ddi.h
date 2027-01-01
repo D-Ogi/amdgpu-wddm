@@ -42,7 +42,9 @@
 #include <d3d12umddi.h>
 #include <vulkan/vulkan_core.h>
 #include "bc250_vkd3d_engine.h"
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 #include "ddi-modern-core.h"
 #include "ddi-modern-list.h"
@@ -82,16 +84,76 @@ inline native12::ModernCoreEntries modern_core_entries() noexcept {
 #endif
 
 inline constexpr uint32_t kBoundaryRevision = 5;
+inline constexpr uint32_t kEngineAbi117 = (BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 17u;
+
+// Engine ABI 1.17 Linear Algebra conversion entry points appended strictly after QueryQueueSubmissionState.
+using PfnEngineGetLinearAlgebraMatrixConversionDestinationInfo =
+    void (APIENTRY*)(void* device, void* desc);
+using PfnEngineConvertLinearAlgebraMatrix =
+    HRESULT (APIENTRY*)(void* commandList, const void* descs, UINT32 descCount);
+
+struct LinearAlgebraEngineFuncs {
+    PfnEngineGetLinearAlgebraMatrixConversionDestinationInfo get_dest_info = nullptr;
+    PfnEngineConvertLinearAlgebraMatrix convert_matrix = nullptr;
+    bool valid() const noexcept { return get_dest_info != nullptr && convert_matrix != nullptr; }
+};
+
+#if defined(BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17)
+using EngineFuncs117 = BC250_VKD3D_ENGINE_FUNCS;
+inline constexpr size_t kEngineFuncsSize116 = BC250_VKD3D_ENGINE_FUNCS_SIZE_1_16;
+inline constexpr size_t kEngineFuncsSize117 = BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17;
+static_assert(kEngineFuncsSize117 == kEngineFuncsSize116 + 2 * sizeof(void*),
+              "ABI 1.17 adds exactly two pointer slots after ABI 1.16");
+inline BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(EngineFuncs117* f) noexcept { return f; }
+inline const BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(const EngineFuncs117* f) noexcept { return f; }
+inline LinearAlgebraEngineFuncs linear_algebra_engine_funcs(const BC250_VKD3D_ENGINE_FUNCS* funcs) noexcept {
+    LinearAlgebraEngineFuncs out{};
+    if (!funcs || funcs->AbiVersion < kEngineAbi117 || funcs->Size < kEngineFuncsSize117) return out;
+    out.get_dest_info = funcs->GetLinearAlgebraMatrixConversionDestinationInfo;
+    out.convert_matrix = funcs->ConvertLinearAlgebraMatrix;
+    return out;
+}
+#else
+struct EngineFuncs117 {
+    BC250_VKD3D_ENGINE_FUNCS base;
+    PfnEngineGetLinearAlgebraMatrixConversionDestinationInfo GetLinearAlgebraMatrixConversionDestinationInfo;
+    PfnEngineConvertLinearAlgebraMatrix ConvertLinearAlgebraMatrix;
+};
+inline constexpr size_t kEngineFuncsSize116 = sizeof(BC250_VKD3D_ENGINE_FUNCS);
+inline constexpr size_t kEngineFuncsSize117 = sizeof(EngineFuncs117);
+static_assert(offsetof(EngineFuncs117, base) == 0u, "ABI 1.17 table begins with ABI 1.16 prefix");
+static_assert(offsetof(EngineFuncs117, GetLinearAlgebraMatrixConversionDestinationInfo) ==
+                  sizeof(BC250_VKD3D_ENGINE_FUNCS),
+              "ABI 1.17 appends GetLinearAlgebraMatrixConversionDestinationInfo right after ABI 1.16");
+static_assert(offsetof(EngineFuncs117, ConvertLinearAlgebraMatrix) ==
+                  sizeof(BC250_VKD3D_ENGINE_FUNCS) + sizeof(void*),
+              "ABI 1.17 appends ConvertLinearAlgebraMatrix right after GetLinearAlgebraMatrixConversionDestinationInfo");
+static_assert(sizeof(EngineFuncs117) == sizeof(BC250_VKD3D_ENGINE_FUNCS) + 2 * sizeof(void*),
+              "ABI 1.17 adds exactly two pointer slots");
+inline BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(EngineFuncs117* f) noexcept { return f ? &f->base : nullptr; }
+inline const BC250_VKD3D_ENGINE_FUNCS* engine_funcs_ptr(const EngineFuncs117* f) noexcept {
+    return f ? &f->base : nullptr;
+}
+inline LinearAlgebraEngineFuncs linear_algebra_engine_funcs(const BC250_VKD3D_ENGINE_FUNCS* funcs) noexcept {
+    LinearAlgebraEngineFuncs out{};
+    if (!funcs || funcs->AbiVersion < kEngineAbi117 || funcs->Size < kEngineFuncsSize117) return out;
+    const auto* raw = reinterpret_cast<const uint8_t*>(funcs);
+    std::memcpy(&out.get_dest_info, raw + sizeof(BC250_VKD3D_ENGINE_FUNCS), sizeof(out.get_dest_info));
+    std::memcpy(&out.convert_matrix, raw + sizeof(BC250_VKD3D_ENGINE_FUNCS) + sizeof(void*), sizeof(out.convert_matrix));
+    return out;
+}
+#endif
 
 // Minimum BC250_VKD3D_ENGINE_FUNCS::Size required for an engine ABI 1.x version.
 inline size_t min_engine_funcs_size(uint32_t abi_version) noexcept {
-    if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u)) return sizeof(BC250_VKD3D_ENGINE_FUNCS);
+    if (abi_version >= kEngineAbi117) return kEngineFuncsSize117;
+    if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u)) return kEngineFuncsSize116;
     if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 15u)) return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
     if (abi_version >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 14u)) return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14;
     return BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
 }
 
-// Validates major version, minimum minor, structure size, and mandatory ABI 1.16 timeline hooks (fail closed).
+// Validates major version, minimum minor, structure size, and mandatory ABI 1.16/1.17 hooks (fail closed).
 inline bool engine_funcs_abi_valid(const BC250_VKD3D_ENGINE_FUNCS* funcs, uint32_t min_abi) noexcept {
     if (!funcs) return false;
     if ((funcs->AbiVersion >> 16) != BC250_VKD3D_ENGINE_ABI_MAJOR) return false;
@@ -99,6 +161,8 @@ inline bool engine_funcs_abi_valid(const BC250_VKD3D_ENGINE_FUNCS* funcs, uint32
     if (funcs->Size < min_engine_funcs_size(funcs->AbiVersion)) return false;
     if (funcs->AbiVersion >= ((BC250_VKD3D_ENGINE_ABI_MAJOR << 16) | 16u) &&
         (!funcs->GetQueueSubmissionTimeline || !funcs->QueryQueueSubmissionState))
+        return false;
+    if (funcs->AbiVersion >= kEngineAbi117 && !linear_algebra_engine_funcs(funcs).valid())
         return false;
     return true;
 }
@@ -431,6 +495,12 @@ struct SlabPoolPolicy {
 };
 HRESULT set_slab_pool_policy(DeviceContext* context, const SlabPoolPolicy* policy) noexcept;
 
+// Shell callback to drop `count` VidMm residency references on `allocation` after GPU retirement
+// (used for dedicated committed RT/DS temporary init residency pins even when the slab pool is off).
+// Called outside every engine-ddi lock. E_INVALIDARG for a null context.
+using ResidencyEvictHook = HRESULT (APIENTRY*)(void* cookie, D3DKMT_HANDLE allocation, uint32_t count);
+HRESULT set_residency_evict_hook(DeviceContext* context, ResidencyEvictHook hook, void* cookie) noexcept;
+
 // BD-373: the identity of the engine's Vulkan device, as VkPhysicalDeviceIDProperties of the engine's physical device
 // gives it (GetVulkanHandles). The open of a shared resource in the ENGINE LAYOUT form (shared-resource.h) compares
 // device_uuid with the creator's record and refuses a record of another adapter; driver_uuid goes into the opener's
@@ -591,6 +661,21 @@ HRESULT set_replay_inline_threshold(DeviceContext* context, uint32_t inline_ops)
 HRESULT set_null_draw_ceiling(DeviceContext* context, bool on) noexcept;
 #endif
 
+// Shadow primary backing: pairs eligible linear render-target primary swap-chain textures with a private OPTIMAL
+// committed shadow resource and copies it into the linear primary on Flip / redirected-Flip presents. Call after
+// create_device_context, before other threads use it.
+HRESULT set_shadow_primary(DeviceContext* context, bool on) noexcept;
+
+// UMD-local (vendor, device) allow-list for enabling shadow primary by default on 64-bit processes without touching
+// kernel-mode capability tables.
+struct ShadowPrimaryDeviceRow {
+    uint16_t vendor;
+    uint16_t device;
+};
+bool shadow_primary_default_lookup(const ShadowPrimaryDeviceRow* rows, size_t count,
+                                   uint32_t vendor, uint32_t device) noexcept;
+bool shadow_primary_default_for_device(uint32_t vendor, uint32_t device) noexcept;
+
 // Asynchronous pipeline-state compilation (BD-158). Off (enabled 0, the default) pfnCreatePipelineState translates
 // the description and calls the engine's create on the calling thread, as before this policy existed. On, the slot
 // still validates every argument and reports every refusal on the calling thread, takes a deep copy of everything
@@ -697,22 +782,11 @@ inline constexpr uint32_t kComputeListTable = 1u;
 // (else false: that table keeps them).
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
-// Fast-Path 1D / 1F / 1G / 1O: installs direct entries for the 20 verified pure-CPU zero-FP state setters plus the 13
-// DirectGuard-guarded direct slots (DrawInstanced, DrawIndexedInstanced, Dispatch, DispatchMesh, RsSetViewports,
-// ClearRenderTargetView, ClearDepthStencilView, ExecuteIndirect, ResourceBarrier, Barrier, SetPipelineState,
-// SetDescriptorHeaps, OMSetRenderTargets: 33 slots on table 0, 13 compute/barrier/indirect slots on table 1).
-// RsSetViewports enters RuntimeDomain::DirectGuard (BD-592 MXCSR/x87 check) without PoolTagGuard.
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* table, uint32_t table_index) noexcept;
-bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* table, uint32_t table_index) noexcept;
 #endif
 // The direct entry records only for a context the shell admits as it admits its own fast entry (the recording
 // binding published): on after that is published, off before it is cleared.
@@ -810,6 +884,12 @@ bool make_list_0094(const D3D12DDI_COMMAND_LIST_FUNCS_3D_0092& from, D3D12DDI_CO
 // table_size is not sizeof(D3D12DDI_RENDER_PASS_FUNCS_0053).
 HRESULT fill_render_pass(D3D12DDI_RENDER_PASS_FUNCS_0053* table, SIZE_T table_size, const FillInfo* info) noexcept;
 
+// Fills both slots of the Linear Algebra table (table type 29 / 0x1d, Feature 15 v5):
+// pfnGetLinearAlgebraMatrixConversionDestinationInfo and pfnConvertLinearAlgebraMatrix.
+// Fails with E_INVALIDARG if table is null or table_size is not sizeof(LinearAlgebraDdiTable).
+HRESULT fill_linear_algebra(native12::sm610::LinearAlgebraDdiTable* table, SIZE_T table_size,
+                            const FillInfo* info) noexcept;
+
 // The owner of a command list, for the shell's own command-list slots (whose first argument is the list, not the
 // device): ShellHooks::shell of the device context that created the list. Null for storage that holds no live
 // engine-ddi command list: not yet constructed by CreateCommandList, or already destroyed by DestroyCommandList
@@ -873,15 +953,14 @@ enum class QueueClose : uint32_t { Retired = 1, NotRetired = 2 };
 QueueClose destroy_engine_queue(EngineQueue* queue) noexcept;
 // ExecuteCommandLists (the queue table is the shell's). Everything is submitted to the queue's bound context
 // before this returns (engine INLINE mode), followed by the signal of the queue's retirement fence. A failure is
-// reported through report_device_error and returned. First, when committed render targets or depth-stencil
-// resources were created since the last call, it submits their initialization on this queue if it is DIRECT,
-// otherwise on another live DIRECT engine queue of the device, and this queue waits for it on the GPU
-// (INTEGRATION.md, "Committed render targets").
+// reported through report_device_error and returned. First, when committed render targets, depth-stencil
+// resources, or dirty recycled slab suballocations were created since the last call, it submits their
+// initialization on the device's private internal DIRECT engine queue and signals init_fence, and this queue
+// waits for it on the GPU before executing its own lists (INTEGRATION.md, "Committed render targets").
 HRESULT execute_command_lists(EngineQueue* queue, UINT count, const D3D12DDI_HCOMMANDLIST* lists) noexcept;
-// Concurrent-queue variant: when allow_borrow_direct is false and a non-DIRECT queue observes pending
-// render-target initializations with a live DIRECT queue available to borrow, sets *needs_exclusive = true
-// and returns E_PENDING before any submission or failure report so the caller can re-enter under Exclusive
-// QueueDomainScope. Any real failure leaves *needs_exclusive = false so the caller never double-submits.
+// Concurrent-queue variant: retains the mode signature for the shell's QueueEngineOps; initializations run on
+// the private internal DIRECT queue so no application DIRECT queue is ever borrowed and *needs_exclusive stays
+// false.
 HRESULT execute_command_lists_mode(EngineQueue* queue, UINT count, const D3D12DDI_HCOMMANDLIST* lists,
                                    bool allow_borrow_direct, bool* needs_exclusive) noexcept;
 // Tile mappings. pfnUpdateTileMappings and pfnCopyTileMappings (Q3, Q4) are slots of the shell's queue table, whose
@@ -904,14 +983,16 @@ HRESULT update_tile_mappings(EngineQueue* queue, D3D12DDI_HRESOURCE resource, UI
 HRESULT copy_tile_mappings(EngineQueue* queue, D3D12DDI_HRESOURCE dst, const D3D12DDI_TILED_RESOURCE_COORDINATE* dst_start,
                            D3D12DDI_HRESOURCE src, const D3D12DDI_TILED_RESOURCE_COORDINATE* src_start,
                            const D3D12DDI_TILE_REGION_SIZE* size, D3D12DDI_TILE_MAPPING_FLAGS flags) noexcept;
-// Present, and the destroy's owner scope: the runtime allocation of a surface this device created as a linear
-// surface of its own - a linear primary or a shared create - one image from the first byte of its allocation.
-// E_INVALIDARG for any other resource, and *allocation is 0 unless S_OK. An opened shared surface is refused
-// here on purpose: it is nobody's primary and only its creator's own destroy may release that allocation, which
-// is what the destroy slot uses this answer for.
-HRESULT present_allocation(DeviceContext* context, D3D12DDI_HRESOURCE resource,
-                           D3DKMT_HANDLE* allocation) noexcept;
-// The same answer for the destination of a blt-model Present, which may also be a surface this device opened
+// A direct source must be a linear surface created here. For a windowed Blt it must also be a primary.
+// A shared create needs the copy's present context for that Blt. Other present forms retain
+// their direct answer. When a shadow primary is active and the present has no destination resource
+// (DirectFlip or DWM redirected/composed Flip), records the shadow-to-linear copy onto list and sets
+// *added_gpu_work true; a destination Blt (windowed_blt && has_destination) declines to present_copy.
+// On refusal *allocation is zero.
+HRESULT present_allocation(DeviceContext* context, D3D12DDI_HCOMMANDLIST list, D3D12DDI_HRESOURCE resource,
+                           bool windowed_blt, bool has_destination, D3DKMT_HANDLE* allocation,
+                           bool* added_gpu_work) noexcept;
+// A Blt destination can be a primary, a shared create or a surface this device opened
 // (ResourceKind::Opened). The runtime named it and owns it for the call; nothing of its lifetime is ours, so this
 // form must never be used for the destroy's owner scope. Before BD-075 no opened resource could exist and the two
 // questions had one answer; giving the destination the stricter answer turned a legal Present into a removed
@@ -1098,6 +1179,12 @@ bool caps_type_reads_engine(UINT type) noexcept;
 // fills D3D12DDI_TABLE_TYPE_0043_RENDER_PASS, so the cap and the table can never disagree. False for null caps.
 // Thread-safe: it only reads caps.
 bool render_pass_supported(const AdapterCaps* caps) noexcept;
+
+// Whether this adapter advertises Linear Algebra Tier 1.0 (Feature 15 v5 and table 29) at ddi_version.
+// True only when report_linear_algebra is enabled, the engine provides ABI 1.17 conversion entry points,
+// SM 6.10 is listed at ddi_version, the engine reports Tier 1.0, and its 0x45b/0x45a capabilities pass
+// validation. False for null caps. Thread-safe: it only reads caps.
+bool linear_algebra_supported(const AdapterCaps* caps, uint32_t ddi_version) noexcept;
 
 // Memory architecture policy of GetCaps 1002 (INTEGRATION.md, "Memory architecture policy"). Whether the GPU's
 // accesses to system memory are I/O coherent is host and kernel-driver policy the engine cannot see; so may be UMA,

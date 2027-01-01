@@ -61,6 +61,7 @@ class QueueEngineRegistry final {
     SRWLOCK lock_ = SRWLOCK_INIT;
     QueueEngineOwner* head_{};
     UINT64 serial_{};
+    class Held;
     QueueEngineOwner* find(void* cookie, UINT64 serial) noexcept;
     void erase(QueueEngineOwner*) noexcept;
     void retire_detached(QueueEngineOwner*) noexcept;

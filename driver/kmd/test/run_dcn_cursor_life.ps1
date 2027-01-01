@@ -22,7 +22,8 @@ param(
     [ValidateSet('', 'all', 'no-unlock-on-failure', 'spare-same-surface', 'no-latch-wait', 'stop-not-sticky',
                  'caps-ignore-link', 'ttu-unchecked', 'shape-stored-not-shown', 'gone-does-nothing',
                  'shape-refused-in-gap', 'stop-skips-off-write', 'plane-dpc-skipped', 'plane-snapshot-ignored',
-                 'plane-map-disabled', 'no-post-exit-writes')][string]$Mutation = ''
+                 'plane-map-disabled', 'no-post-exit-writes', 'shape-bad-source-not-invalid',
+                 'shape-unbound-source-writes', 'pos-unbound-source-writes', 'rebind-keeps-old-shape')][string]$Mutation = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +73,18 @@ $mutations = [ordered]@{
     'no-post-exit-writes' = @{ find = 'return Device->DisplayStart != BC250_DISPLAY_START_NO_POST || c->EverReady;'
         with = 'return Device->DisplayStart != 0xFFFFFFFFul || c->EverReady;'
         why = 'BD-341: a start without a firmware display writes cursor registers of a pipe it never drove' }
+    'shape-bad-source-not-invalid' = @{ find = 'if (Arg->VidPnSourceId >= CursorSourceCount(Device)) return STATUS_INVALID_PARAMETER;'
+        with = 'if (((void)CursorSourceCount(Device), 0)) return STATUS_INVALID_PARAMETER;'
+        why = 'an out-of-range VidPnSourceId does not return STATUS_INVALID_PARAMETER in DcnCursorSetShape' }
+    'shape-unbound-source-writes' = @{ find = '        if (!bound) {'
+        with = '        if (((void)bound, 0)) {'
+        why = 'a valid unbound VidPnSourceId overwrites the bound cursor shape and writes hardware registers' }
+    'pos-unbound-source-writes' = @{ find = '    if (Arg->VidPnSourceId != c->BoundSource) {'
+        with = '    if (((void)c->BoundSource, 0)) {'
+        why = 'a valid unbound VidPnSourceId moves the bound cursor and writes hardware registers' }
+    'rebind-keeps-old-shape' = @{ find = '            if (c->BoundSource != Pipe->SourceId) CursorResetSourceStateLocked(c);'
+        with = '            if (c->Stopped && c->BoundSource != Pipe->SourceId) CursorResetSourceStateLocked(c);'
+        why = 'rebinding the cursor pipe to another source leaks the previous source''s shape and position' }
 }
 
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath

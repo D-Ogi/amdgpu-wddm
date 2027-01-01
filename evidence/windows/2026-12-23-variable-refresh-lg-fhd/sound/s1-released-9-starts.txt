@@ -1,0 +1,11 @@
+driver 60D66315BD201D548B8E614A6904DC34A969AB9609F431CFEC93363081A42BC3 utc 03:20:38Z
+start 1 restart 0 device OK pixel 228780000 Hz | attempts 1 completed 1 refused 0 | mode set 1.736 s | sound 1.738 s | endpoints in Windows 0
+start 2 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set none | sound none | endpoints in Windows 0
+start 3 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.737 s | sound 1.737 s | endpoints in Windows 0
+start 4 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set none | sound none | endpoints in Windows 0
+start 5 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 2.068 s | sound 2.068 s | endpoints in Windows 0
+start 6 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 1.735 s | sound 1.736 s | endpoints in Windows 0
+start 7 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 2.230 s | sound 2.231 s | endpoints in Windows 0
+start 8 restart 0 device OK pixel 228780000 Hz | attempts 1 completed 1 refused 0 | mode set 1.810 s | sound 1.810 s | endpoints in Windows 0
+start 9 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 1.556 s | sound 1.557 s | endpoints in Windows 0
+SILENT 2 of 9

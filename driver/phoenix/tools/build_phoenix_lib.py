@@ -50,6 +50,32 @@ PHOENIX_BLOCKS = [
     "pm/swsmu/smu_cmn.c",
 ]
 
+VCN_BLOCKS = {
+    "amdgpu/vcn_v4_0.c",
+    "amdgpu/amdgpu_vcn.c",
+}
+
+VCN_SVC_SOURCES = {
+    "svc/nagi_phx_svc_vcn.c",
+}
+
+VCN_DIRQL_ROOTS = {
+    "vcn_v2_0_enc_ring_emit_fence",
+    "vcn_v2_0_enc_ring_emit_ib",
+    "vcn_v2_0_enc_ring_emit_reg_wait",
+    "vcn_v2_0_enc_ring_emit_vm_flush",
+    "vcn_v2_0_enc_ring_emit_wreg",
+    "vcn_v2_0_enc_ring_insert_end",
+}
+
+VCN_DISPATCH_ROOTS = {
+    "vcn_v4_0_process_interrupt",
+    "vcn_v4_0_set_ras_interrupt_state",
+}
+
+# Shared release compile flags for all 4 library compile paths (AMD, DCN 3.1.4, svc, firmware).
+KERNEL_LIB_COMMON_FLAGS = ["/kernel", "/GS-", "/O2", "/Zp8", "/Gy", "/Brepro", '/DNDEBUG']
+
 PHOENIX_DISPLAY_BLOCKS = [
     "display/dmub/src/dmub_dcn31.c",
     "display/dmub/src/dmub_dcn314.c",
@@ -146,7 +172,8 @@ def find_msvc_bin() -> Path:
 
 
 def run(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("CL", "_CL_", "LINK", "_LINK_")}
+    p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if check and p.returncode != 0:
         print("CMD FAILED:", " ".join(cmd))
         print(p.stdout[-4000:])
@@ -496,6 +523,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.environ.get("BC250_ROOT"))
     ap.add_argument("--out", required=True)
+    ap.add_argument("--flavour", choices=("release", "lab"), default="release")
+    ap.add_argument("--lib-only", action="store_true",
+                    help="build and verify nagi_phoenix.lib with Step 7 gate .sys link (skip host tests)")
     args = ap.parse_args()
     if not args.root:
         ap.error("set --root or the BC250_ROOT environment variable")
@@ -527,7 +557,8 @@ def main() -> int:
 
     print("=== 1. Stage & verify pinned MIT Linux v7.3 files + patches ===")
     linux_repo = root / "ref" / "linux-src"
-    run([sys.executable, "-I", "-B", str(phx_dir / "tools" / "stage_linux_v73.py"), "--linux-repo", str(linux_repo), "--check"])
+    if not args.lib_only:
+        run([sys.executable, "-I", "-B", str(phx_dir / "tools" / "stage_linux_v73.py"), "--linux-repo", str(linux_repo), "--check"])
     run([sys.executable, "-I", "-B", str(phx_dir / "tools" / "stage_linux_v73.py"), "--linux-repo", str(linux_repo), "--out", str(staged)])
 
     amd_root = staged / "drivers" / "gpu" / "drm" / "amd"
@@ -542,19 +573,23 @@ def main() -> int:
     ]
     inc_flags = [f"/I{i}" for i in own_incs] + [f"/imsvc{i}" for i in sys_incs]
 
-    print("=== 2. Compile 18 AMD Phoenix blocks + 10 DCN 3.1.4 MIT display blocks + closed services (clang-cl /kernel -mno-avx -mno-x87) ===")
+    is_release = (args.flavour == "release")
+    amd_block_list = [rel for rel in PHOENIX_BLOCKS if not (is_release and rel in VCN_BLOCKS)]
+    svc_source_list = [rel for rel in SVC_CLANG_SOURCES if not (is_release and rel in VCN_SVC_SOURCES)]
+
+    print(f"=== 2. Compile {len(amd_block_list)} AMD Phoenix blocks + {len(PHOENIX_DISPLAY_BLOCKS)} DCN 3.1.4 MIT display blocks + {len(svc_source_list)} closed services ({args.flavour}, clang-cl /kernel -mno-avx -mno-x87) ===")
     amd_objs: list[Path] = []
     disp_objs: list[Path] = []
     compat_mtime = max(p.stat().st_mtime for p in compat.rglob("*.h"))
     patch_mtime = max((p.stat().st_mtime for p in (phx_dir / "patches").glob("*.patch")), default=0.0)
     meta_mtime = max(Path(__file__).stat().st_mtime, (phx_dir / "vendor_manifest.json").stat().st_mtime)
-    for rel in PHOENIX_BLOCKS:
+    for rel in amd_block_list:
         src = amd_root.joinpath(*rel.split("/"))
         obj = obj_raw / ("amd_" + rel.replace("/", "_")[:-2] + ".obj")
         if not (obj.is_file() and obj.stat().st_mtime > max(src.stat().st_mtime, compat_mtime, patch_mtime, meta_mtime)):
             run([
-                str(clang_cl), "/nologo", "/c", "/TC", "/kernel", "/GS-", "/O2", "/Zp8",
-                "/GF", "/Gy", "/Brepro",
+                str(clang_cl), "/nologo", "/c", "/TC", "/GF",
+                *KERNEL_LIB_COMMON_FLAGS,
                 "-mno-avx", "-mno-avx2", "-mno-avx512f", "-mno-x87",
                 "-Wno-everything", "/D__KERNEL__", "/DLITTLEENDIAN_CPU",
                 f"/Fo{obj}",
@@ -566,8 +601,8 @@ def main() -> int:
         obj = obj_raw / ("disp_" + rel.replace("/", "_")[:-2] + ".obj")
         if not (obj.is_file() and obj.stat().st_mtime > max(src.stat().st_mtime, compat_mtime, patch_mtime, meta_mtime)):
             run([
-                str(clang_cl), "/nologo", "/c", "/TC", "/kernel", "/GS-", "/O2", "/Zp8",
-                "/GF", "/Gy", "/Brepro",
+                str(clang_cl), "/nologo", "/c", "/TC", "/GF",
+                *KERNEL_LIB_COMMON_FLAGS,
                 "-mno-avx", "-mno-avx2", "-mno-avx512f", "-mno-x87",
                 "-Wno-everything", "/D__KERNEL__", "/DLITTLEENDIAN_CPU",
                 "/DCONFIG_DRM_AMD_DC", "/DCONFIG_DRM_AMD_DC_FP", "/DBUILD_FEATURE_TIMING_SYNC=0",
@@ -576,17 +611,17 @@ def main() -> int:
         disp_objs.append(obj)
 
     svc_flags = [
-        str(clang_cl), "/nologo", "/c", "/TC", "/kernel", "/GS-", "/W4", "/WX", "/O2", "/Zp8",
-        "/GF", "/Gy", "/Brepro",
+        str(clang_cl), "/nologo", "/c", "/TC", "/W4", "/WX", "/GF",
+        *KERNEL_LIB_COMMON_FLAGS,
         "-mno-avx", "-mno-avx2", "-mno-avx512f", "-mno-x87",
         "-Wno-unused-parameter", "-Wno-gnu-statement-expression",
         "-Wno-visibility", "-Wno-gnu-zero-variadic-macro-arguments",
         "-Wno-sign-compare", "-Wno-missing-field-initializers",
         "/D__KERNEL__", "/DLITTLEENDIAN_CPU",
         "/DCONFIG_DRM_AMD_DC", "/DCONFIG_DRM_AMD_DC_FP", "/DBUILD_FEATURE_TIMING_SYNC=0",
-    ] + inc_flags
+    ] + (["/DNAGI_PHX_RELEASE_NO_VCN"] if is_release else []) + inc_flags
     svc_objs: list[Path] = []
-    for rel in SVC_CLANG_SOURCES:
+    for rel in svc_source_list:
         src = phx_dir.joinpath(*rel.split("/"))
         obj = obj_raw / ("svc_" + rel.replace("/", "_")[:-2] + ".obj")
         run(svc_flags + [f"/Fo{obj}", str(src)])
@@ -595,8 +630,8 @@ def main() -> int:
     print("=== 3. Compile plain-C firmware/IH module with MSVC cl.exe /kernel /W4 /WX ===")
     fw_obj = obj_pref / "nagi_phx_firmware.obj"
     run([
-        str(cl_exe), "/nologo", "/c", "/TC", "/kernel", "/GS-", "/W4", "/WX", "/O2", "/Zp8",
-        "/Gy", "/Brepro",
+        str(cl_exe), "/nologo", "/c", "/TC", "/W4", "/WX",
+        *KERNEL_LIB_COMMON_FLAGS,
         "/D_AMD64_", "/DAMD64", "/D_WIN64", "/DWINNT=1",
         f"/I{phx_dir / 'include'}",
         f"/I{wdk}\\Include\\{kit_ver}\\km",
@@ -644,8 +679,9 @@ def main() -> int:
     }
     missing_cat = sorted(amd_imports - catalog_syms)
     extra_cat = sorted(catalog_syms - amd_imports)
-    if missing_cat or extra_cat:
+    if missing_cat or (not is_release and extra_cat):
         raise RuntimeError(f"Service catalog mismatch! Missing={missing_cat}, Extra={extra_cat}")
+    skipped_vcn_syms = set(extra_cat) if is_release else set()
     # Verify ZERO DIRQL- or DISPATCH-cataloged services, public DIRQL/DISPATCH entrypoints, AND indirect
     # vtable targets can transitively reach thread-scope state OR call lower-IRQL services
     # (DIRQL -> {DISPATCH, PASSIVE}, DISPATCH -> PASSIVE; fail closed if any non-data root is missing!).
@@ -700,6 +736,9 @@ def main() -> int:
         "nagi_phx_sdma_reset_copy_boundary",
         "nagi_phx_check_doorbell_bounds",
         "nagi_phx_dmub_classify_hw_state",
+        "nagi_phx_dmub_seg2_reg_allowed",
+        "nagi_phx_dmub_has_resident_bo",
+        "nagi_phx_dmub_is_ready",
         "nagi_phx_dml314_workspace_size",
         # DIRQL AMD block functions & ring/IH vtable callbacks
         "hdp_v5_2_flush_hdp",
@@ -802,6 +841,9 @@ def main() -> int:
             if m_d:
                 data_only_syms.add(m_d.group(1))
     callees_all, refs_all = build_obj_callgraph(objdump, readobj, all_raw_objs)
+    if is_release:
+        dirql_roots -= (skipped_vcn_syms | VCN_DIRQL_ROOTS)
+        dispatch_roots -= (skipped_vcn_syms | VCN_DISPATCH_ROOTS)
     all_checked_roots = dirql_roots | dispatch_roots
     missing_dirql_roots = sorted(r for r in all_checked_roots if r not in callees_all and r not in data_only_syms)
     if missing_dirql_roots:
@@ -890,6 +932,20 @@ def main() -> int:
     audit_data_target_branches(nm_exe, objdump, prefixed_objs)
     print("  DATA-TARGET BRANCH GATE PASS: 0 call/jmp targets into data sections")
 
+    if is_release:
+        vcn_leaks: list[str] = []
+        for line in run([str(nm_exe), "--defined-only", str(lib_path)]).stdout.splitlines():
+            m_v = re.match(r"^[0-9a-fA-F]+\s+[A-Za-z]\s+(\S+)$", line.strip())
+            if m_v:
+                sym = m_v.group(1)
+                if "??_C@" in sym:
+                    continue
+                if "vcn_v4_0" in sym or "amdgpu_vcn" in sym:
+                    vcn_leaks.append(sym)
+        if vcn_leaks:
+            raise RuntimeError(f"Release VCN strip gate FAILED: VCN 4.0.2 symbols in {lib_path.name}: {vcn_leaks[:10]}")
+        print("  RELEASE VCN STRIP GATE PASS: 0 vcn_v4_0 / amdgpu_vcn symbols in nagi_phoenix.lib")
+
     print("=== 7. Real WDK KMD Link Gate (/WHOLEARCHIVE:nagi_phoenix.lib, 0 test substitutes) ===")
     kmd_entry_obj = out / "kmd_gate_entry.obj"
     run([
@@ -975,6 +1031,10 @@ def main() -> int:
     print(f"  SIMD/FPU PASS: .sys={simd} (0 ymm, 0 zmm, 0 x87; 0 sse_fp on all non-DML objects)")
     print(f"  DMUB SVC SIMD: svc_svc_nagi_phx_svc_dmub.obj={disp_obj_simd.get('svc_svc_nagi_phx_svc_dmub.obj')}")
 
+    if args.lib_only:
+        print(f"  LIB-ONLY PASS ({args.flavour}): {lib_path} (stackbudget + call-chain + kmd_pe + SIMD verified)")
+        return 0
+
     print("=== 8. Build & run host test suite (test_phoenix_m2.exe linked to SAME nagi_phoenix.lib) ===")
     test_obj = out / "test_phoenix_m2.obj"
     test_exe = out / "test_phoenix_m2.exe"
@@ -1007,6 +1067,7 @@ def main() -> int:
     run([
         str(cl_exe), "/nologo", "/c", "/TC", "/W4", "/WX", "/O2", "/Zp8",
         "/D_CRT_SECURE_NO_WARNINGS",
+    ] + (["/DNAGI_PHX_RELEASE_NO_VCN"] if is_release else []) + [
         f"/I{phx_dir / 'include'}",
         f"/I{sdk}\\Include\\{kit_ver}\\ucrt",
         f"/I{sdk}\\Include\\{kit_ver}\\shared",

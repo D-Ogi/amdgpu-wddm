@@ -98,6 +98,19 @@ inline ScanoutSwitch scanout_switch(const char* experiments) noexcept {
         return ScanoutSwitch::Named;
     return kScanoutDefaultOn?ScanoutSwitch::Default:ScanoutSwitch::Off;
 }
+// One immutable request per process. Geometry, mode and desktop route stay live.
+struct ScanoutRequest {
+    ScanoutSwitch state;
+    bool present_cached,present_noprimary;
+};
+inline ScanoutRequest scanout_request(const char* list) noexcept {
+    return {scanout_switch(list),ddi_experiment_listed(list,"present-cached"),
+            ddi_experiment_listed(list,"present-noprimary")};
+}
+inline const ScanoutRequest& scanout_request() noexcept {
+    static const ScanoutRequest request=scanout_request(ddi_experiment_name());
+    return request;
+}
 struct ScanoutDecision {
     ScanoutStandDown reason{ScanoutStandDown::ModeOff};
     bool admitted{};                            // reason==Admitted
@@ -109,15 +122,14 @@ struct ScanoutDecision {
 // type, is on), desktop_gpu whether the compositor's record, read for this primary, says GPU, and
 // offered_mode whether the kernel driver's mode list holds width x height (scanout_mode_offered). The
 // caller asks the list only after a first answer of SourceGeometry with offered_mode false.
-inline ScanoutDecision scanout_decide(const char* experiments,const bc250_scanout_caps& caps,
+inline ScanoutDecision scanout_decide(const ScanoutRequest& request,const bc250_scanout_caps& caps,
                                       unsigned long force_cpu,bool desktop_gpu,unsigned dxgi,
                                       unsigned width,unsigned height,unsigned pitch,
                                       bool offered_mode=false,bool force_cpu_denied=false) noexcept {
     ScanoutDecision out{};
-    out.switch_state=scanout_switch(experiments);
+    out.switch_state=request.state;
     if(out.switch_state==ScanoutSwitch::Off){out.reason=ScanoutStandDown::ModeOff;return out;}
-    if(ddi_experiment_listed(experiments,"present-cached") ||
-       ddi_experiment_listed(experiments,"present-noprimary")){
+    if(request.present_cached || request.present_noprimary){
         out.reason=ScanoutStandDown::OtherIntent;return out;
     }
     const unsigned long effective_force_cpu=bc250_scanout_force_cpu_effective(
@@ -131,6 +143,13 @@ inline ScanoutDecision scanout_decide(const char* experiments,const bc250_scanou
     case BC250_SCANOUT_PRIMARY_SOURCE_GEOMETRY:out.reason=ScanoutStandDown::SourceGeometry;break;
     case BC250_SCANOUT_PRIMARY_FORMAT:out.reason=ScanoutStandDown::Format;break;
     default:out.reason=ScanoutStandDown::Pitch;break;
+    }
+    // D3D12DDI create-resource carries no VidPnSourceId or pPrimaryDesc. Stand down to a composed primary
+    // (CapsClosed) whenever the trailer does not confirm a single active source (MULTI_SOURCE set or
+    // single_active_source out of range).
+    if(!bc250_scanout_single_source(&caps) &&
+       out.reason!=ScanoutStandDown::ForceCpu && out.reason!=ScanoutStandDown::DesktopRoute){
+        out.reason=ScanoutStandDown::CapsClosed;out.admitted=false;
     }
     // The clauses this function asked inline up to increment 2 are now the shared rule above, which both
     // application shells call; the PLANE_FORMATS half of the format clause moved with them
@@ -205,14 +224,19 @@ struct ScanoutModeKmt {
 // A list longer than this is not read (tools/win/dxgimodes has the same cap). The kernel driver offers a few
 // geometries in a few formats, so a real list is short.
 inline constexpr UINT kScanoutModeListMax=4096;
-// One question: does BC250_SCANOUT_VIDPN_SOURCE of the adapter with this LUID offer a width x height source
-// mode now. The list is counted first and then read; a list that grew between the two calls
+// One question: does source_id of the adapter with this LUID offer a width x height source mode now.
+// The list is counted first and then read; a list that grew between the two calls
 // (STATUS_BUFFER_TOO_SMALL) is counted once more. Only the geometry is compared: the format clause and the
 // kernel driver decide the format, and the list has one entry per format and refresh rate. The adapter handle
 // is this function's own and is closed before it returns; a close that fails makes the answer Failed.
 inline ScanoutModeList scanout_mode_offered(const LUID& luid,const ScanoutModeKmt& kmt,
-                                            unsigned width,unsigned height) noexcept {
-    if(!kmt.open || !kmt.list || !kmt.close || !width || !height)return ScanoutModeList::Failed;
+                                            D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
+                                            unsigned width,unsigned height,
+                                            UINT source_count=BC250_SCANOUT_CAPS_MAX_SOURCES) noexcept {
+    if(!kmt.open || !kmt.list || !kmt.close || !width || !height ||
+       source_id==D3DDDI_ID_UNINITIALIZED || !source_count ||
+       source_count>BC250_SCANOUT_CAPS_MAX_SOURCES || source_id>=source_count)
+        return ScanoutModeList::Failed;
     constexpr NTSTATUS buffer_too_small=static_cast<NTSTATUS>(0xC0000023L);   // STATUS_BUFFER_TOO_SMALL
     D3DKMT_OPENADAPTERFROMLUID opened{};opened.AdapterLuid=luid;
     const NTSTATUS open_status=kmt.open(&opened);
@@ -220,7 +244,7 @@ inline ScanoutModeList scanout_mode_offered(const LUID& luid,const ScanoutModeKm
     ScanoutModeList answer=ScanoutModeList::Failed;
     for(int attempt=0;open_status==0 && opened.hAdapter && attempt<2;++attempt){
         D3DKMT_GETDISPLAYMODELIST query{};
-        query.hAdapter=opened.hAdapter;query.VidPnSourceId=BC250_SCANOUT_VIDPN_SOURCE;
+        query.hAdapter=opened.hAdapter;query.VidPnSourceId=source_id;
         if(kmt.list(&query)!=0 || query.ModeCount>kScanoutModeListMax)break;
         if(!query.ModeCount){answer=ScanoutModeList::NotOffered;break;}
         const UINT count=query.ModeCount;
@@ -243,8 +267,10 @@ inline ScanoutModeList scanout_mode_offered(const LUID& luid,const ScanoutModeKm
 }
 // The shell's reader: gdi32's entries, the adapter's LUID. Like the desktop-route record, the caller holds
 // it as a function pointer so that the host tests can answer for the kernel driver.
-inline ScanoutModeList scanout_mode_list_read(UINT64 luid,unsigned width,unsigned height) noexcept {
-    if(!luid)return ScanoutModeList::Failed;
+inline ScanoutModeList scanout_mode_list_read(UINT64 luid,D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
+                                              unsigned width,unsigned height) noexcept {
+    if(!luid || source_id==D3DDDI_ID_UNINITIALIZED || source_id>=BC250_SCANOUT_CAPS_MAX_SOURCES)
+        return ScanoutModeList::Failed;
     HMODULE gdi=LoadLibraryExW(L"gdi32.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!gdi)return ScanoutModeList::Failed;
     ScanoutModeKmt kmt{};
@@ -256,7 +282,7 @@ inline ScanoutModeList scanout_mode_list_read(UINT64 luid,unsigned width,unsigne
     entry(kmt.list,"D3DKMTGetDisplayModeList");
     entry(kmt.close,"D3DKMTCloseAdapter");
     LUID adapter{};std::memcpy(&adapter,&luid,sizeof(adapter));
-    const ScanoutModeList answer=scanout_mode_offered(adapter,kmt,width,height);
+    const ScanoutModeList answer=scanout_mode_offered(adapter,kmt,source_id,width,height);
     FreeLibrary(gdi);
     return answer;
 }

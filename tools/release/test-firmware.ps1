@@ -15,7 +15,10 @@ function Copy-Firmware($Fw) { return ($Fw | ConvertTo-Json -Depth 6 | ConvertFro
 $fw = (Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json).firmware
 [void][IO.Directory]::CreateDirectory($WorkRoot)
 $n = @($fw.files).Count
-Check ($n -eq 9 -and $fw.commit -match '^[0-9a-f]{40}$') "manifest firmware: $n files at commit $($fw.commit)"
+$fwContractOk = $true
+try { [void](Test-DriverStoreFirmware $fw) } catch { $fwContractOk = $false }
+$expectedN = if (Test-FirmwareProp $fw 'families') { @(Get-DriverStoreFirmwareNames -FamilyId 'all').Count + 1 } else { 9 }
+Check ($fwContractOk -and $n -eq $expectedN -and $fw.commit -match '^[0-9a-f]{40}$') "manifest firmware: $n files at commit $($fw.commit)"
 
 $h = Test-FirmwareHosts -Firmware $fw -Rounds 1
 Check ($h.ok.Count -eq 2) "both download hosts answer a HEAD request: $($h.ok -join ', ') $($h.bad -join '; ')"

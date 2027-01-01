@@ -4,7 +4,7 @@
  * The SMU metrics table of Cyan Skillfish (KMD 0.7.215). Pure policy: no OS call, no lock, no time source of its
  * own. The SMU owner (driver/kmd/smu.c) sends the messages and copies the page; the miniport
  * (driver/kmd/smu_metrics.c) owns the page, the gate, the cadence and the published snapshot. The design is in
- * bc250-win docs/design/dpm.md, section "Power reading".
+ * docs/design/dpm.md, section "Power reading".
  *
  * What the firmware does. The driver gives the SMU the GPU (MC) address of one page with
  * SetDriverTableDramAddrHigh and SetDriverTableDramAddrLow. After that, TransferTableSmu2Dram with the table id
@@ -41,14 +41,24 @@
 /* SmuMetrics_t, byte offsets. SmuMetricsTable_t is 116 bytes; Average follows Current. */
 #define BC250_SMU_METRICS_HALF 116u             /* sizeof(SmuMetricsTable_t) */
 #define BC250_SMU_METRICS_BYTES 244u            /* sizeof(SmuMetrics_t) */
+#define BC250_SMU_METRICS_OFF_CORE_CLK 0u       /* uint16 CoreFrequency[6], MHz */
+#define BC250_SMU_METRICS_OFF_CORE_POWER 12u    /* uint32 CorePower[6], mW */
+#define BC250_SMU_METRICS_OFF_CORE_TEMP 36u     /* uint16 CoreTemperature[6], centi-Celsius */
+#define BC250_SMU_METRICS_OFF_L3_CLK 48u        /* uint16 L3Frequency[2], MHz */
+#define BC250_SMU_METRICS_OFF_L3_TEMP 52u       /* uint16 L3Temperature[2], centi-Celsius */
 #define BC250_SMU_METRICS_OFF_C0 56u            /* uint16 C0Residency[6], percentage per core */
 #define BC250_SMU_METRICS_OFF_GFXCLK 68u        /* uint16 GfxclkFrequency, MHz */
 #define BC250_SMU_METRICS_OFF_GFX_TEMP 70u      /* uint16 GfxTemperature, centi-Celsius (amdgpu: edge) */
+#define BC250_SMU_METRICS_OFF_SOCCLK 72u        /* uint16 SocclkFrequency, MHz */
+#define BC250_SMU_METRICS_OFF_VCLK 74u          /* uint16 VclkFrequency, MHz */
+#define BC250_SMU_METRICS_OFF_DCLK 76u          /* uint16 DclkFrequency, MHz */
+#define BC250_SMU_METRICS_OFF_MEMCLK 78u        /* uint16 MemclkFrequency, MHz */
 #define BC250_SMU_METRICS_OFF_VOLTAGE 80u       /* uint32 Voltage[2], mV: [0] VDDCR_VDD, [1] VDDCR_GFX */
 #define BC250_SMU_METRICS_OFF_CURRENT 88u       /* uint32 Current[2], mA, same indices */
 #define BC250_SMU_METRICS_OFF_POWER 96u         /* uint32 Power[2], mW, same indices */
 #define BC250_SMU_METRICS_OFF_SOCKET 104u       /* uint32 CurrentSocketPower, mW: the whole package */
 #define BC250_SMU_METRICS_OFF_SOC_TEMP 108u     /* uint16 SocTemperature, centi-Celsius (amdgpu: hotspot) */
+#define BC250_SMU_METRICS_OFF_EDGE_TEMP 110u    /* uint16 EdgeTemperature, centi-Celsius */
 #define BC250_SMU_METRICS_OFF_THROTTLER 112u    /* uint16 ThrottlerStatus */
 #define BC250_SMU_METRICS_OFF_SPARE 114u        /* uint16 Spare, diagnostic only */
 #define BC250_SMU_METRICS_OFF_ACCNT 240u        /* uint32 Accnt, after SampleStartTime and SampleStopTime */
@@ -64,17 +74,31 @@
  *   same three uint32 counters. With the stock decode, offset 68 of such a table is L3Temperature[0]. */
 #define BC250_SMU_METRICS_8C_HALF 136u
 #define BC250_SMU_METRICS_8C_BYTES 284u         /* 0x11C, the firmware's DMA length */
+#define BC250_SMU_METRICS_8C_OFF_CORE_CLK 0u
+#define BC250_SMU_METRICS_8C_OFF_CORE_POWER 16u
+#define BC250_SMU_METRICS_8C_OFF_CORE_TEMP 48u
+#define BC250_SMU_METRICS_8C_OFF_L3_CLK 64u
+#define BC250_SMU_METRICS_8C_OFF_L3_TEMP 68u
 #define BC250_SMU_METRICS_8C_OFF_C0 72u         /* uint16 C0Residency[8] */
 #define BC250_SMU_METRICS_8C_OFF_GFXCLK 88u
 #define BC250_SMU_METRICS_8C_OFF_GFX_TEMP 90u
+#define BC250_SMU_METRICS_8C_OFF_SOCCLK 92u
+#define BC250_SMU_METRICS_8C_OFF_VCLK 94u
+#define BC250_SMU_METRICS_8C_OFF_DCLK 96u
+#define BC250_SMU_METRICS_8C_OFF_MEMCLK 98u
 #define BC250_SMU_METRICS_8C_OFF_VOLTAGE 100u
 #define BC250_SMU_METRICS_8C_OFF_CURRENT 108u
 #define BC250_SMU_METRICS_8C_OFF_POWER 116u
 #define BC250_SMU_METRICS_8C_OFF_SOCKET 124u
 #define BC250_SMU_METRICS_8C_OFF_SOC_TEMP 128u
+#define BC250_SMU_METRICS_8C_OFF_EDGE_TEMP 130u
 #define BC250_SMU_METRICS_8C_OFF_THROTTLER 132u
 #define BC250_SMU_METRICS_8C_OFF_SPARE 134u
 #define BC250_SMU_METRICS_8C_OFF_ACCNT 280u
+
+/* Array capacities for parsed per-core and L3 metrics. */
+#define BC250_SMU_METRICS_MAX_CORES 8u
+#define BC250_SMU_METRICS_L3_COUNT 2u
 
 /* The bytes the miniport poisons, transfers and copies: the larger of the two tables. The firmware writes only its
  * own table. Bytes BC250_SMU_METRICS_BYTES .. BC250_SMU_METRICS_COPY_BYTES - 1 (the tail) therefore keep the poison
@@ -106,12 +130,38 @@ enum bc250_smu_metrics_layout {
  * readback envelope is at most 1600 mV there. Zero voltage/clock is allowed for a gated rail. Temperature must
  * remain visible ABOVE the thermal trip: 150 C is a decode ceiling, never permission to operate that hot. */
 #define BC250_SMU_METRICS_MAX_MW 300000u
+#define BC250_SMU_METRICS_MAX_MA 500000u
 #define BC250_SMU_METRICS_MAX_GFX_MV 1175u
 #define BC250_SMU_METRICS_MAX_SOC_MV 1600u
 #define BC250_SMU_METRICS_MIN_GFX_MHZ 500u
 #define BC250_SMU_METRICS_MAX_GFX_MHZ 2415u
+#define BC250_SMU_METRICS_MAX_CLK_MHZ 5000u
 #define BC250_SMU_METRICS_MAX_CC 15000u
 #define BC250_SMU_METRICS_MAX_RESIDENCY 100u /* C0Residency is percentage, upstream interface 0x8 */
+
+/* Scalar validity bitmask bits for struct bc250_smu_metrics.scalar_valid_mask.
+ * Clear bit => corresponding scalar value MUST be 0. */
+#define BC250_SMU_VALID_SOCKET_MW      (1u << 0)
+#define BC250_SMU_VALID_SOCKET_AVG_MW  (1u << 1)
+#define BC250_SMU_VALID_GFX_MW         (1u << 2)
+#define BC250_SMU_VALID_SOC_MW         (1u << 3)
+#define BC250_SMU_VALID_GFX_MV         (1u << 4)
+#define BC250_SMU_VALID_SOC_MV         (1u << 5)
+#define BC250_SMU_VALID_GFX_MA         (1u << 6)
+#define BC250_SMU_VALID_SOC_MA         (1u << 7)
+#define BC250_SMU_VALID_GFX_MHZ        (1u << 8)
+#define BC250_SMU_VALID_SOCCLK_MHZ     (1u << 9)
+#define BC250_SMU_VALID_VCLK_MHZ       (1u << 10)
+#define BC250_SMU_VALID_DCLK_MHZ       (1u << 11)
+#define BC250_SMU_VALID_MEMCLK_MHZ     (1u << 12)
+#define BC250_SMU_VALID_GFX_CC         (1u << 13)
+#define BC250_SMU_VALID_SOC_CC         (1u << 14)
+#define BC250_SMU_VALID_EDGE_CC        (1u << 15)
+#define BC250_SMU_VALID_THROTTLER      (1u << 16)
+#define BC250_SMU_VALID_ACCNT          (1u << 17)
+#define BC250_SMU_VALID_CPU_CC         (1u << 18)
+#define BC250_SMU_VALID_CPU_MHZ        (1u << 19)
+#define BC250_SMU_VALID_CPU_C0         (1u << 20)
 
 /* Cadence and freshness. One table per second at most, read by the DPM governor thread, the same cadence as its
  * clock readback (BC250_DPM_VERIFY_MS). A reading older than three periods is "no reading". */
@@ -149,7 +199,8 @@ enum bc250_smu_metrics_parse {
 	BC250_SMU_METRICS_PARSE_LAYOUT = 7     /* no known layout, or the tail disagrees with the latched layout */
 };
 
-/* One accepted table, in the units of the header. */
+/* One accepted table, in the units of the header.
+ * Every existing field stays intact for SmuMetricsFill / SmuMetricsFillEx / RUN_DPM ABI 1..4. */
 struct bc250_smu_metrics {
 	unsigned int socket_mw;         /* Current.CurrentSocketPower: the package, CPU and GPU together */
 	unsigned int socket_avg_mw;     /* Average.CurrentSocketPower */
@@ -161,6 +212,39 @@ struct bc250_smu_metrics {
 	unsigned int clock_lost;        /* 1: the clock field held a C0Residency entry (stock table, 8 cores); gfx_mhz is 0 */
 	unsigned int cpu_c0_permille;   /* mean of valid Current.C0Residency[0..N-1] * 10, clamped 0..1000 */
 	unsigned int cpu_c0_valid;      /* 1 when at least one C0Residency entry was within 0..100 */
+
+	/* Extended scalar fields from SmuMetricsTable_t and SmuMetrics_t. */
+	unsigned int gfx_ma, soc_ma;    /* Current.Current[1] (VDDCR_GFX) and Current.Current[0] (VDDCR_VDD), mA */
+	unsigned int socclk_mhz;        /* Current.SocclkFrequency, MHz */
+	unsigned int vclk_mhz;          /* Current.VclkFrequency, MHz */
+	unsigned int dclk_mhz;          /* Current.DclkFrequency, MHz */
+	unsigned int memclk_mhz;        /* Current.MemclkFrequency, MHz */
+	unsigned int edge_cc;           /* Current.EdgeTemperature, centi-Celsius */
+	unsigned int accnt;             /* SmuMetrics_t.Accnt */
+
+	/* Derived CPU aggregates. */
+	unsigned int cpu_cc;            /* max of valid CoreTemperature[] and L3Temperature[0..1]; 0 when !cpu_temp_valid */
+	unsigned int cpu_temp_valid;    /* 1 when at least one trusted CoreTemperature[] or L3Temperature[] is valid */
+	unsigned int cpu_mhz;           /* max of valid CoreFrequency[]; 0 when !cpu_clk_valid */
+	unsigned int cpu_clk_valid;     /* 1 when at least one CoreFrequency[] entry is valid */
+
+	/* Per-core [0..7] and L3 [0..1] arrays. Invalid slots are always 0. */
+	unsigned int core_count;        /* active core slots: 6 for STOCK 6-core/unknown, 8 for 8CORE or STOCK 8-core */
+	unsigned int core_mhz[BC250_SMU_METRICS_MAX_CORES];
+	unsigned int core_mw[BC250_SMU_METRICS_MAX_CORES];
+	unsigned int core_cc[BC250_SMU_METRICS_MAX_CORES];
+	unsigned int core_c0[BC250_SMU_METRICS_MAX_CORES];
+	unsigned int l3_mhz[BC250_SMU_METRICS_L3_COUNT];
+	unsigned int l3_cc[BC250_SMU_METRICS_L3_COUNT];
+
+	/* Explicit per-field validity masks. Clear bit => corresponding value is 0. */
+	unsigned int core_clk_valid_mask;
+	unsigned int core_power_valid_mask;
+	unsigned int core_temp_valid_mask;
+	unsigned int core_c0_valid_mask;
+	unsigned int l3_clk_valid_mask;
+	unsigned int l3_temp_valid_mask;
+	unsigned int scalar_valid_mask;
 };
 
 /* The reader. The governor thread alone touches it; the miniport copies what it publishes. */
@@ -181,6 +265,7 @@ struct bc250_smu_metrics_reader {
 	unsigned int layout_candidate;  /* the detected layout of the current run of good tables */
 	unsigned int layout_run;        /* good tables in a row with that layout, toward BC250_SMU_METRICS_LATCH_TABLES */
 	unsigned int last_tail;         /* enum bc250_smu_metrics_layout detected in the last copy, AUTO for a short one */
+	unsigned int active_cores;      /* known physical core count (0 = unknown, 6 = stock, 8 = unlocked) */
 	unsigned long long next_ms;     /* no read before this time */
 	unsigned long long last_ok_ms;  /* the time of the last accepted table */
 	int has_last;
@@ -197,10 +282,12 @@ int bc250_smu_metrics_message_allowed(unsigned int message, unsigned int paramet
  * keeps BC250_VRAM_TOP_RESERVED, which is larger, out of the segment). */
 int bc250_smu_metrics_table_allowed(unsigned long long table_mc, unsigned long long vram_mc,
 				    unsigned long long vram_len);
-/* Decodes one table in the given layout (STOCK or 8CORE; any other value is PARSE_LAYOUT). On
- * BC250_SMU_METRICS_PARSE_OK *out holds it; on anything else *out is zeroed. */
-enum bc250_smu_metrics_parse bc250_smu_metrics_parse(const unsigned char *raw, unsigned int length,
-						     unsigned int layout, struct bc250_smu_metrics *out);
+/* Decodes one table in the given layout (STOCK or 8CORE; any other value is PARSE_LAYOUT) using the known active
+ * physical core count (0 = unknown, 6 = stock 6-core, 8 = unlocked 8-core). On BC250_SMU_METRICS_PARSE_OK *out
+ * holds the decoded table; on anything else *out is zeroed. */
+enum bc250_smu_metrics_parse bc250_smu_metrics_parse_ex(const unsigned char *raw, unsigned int length,
+							unsigned int layout, unsigned int active_cores,
+							struct bc250_smu_metrics *out);
 /* The layout one copy shows: STOCK when all of the tail still holds the poison, 8CORE when any byte of it changed,
  * AUTO when the copy is shorter than BC250_SMU_METRICS_COPY_BYTES and there is no tail to read. */
 unsigned int bc250_smu_metrics_detect(const unsigned char *raw, unsigned int length);
@@ -213,6 +300,8 @@ unsigned int bc250_smu_metrics_marker(const unsigned char *raw, unsigned int len
  * value detects the layout from the first BC250_SMU_METRICS_LATCH_TABLES good tables. */
 void bc250_smu_metrics_reader_init(struct bc250_smu_metrics_reader *r, int enabled, int table_ok,
 				   int refused_this_boot, unsigned int layout_setting);
+/* Sets the known physical core count used by the deterministic stock 8-core overwrite guard (0, 6, or 8). */
+void bc250_smu_metrics_reader_set_cores(struct bc250_smu_metrics_reader *r, unsigned int active_cores);
 /* 1 when a read is due at now_ms: the state is WAITING or OK and the period since the last attempt is over. */
 int bc250_smu_metrics_due(const struct bc250_smu_metrics_reader *r, unsigned long long now_ms);
 /* Records one attempt: the transport's result and, when it is 0, the page as copied (BC250_SMU_METRICS_COPY_BYTES;

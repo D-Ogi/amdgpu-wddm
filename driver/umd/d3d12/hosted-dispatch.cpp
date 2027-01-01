@@ -4,9 +4,11 @@
 #include <d3dkmthk.h>
 #include "../dxvk/adapter-presence.h"
 #include <new>
+#include <optional>
 #include <cstring>
 #include <cstdio>
 #include "ddi-trace.h"
+#include "srw-lock.h"
 
 namespace native12 {
 namespace {
@@ -24,16 +26,13 @@ bool unbacked_protection(const D3DDDIGPUVIRTUALADDRESS_PROTECTION_TYPE& p) noexc
     return p.Value==zero.Value || p.Value==none.Value;
 }
 // Exclusive hold of a component lock that the owner can drop around a callback and take again.
-class Held final {
+class [[nodiscard]] DroppableLock final {
     SRWLOCK& lock_;
-    bool held_{};
+    std::optional<SrwExclusive> hold_;
 public:
-    explicit Held(SRWLOCK& lock) noexcept:lock_(lock) {AcquireSRWLockExclusive(&lock_);held_=true;}
-    ~Held() {if(held_)ReleaseSRWLockExclusive(&lock_);}
-    Held(const Held&)=delete;
-    Held& operator=(const Held&)=delete;
-    void release() noexcept {if(held_){held_=false;ReleaseSRWLockExclusive(&lock_);}}
-    void acquire() noexcept {if(!held_){AcquireSRWLockExclusive(&lock_);held_=true;}}
+    explicit DroppableLock(SRWLOCK& lock) noexcept:lock_(lock),hold_(std::in_place,lock) {}
+    void release() noexcept {hold_.reset();}
+    void acquire() noexcept {if(!hold_)hold_.emplace(lock_);}
 };
 template<class Record> void unlink_from(Record*& head,Record* record) noexcept {
     auto link=&head;while(*link && *link!=record)link=&(*link)->next;
@@ -91,6 +90,8 @@ struct HostedDispatch::Allocation {
     Allocation* prev{};
     Allocation* next{};
     Allocation* hash_next{};
+    Allocation* tag_prev{};
+    Allocation* tag_next{};
     Allocation* va_parent{};
     Allocation* va_left{};
     Allocation* va_right{};
@@ -138,11 +139,12 @@ HostedDispatch::HostedDispatch(bc250::umd::RuntimeDomain& domain,UINT64 adapter_
 HostedDispatch::~HostedDispatch(){discard_metadata();}
 unsigned HostedDispatch::discard_metadata() noexcept {
     active_.store(false);unsigned unresolved=0;
-    Held held(lock_);
+    DroppableLock held(lock_);
     while(allocations_){auto record=allocations_;allocations_=record->next;
         if(record->owner.handle())++unresolved;
         record->owner.invalidate_runtime();delete record;}
     std::memset(alloc_buckets_,0,sizeof(alloc_buckets_));
+    std::memset(tag_buckets_,0,sizeof(tag_buckets_));
     va_root_=nullptr;lost_alloc_count_=0;
     while(reservations_){auto range=reservations_;reservations_=range->next;++unresolved;delete range;}
     for(auto& ctx:contexts_){if(ctx.handle)++unresolved;ctx.reset();}
@@ -158,6 +160,24 @@ void HostedDispatch::index_alloc(Allocation* record) noexcept {
     alloc_buckets_[b]=record;
     record->hash_indexed=true;
 }
+void HostedDispatch::set_alloc_tag(Allocation* record,uint32_t new_tag) noexcept {
+    if(!record || record->owner_tag==new_tag)return;
+    if(record->owner_tag){
+        auto& head=tag_buckets_[hash_handle(record->owner_tag,kTagBuckets-1u)];
+        if(record->tag_prev)record->tag_prev->tag_next=record->tag_next;
+        else if(head==record)head=record->tag_next;
+        if(record->tag_next)record->tag_next->tag_prev=record->tag_prev;
+        record->tag_prev=record->tag_next=nullptr;
+    }
+    record->owner_tag=new_tag;
+    if(new_tag){
+        auto& head=tag_buckets_[hash_handle(new_tag,kTagBuckets-1u)];
+        record->tag_prev=nullptr;
+        record->tag_next=head;
+        if(head)head->tag_prev=record;
+        head=record;
+    }
+}
 void HostedDispatch::index_sync(Sync* sync) noexcept {
     if(!sync->handle || sync->hash_indexed)return;
     const uint32_t b=hash_handle(sync->handle,kSyncBuckets-1u);
@@ -166,6 +186,7 @@ void HostedDispatch::index_sync(Sync* sync) noexcept {
     sync->hash_indexed=true;
 }
 void HostedDispatch::unlink(Allocation* record) noexcept {
+    set_alloc_tag(record,0u);
     va_remove(record);
     if(record->lost && lost_alloc_count_)--lost_alloc_count_;
     if(record->hash_indexed){
@@ -387,14 +408,17 @@ void HostedDispatch::capture_freed_reservation(UINT64 va,UINT64 bytes) noexcept 
     }
 }
 uint32_t HostedDispatch::query_tagged_allocations(uint32_t tag,CapturedAllocation* out,uint32_t capacity) noexcept {
-    if(!tag)return 0;
-    Held held(lock_);
+    if(!tag){last_tag_query_visited_.store(0,std::memory_order_relaxed);return 0;}
+    const SrwShared held(lock_);
     uint32_t total=0;
-    for(const Allocation* r=allocations_;r;r=r->next){
+    uint64_t visited=0;
+    for(const Allocation* r=tag_buckets_[hash_handle(tag,kTagBuckets-1u)];r;r=r->tag_next){
+        ++visited;
         if(r->owner_tag!=tag || !r->handle || r->busy || r->freeing || r->lost)continue;
         if(out && total<capacity)out[total]={r->handle,r->va,r->bytes};
         ++total;
     }
+    last_tag_query_visited_.store(visited,std::memory_order_relaxed);
     return total;
 }
 HostedDispatch::Allocation* HostedDispatch::find(D3DKMT_HANDLE handle) noexcept {
@@ -454,7 +478,7 @@ HRESULT HostedDispatch::update(void* argument) noexcept {
     if(!a.NumOperations || !a.Operations || a.Reserved0 || a.Reserved1 || !a.FenceValue ||
        a.FenceValue>=UINT64_MAX-1)return E_INVALIDARG;
     if(a.Flags.Value)return E_NOTIMPL;
-    Held held(lock_);
+    DroppableLock held(lock_);
     auto sync=find_sync(a.hFenceObject);
     if(!sync || sync->busy || sync->type!=D3DDDI_MONITORED_FENCE)return E_INVALIDARG;
     auto ctx=context(a.hContext);
@@ -536,7 +560,7 @@ HostedDispatch::Sync* HostedDispatch::find_sync_id(uint64_t id) noexcept {
 void HostedDispatch::progress_snapshot(ProgressSnapshot* out) noexcept {
     if(!out)return;
     *out={};
-    AcquireSRWLockShared(&lock_);
+    const SrwShared held(lock_);
     for(auto sync=syncs_;sync;sync=sync->next){
         const UINT64 published=sync->published.load(std::memory_order_acquire);
         if(sync->type!=D3DDDI_MONITORED_FENCE || !published || !sync->id)continue;
@@ -553,22 +577,19 @@ void HostedDispatch::progress_snapshot(ProgressSnapshot* out) noexcept {
         if(out->count==kMaxProgressMarks){out->complete=false;break;}
         out->marks[out->count++]={sync->id,published};
     }
-    ReleaseSRWLockShared(&lock_);
 }
 bool HostedDispatch::progress_retired(const ProgressSnapshot* snapshot) noexcept {
     if(!snapshot || !snapshot->complete)return false;
-    bool retired=true;
-    AcquireSRWLockShared(&lock_);
-    for(unsigned i=0;i<snapshot->count && retired;++i){
+    const SrwShared held(lock_);
+    for(unsigned i=0;i<snapshot->count;++i){
         auto sync=find_sync_id(snapshot->marks[i].sync);
         if(!sync)continue;                       // destroyed after the snapshot: its work retired with it
-        if(sync->busy || !sync->cpu){retired=false;continue;}
+        if(sync->busy || !sync->cpu)return false;
         const UINT64 value=*sync->cpu;MemoryBarrier();
         // UINT64_MAX proves nothing (progress_snapshot above), so the mark is not reached.
-        if(value==UINT64_MAX || value<snapshot->marks[i].value)retired=false;
+        if(value==UINT64_MAX || value<snapshot->marks[i].value)return false;
     }
-    ReleaseSRWLockShared(&lock_);
-    return retired;
+    return true;
 }
 ProgressSource HostedDispatch::progress_source() noexcept {
     return {this,
@@ -670,7 +691,7 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         if(!wrapper.arguments)return E_INVALIDARG;
         if(op==BC250_HOST_CREATE_QUEUE_CONTEXT){
             auto& a=*static_cast<D3DKMT_CREATECONTEXTVIRTUAL*>(wrapper.arguments);
-            Held held(lock_);
+            DroppableLock held(lock_);
             if(a.hContext || next_context_==0x7fffffffu)return E_INVALIDARG;
             Context* ctx=nullptr;for(auto& entry:contexts_)if(!entry.handle && !entry.busy && !entry.borrowed){ctx=&entry;break;}
             if(!ctx)return E_OUTOFMEMORY;
@@ -688,7 +709,7 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
             return hr;
         }
         auto& a=*static_cast<D3DKMT_DESTROYCONTEXT*>(wrapper.arguments);
-        Held held(lock_);
+        DroppableLock held(lock_);
         auto ctx=context(a.hContext);
         if(!ctx || ctx->busy || ctx->borrowed)return E_INVALIDARG;
         D3DDDICB_DESTROYCONTEXT b{};b.hContext=ctx->handle;
@@ -702,7 +723,7 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         // Internal context tokens always have bit 31 set; application queue tokens (HostedQueue) have bit 31 clear.
         // Delegate application queues directly without acquiring HostedDispatch::lock_.
         if(!(a.hContext&0x80000000u))return delegate();
-        Held held(lock_);
+        DroppableLock held(lock_);
         auto ctx=context(a.hContext);
         if(!ctx){held.release();return delegate();}
         if(ctx->busy || !a.ObjectCount || !a.ObjectHandleArray || !a.MonitoredFenceValueArray)return E_INVALIDARG;
@@ -725,7 +746,7 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         if(!a.BroadcastContextArray)return E_INVALIDARG;
         if(!(a.BroadcastContextArray[0]&0x80000000u))return delegate();
         HANDLE handles[D3DDDI_MAX_BROADCAST_CONTEXT]{};Context* named[D3DDDI_MAX_BROADCAST_CONTEXT]{};
-        Held held(lock_);
+        DroppableLock held(lock_);
         for(UINT i=0;i<a.BroadcastContextCount;++i){
             auto ctx=context(a.BroadcastContextArray[i]);if(!ctx){held.release();return delegate();}
             if(ctx->busy)return E_INVALIDARG;
@@ -748,7 +769,7 @@ HRESULT HostedDispatch::internal_queue(uint32_t op,void* argument) noexcept {
         D3DDDICB_SUBMITCOMMAND b{};b.Commands=a.Commands;b.CommandLength=a.CommandLength;
         b.pPrivateDriverData=a.pPrivateDriverData;b.PrivateDriverDataSize=a.PrivateDriverDataSize;b.BroadcastContextCount=a.BroadcastContextCount;
         Context* named[D3DDDI_MAX_BROADCAST_CONTEXT]{};
-        Held held(lock_);
+        DroppableLock held(lock_);
         for(UINT i=0;i<a.BroadcastContextCount;++i){
             auto ctx=context(a.BroadcastContext[i]);if(!ctx){held.release();return delegate();}
             if(ctx->busy)return E_INVALIDARG;
@@ -802,11 +823,12 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // Full status check (argument == nullptr or non-fast query): shared hold, sync/paging UINT64_MAX scan,
         // and BD-179 adapter-presence check.
         bool removed=false;
-        AcquireSRWLockShared(&lock_);
-        // Not while the paging queue's destroy is in flight: the kernel may have unmapped its fence page.
-        if(!paging_busy_ && paging_.cpu_address && *static_cast<const volatile UINT64*>(paging_.cpu_address)==UINT64_MAX)removed=true;
-        for(auto sync=syncs_;sync && !removed;sync=sync->next)if(!sync->busy && sync->cpu && *sync->cpu==UINT64_MAX)removed=true;
-        ReleaseSRWLockShared(&lock_);
+        {
+            const SrwShared held(lock_);
+            // Not while the paging queue's destroy is in flight: the kernel may have unmapped its fence page.
+            if(!paging_busy_ && paging_.cpu_address && *static_cast<const volatile UINT64*>(paging_.cpu_address)==UINT64_MAX)removed=true;
+            for(auto sync=syncs_;sync && !removed;sync=sync->next)if(!sync->busy && sync->cpu && *sync->cpu==UINT64_MAX)removed=true;
+        }
         if(removed)return remove_device();
         if(lost())return D3DDDIERR_DEVICEREMOVED;
         // BD-179: the fences of a stopped adapter never read the lost-device value, so the fence reads above never
@@ -830,15 +852,15 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(!(a.context&0x80000000u)){
             // Application queue hot path: shared lock_ + atomic Sync::borrowed/published removes both
             // exclusive device-wide SRWLock acquisitions on every submit.
-            AcquireSRWLockShared(&lock_);
-            Sync* sync=find_sync(a.sync);
-            if(!sync || sync->busy || sync->type!=D3DDDI_MONITORED_FENCE || !sync->cpu ||
-               sync->cpu!=a.cpu_address || !a.value || a.value==UINT64_MAX){
-                ReleaseSRWLockShared(&lock_);
-                return E_INVALIDARG;
+            Sync* sync;
+            {
+                const SrwShared held(lock_);
+                sync=find_sync(a.sync);
+                if(!sync || sync->busy || sync->type!=D3DDDI_MONITORED_FENCE || !sync->cpu ||
+                   sync->cpu!=a.cpu_address || !a.value || a.value==UINT64_MAX)
+                    return E_INVALIDARG;
+                sync->borrowed.fetch_add(1u,std::memory_order_acq_rel);
             }
-            sync->borrowed.fetch_add(1u,std::memory_order_acq_rel);
-            ReleaseSRWLockShared(&lock_);
             const HRESULT hr=hooks_.queue?hooks_.queue(hooks_.userdata,op,argument):E_NOTIMPL;
             // Device-wide progress (device-progress.h): sync stays live while borrowed > 0. Update
             // published before decrementing borrowed so DestroySynchronizationObject observes borrowed == 0
@@ -849,7 +871,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         }
         Sync* sync=nullptr;
         {
-            Held held(lock_);
+            DroppableLock held(lock_);
             sync=find_sync(a.sync);
             if(!sync || sync->busy || sync->type!=D3DDDI_MONITORED_FENCE || !sync->cpu ||
                sync->cpu!=a.cpu_address || !a.value || a.value==UINT64_MAX)return E_INVALIDARG;
@@ -872,11 +894,11 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     switch(op){
     case BC250_HOST_CREATE_PAGING:{
         if(hooks_.paging)return hooks_.paging(hooks_.userdata,op,argument);
-        {Held held(lock_);if(paging_.queue || paging_busy_)return E_UNEXPECTED;paging_busy_=true;}
+        {DroppableLock held(lock_);if(paging_.queue || paging_busy_)return E_UNEXPECTED;paging_busy_=true;}
         D3DDDICB_CREATEPAGINGQUEUE b{};b.Priority=D3DDDI_PAGINGQUEUE_PRIORITY_NORMAL;
         HRESULT hr=KT_CALL(CreatePagingQueue,&b);
         bc250_host_paging created{};
-        {Held held(lock_);paging_busy_=false;
+        {DroppableLock held(lock_);paging_busy_=false;
          if(hr==S_OK){paging_={b.hPagingQueue,b.hSyncObject,b.FenceValueCPUVirtualAddress};created=paging_;}}
         if(hr==S_OK){*static_cast<bc250_host_paging*>(argument)=created;
             if(!created.queue || !created.sync || !created.cpu_address)return remove_device();}
@@ -885,12 +907,12 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     case BC250_HOST_DESTROY_PAGING:{
         if(hooks_.paging)return hooks_.paging(hooks_.userdata,op,argument);
         const auto queue=static_cast<bc250_host_paging*>(argument)->queue;
-        {Held held(lock_);
+        {DroppableLock held(lock_);
          if(!paging_.queue || paging_busy_ || queue!=paging_.queue || allocations_ || reservations_)return E_INVALIDARG;
          paging_busy_=true;}
         D3DDDI_DESTROYPAGINGQUEUE b{};b.hPagingQueue=queue;
         HRESULT hr=KT_CALL(DestroyPagingQueue,&b);
-        Held held(lock_);paging_busy_=false;if(hr==S_OK)paging_={};return hr;
+        DroppableLock held(lock_);paging_busy_=false;if(hr==S_OK)paging_={};return hr;
     }
     case BC250_HOST_MakeResident:{
         if(hooks_.paging)return hooks_.paging(hooks_.userdata,op,argument);
@@ -898,14 +920,14 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(!a.NumAllocations || !a.AllocationList || a.Flags.Reserved)return E_INVALIDARG;
         const UINT count=a.NumAllocations;
         // The allocations named stay (borrowed) until the call returns.
-        {Held held(lock_);
+        {DroppableLock held(lock_);
          if(!paging_.queue || paging_busy_ || a.hPagingQueue!=paging_.queue)return E_INVALIDARG;
          // A record whose own create or destroy is in flight is refused, as borrow() refuses it: a destroy
          // that already passed its borrowed check must not find a new borrower when it retakes the lock.
          for(UINT i=0;i<count;++i){const auto r=find(a.AllocationList[i]);if(!r || r->busy)return E_INVALIDARG;}
          for(UINT i=0;i<count;++i)++find(a.AllocationList[i])->borrowed;}
         HRESULT hr=KT_CALL(MakeResident,&a);
-        {Held held(lock_);for(UINT i=0;i<count;++i)if(const auto r=find(a.AllocationList[i]))--r->borrowed;}
+        {DroppableLock held(lock_);for(UINT i=0;i<count;++i)if(const auto r=find(a.AllocationList[i]))--r->borrowed;}
         if((hr==S_OK || hr==E_PENDING) && (a.NumAllocations!=count ||
            (hr==E_PENDING && (!a.PagingFenceValue || a.PagingFenceValue==UINT64_MAX))))return remove_device();
         // S_OK is immediately resident; only E_PENDING defines this output.
@@ -918,12 +940,12 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         auto& a=*static_cast<D3DKMT_EVICT*>(argument);
         if(!a.NumAllocations || !a.AllocationList || a.Flags.Reserved)return E_INVALIDARG;
         const UINT count=a.NumAllocations;
-        {Held held(lock_);
+        {DroppableLock held(lock_);
          for(UINT i=0;i<count;++i){const auto r=find(a.AllocationList[i]);if(!r || r->busy)return E_INVALIDARG;}
          for(UINT i=0;i<count;++i)++find(a.AllocationList[i])->borrowed;}
         D3DDDICB_EVICT b{};b.NumAllocations=count;b.AllocationList=a.AllocationList;b.Flags=a.Flags;
         HRESULT hr=KT_CALL(Evict,&b);
-        {Held held(lock_);for(UINT i=0;i<count;++i)if(const auto r=find(a.AllocationList[i]))--r->borrowed;}
+        {DroppableLock held(lock_);for(UINT i=0;i<count;++i)if(const auto r=find(a.AllocationList[i]))--r->borrowed;}
         a.NumBytesToTrim=b.NumBytesToTrim;return hr;
     }
     case BC250_HOST_CREATE_QUEUE_CONTEXT:case BC250_HOST_DESTROY_QUEUE_CONTEXT:
@@ -948,7 +970,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
                  (a.MaximumAddress && (a.MaximumAddress<=a.MinimumAddress ||
                   a.MaximumAddress-a.MinimumAddress<a.Size)))return E_INVALIDARG;
         auto range=new(std::nothrow) Reservation;if(!range)return E_OUTOFMEMORY;
-        {Held held(lock_);
+        {DroppableLock held(lock_);
          // A lost range is refused as well: the bridge does not own it, so it never reserves it (BD-201).
          if(fixed && (owned(a.BaseAddress,a.Size,nullptr) || lost_range(a.BaseAddress,a.Size))){
              held.release();delete range;return E_INVALIDARG;}
@@ -957,7 +979,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         D3DDDI_RESERVEGPUVIRTUALADDRESS b{};b.BaseAddress=a.BaseAddress;b.MinimumAddress=a.MinimumAddress;
         b.MaximumAddress=a.MaximumAddress;b.Size=a.Size;
         HRESULT hr=KT_CALL(ReserveGpuVirtualAddress,&b);
-        Held held(lock_);range->busy=false;
+        DroppableLock held(lock_);range->busy=false;
         if(FAILED(hr)){unlink(range);held.release();delete range;return hr;}
         // The runtime holds a reservation now, whatever it answered: the record stays.
         const UINT64 va=b.VirtualAddress;
@@ -981,18 +1003,18 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(input.hAllocation || input.Flags.Value || (input.PrivateDriverDataSize&&!input.pPrivateDriverData))return E_INVALIDARG;
         auto record=new(std::nothrow) Allocation(runtime_,user_);if(!record)return E_OUTOFMEMORY;
         // Tracking storage exists before the runtime may allocate anything.
-        {Held held(lock_);record->busy=true;link_dlist(allocations_,record);}
+        {DroppableLock held(lock_);record->busy=true;link_dlist(allocations_,record);}
         D3D12DDI_ALLOCATION_INFO_0022 info{};
         info.pSystemMem=input.pSystemMem;info.pPrivateDriverData=input.pPrivateDriverData;
         info.PrivateDriverDataSize=input.PrivateDriverDataSize;info.VidPnSourceId=input.VidPnSourceId;info.Priority=input.Priority;
         D3D12DDICB_ALLOCATE_0022 request{};request.pPrivateDriverData=a.pPrivateDriverData;
         request.PrivateDriverDataSize=a.PrivateDriverDataSize;request.NumAllocations=1;request.pAllocationInfo=&info;
         HRESULT hr=record->owner.open(request);
-        Held held(lock_);record->busy=false;
+        DroppableLock held(lock_);record->busy=false;
         if(FAILED(hr)){unlink(record);held.release();delete record;return hr;}
         record->handle=record->owner.handle();
         index_alloc(record);
-        if(const uint32_t tag=active_allocation_tag())record->owner_tag=tag;
+        if(const uint32_t tag=active_allocation_tag())set_alloc_tag(record,tag);
         const D3DKMT_HANDLE handle=record->handle;const auto address=record->owner.address();
         held.release();
         a.pAllocationInfo2->hAllocation=handle;a.pAllocationInfo2->GpuVirtualAddress=address;
@@ -1011,7 +1033,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         D3DDDICB_DESTROYALLOCATION2FLAGS assume{};assume.AssumeNotInUse=1;
         if(a.hResource || (a.Flags.Value&~assume.Value) || a.AllocationCount!=1 || !a.phAllocationList)return E_INVALIDARG;
         const bool not_in_use=a.Flags.AssumeNotInUse;
-        Held held(lock_);
+        DroppableLock held(lock_);
         auto record=find(a.phAllocationList[0]);
         if(!record || record->busy || record->borrowed || record->locked)return E_INVALIDARG;
         // BD-201: a live mapping no longer refuses the destroy. An ordinary allocation's range is
@@ -1053,7 +1075,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         auto& a=*static_cast<D3DDDI_MAPGPUVIRTUALADDRESS*>(argument);
         if(!a.SizeInPages || a.SizeInPages>UINT64_MAX/kPage)return E_INVALIDARG;
         const UINT64 bytes=a.SizeInPages*kPage;
-        Held held(lock_);
+        DroppableLock held(lock_);
         if(!hooks_.paging && (!paging_.queue || paging_busy_ || a.hPagingQueue!=paging_.queue))return E_INVALIDARG;
         Reservation* range=nullptr;
         if(a.BaseAddress){
@@ -1102,7 +1124,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     case BC250_HOST_FreeGpuVirtualAddress:{
         auto& a=*static_cast<D3DKMT_FREEGPUVIRTUALADDRESS*>(argument);Allocation* record=nullptr;
         D3DDDICB_FREEGPUVIRTUALADDRESS b{};b.BaseAddress=a.BaseAddress;b.Size=a.Size;
-        Held held(lock_);
+        DroppableLock held(lock_);
         // An extent being freed is skipped: its address may already belong to a newer record (owned()). A
         // reservation the bridge still owns comes first, and one that lost its range in its own refused free
         // answers the retry of exactly that extent, as an allocation's mapping does below. A reservation
@@ -1172,7 +1194,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     }
     case BC250_HOST_Lock2:{
         auto& a=*static_cast<D3DKMT_LOCK2*>(argument);
-        Held held(lock_);
+        DroppableLock held(lock_);
         auto record=find(a.hAllocation);
         if(!record || record->busy || record->locked)return E_INVALIDARG;
         D3DDDICB_LOCK2 b{};b.hAllocation=a.hAllocation;b.Flags.Value=a.Flags.Value;
@@ -1184,7 +1206,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     }
     case BC250_HOST_Unlock2:{
         auto& a=*static_cast<D3DKMT_UNLOCK2*>(argument);
-        Held held(lock_);
+        DroppableLock held(lock_);
         auto record=find(a.hAllocation);
         if(!record || record->busy || !record->locked)return E_INVALIDARG;
         D3DDDICB_UNLOCK2 b{};b.hAllocation=a.hAllocation;
@@ -1203,13 +1225,13 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
             return E_INVALIDARG;
         UINT64 va=0,bytes=0;
         {
-            Held held(lock_);
+            DroppableLock held(lock_);
             auto record=find(a.handle);
             if(!record || record->busy || record->freeing || record->lost)return E_INVALIDARG;
             if(a.action==BC250_HOST_RETAG_RELEASE){
-                record->owner_tag=0;
+                set_alloc_tag(record,0u);
             }else{
-                record->owner_tag=active_allocation_tag();
+                set_alloc_tag(record,active_allocation_tag());
                 va=record->va;bytes=record->bytes;
             }
         }
@@ -1228,10 +1250,10 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(a.Info.Flags.Shared || a.Info.Flags.NtSecuritySharing)return E_NOTIMPL;
         if(a.hSyncObject)return E_INVALIDARG;
         auto sync=new(std::nothrow) Sync;if(!sync)return E_OUTOFMEMORY;
-        {Held held(lock_);sync->busy=true;link_dlist(syncs_,sync);}
+        {DroppableLock held(lock_);sync->busy=true;link_dlist(syncs_,sync);}
         D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 b{};b.Info=a.Info;
         HRESULT hr=KT_CALL(CreateSynchronizationObject2,&b);
-        Held held(lock_);sync->busy=false;
+        DroppableLock held(lock_);sync->busy=false;
         if(hr!=S_OK){unlink(sync);held.release();delete sync;return hr;}
         const bool duplicate=find_sync(b.hSyncObject)!=nullptr;
         sync->handle=b.hSyncObject;sync->type=b.Info.Type;sync->id=++next_sync_;
@@ -1245,7 +1267,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
     case BC250_HOST_DestroySynchronizationObject:{
         D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT b{};
         b.hSyncObject=static_cast<D3DKMT_DESTROYSYNCHRONIZATIONOBJECT*>(argument)->hSyncObject;
-        Held held(lock_);
+        DroppableLock held(lock_);
         auto sync=find_sync(b.hSyncObject);if(!sync || sync->busy || sync->borrowed.load(std::memory_order_acquire))return E_INVALIDARG;
         sync->busy=true;held.release();
         HRESULT hr=KT_CALL(DestroySynchronizationObject,&b);

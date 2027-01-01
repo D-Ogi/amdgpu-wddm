@@ -23,6 +23,7 @@
 #include "guard_keep_prune.h"
 #include "hang_recovery.h"
 #include "state_kernel.h"
+#include "../state/dword_keys.generated.h"
 #include "gdi_admission.h"   /* Bc250DesktopKillSwitch (BD-296), Bc250DesktopDxvkAdmitted (BD-223) */
 #include <ntstrsafe.h>
 #include <stdarg.h>
@@ -239,14 +240,27 @@ BC250_STAGE GuardLastStage(void)
 #define BC250_SETTING_FAILURE_LINES 32
 static LONG g_SettingReadFailures;
 
+static ULONG GuardSettingResult(NTSTATUS status,ULONG value,ULONG fallback,PCWSTR legacyName,PCSTR keyName)
+{
+    if(NT_SUCCESS(status))return value;
+    if(status==STATUS_OBJECT_NAME_NOT_FOUND)return fallback;
+    if(Bc250LogFirst(InterlockedIncrement(&g_SettingReadFailures), BC250_SETTING_FAILURE_LINES)) {
+        if(keyName) GuardLog("setting %s: read failed 0x%08X, 0 used instead of the default %lu",keyName,status,fallback);
+        else GuardLog("setting %ws: read failed 0x%08X, 0 used instead of the default %lu",legacyName,status,fallback);
+    }
+    return 0;
+}
+
 ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default)
 {
     ULONG value=0;NTSTATUS status=DriverStateNumber(L"",Name,TRUE,&value);
-    if(NT_SUCCESS(status))return value;
-    if(status==STATUS_OBJECT_NAME_NOT_FOUND)return Default;
-    if(Bc250LogFirst(InterlockedIncrement(&g_SettingReadFailures), BC250_SETTING_FAILURE_LINES))
-        GuardLog("setting %ws: read failed 0x%08X, 0 used instead of the default %lu",Name,status,Default);
-    return 0;
+    return GuardSettingResult(status,value,Default,Name,NULL);
+}
+
+static ULONG GuardReadDword(const AMDGPU_STATE_SPEC *Key, ULONG Default)
+{
+    ULONG value=0;NTSTATUS status=DriverStateReadDword(Key,&value);
+    return GuardSettingResult(status,value,Default,NULL,Key?Key->name:"(missing)");
 }
 
 // A REG_DWORD of the driver's Parameters key, read only and only in DriverEntry. Absent is
@@ -327,28 +341,33 @@ ULONG GuardHardwarePointerSetting(void)
 // worker. The read is one of Bc250DesktopKillSwitch's inputs (gdi_admission.h); WddmStart takes the answer.
 static int g_DesktopKillSwitch;
 
+static int ClassifyDesktopSwitchRead(NTSTATUS Status)
+{
+    if (NT_SUCCESS(Status)) return BC250_KILL_SWITCH_READ_VALUE;
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND) return BC250_KILL_SWITCH_READ_ABSENT;
+    if (Status == STATUS_OBJECT_TYPE_MISMATCH) return BC250_KILL_SWITCH_READ_OTHER_TYPE;
+    return BC250_KILL_SWITCH_READ_FAILED;
+}
+
+static const char* DesktopSwitchReadText(int Read)
+{
+    if (Read == BC250_KILL_SWITCH_READ_VALUE) return "read";
+    if (Read == BC250_KILL_SWITCH_READ_ABSENT) return "absent";
+    if (Read == BC250_KILL_SWITCH_READ_OTHER_TYPE) return "other type";
+    return "unreadable";
+}
+
 void GuardReadDesktopKillSwitch(_In_ PDRIVER_OBJECT DriverObject)
 {
     ULONG value;
-    int read;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    const char* source;
-    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"DwmForceCpu", &value, &source);
-#else
     NTSTATUS status = ParameterDword(DriverObject, L"DwmForceCpu", &value);
-#endif
+    int read = ClassifyDesktopSwitchRead(status);
 
-    if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
-    else if (status == STATUS_OBJECT_NAME_NOT_FOUND) read = BC250_KILL_SWITCH_READ_ABSENT;
-    else if (status == STATUS_OBJECT_TYPE_MISMATCH) read = BC250_KILL_SWITCH_READ_OTHER_TYPE;
-    else read = BC250_KILL_SWITCH_READ_FAILED;
     g_DesktopKillSwitch = Bc250DesktopKillSwitch(read, value);
     // One line, in DriverEntry: absent and unreadable keep the answer of the release before BD-296 (off).
     GuardLog("desktop: kill switch DwmForceCpu %s, value %lu, status 0x%08X: %s",
-             read == BC250_KILL_SWITCH_READ_VALUE ? "read" :
-             read == BC250_KILL_SWITCH_READ_ABSENT ? "absent" :
-             read == BC250_KILL_SWITCH_READ_OTHER_TYPE ? "other type" : "unreadable",
-             value, (ULONG)status, g_DesktopKillSwitch ? "on, CPU route" : "off");
+             DesktopSwitchReadText(read), value, (ULONG)status,
+             g_DesktopKillSwitch ? "on, CPU route" : "off");
 }
 
 int GuardDesktopKillSwitch(void)
@@ -366,19 +385,13 @@ static int g_DesktopDxvk = 1;
 void GuardReadDesktopDxvk(_In_ PDRIVER_OBJECT DriverObject)
 {
     ULONG value;
-    int read;
     NTSTATUS status = ParameterDword(DriverObject, L"DwmUseDxvk", &value);
+    int read = ClassifyDesktopSwitchRead(status);
 
-    if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
-    else if (status == STATUS_OBJECT_NAME_NOT_FOUND) read = BC250_KILL_SWITCH_READ_ABSENT;
-    else if (status == STATUS_OBJECT_TYPE_MISMATCH) read = BC250_KILL_SWITCH_READ_OTHER_TYPE;
-    else read = BC250_KILL_SWITCH_READ_FAILED;
     g_DesktopDxvk = Bc250DesktopDxvkAdmitted(read, value);
     GuardLog("desktop: DXVK switch DwmUseDxvk %s, value %lu, status 0x%08X: %s",
-             read == BC250_KILL_SWITCH_READ_VALUE ? "read" :
-             read == BC250_KILL_SWITCH_READ_ABSENT ? "absent" :
-             read == BC250_KILL_SWITCH_READ_OTHER_TYPE ? "other type" : "unreadable",
-             value, (ULONG)status, g_DesktopDxvk ? "on, DXVK" : "off, MPO suppressed");
+             DesktopSwitchReadText(read), value, (ULONG)status,
+             g_DesktopDxvk ? "on, DXVK" : "off, MPO suppressed");
 }
 
 int GuardDesktopDxvk(void)
@@ -812,6 +825,40 @@ void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject)
              g_LabCpuVisibleOnDemand ? "on" : "off (create-time cpu view)");
 }
 
+// Apply to all devices for the lifetime of the loaded driver. Only DWORD 1 opts in.
+static BOOLEAN g_LabComposeWindows;
+
+void GuardLabReadComposeWindows(_In_ PDRIVER_OBJECT DriverObject)
+{
+    ULONG value = 0;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabComposeWindows", &value);
+
+    g_LabComposeWindows = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
+    if (g_LabComposeWindows) GuardLog("lab: compose client windows for this driver load");
+}
+
+BOOLEAN GuardLabComposeWindows(void)
+{
+    return g_LabComposeWindows;
+}
+
+// Read once at DriverEntry. Only DWORD 1 enables the shared placement trial.
+static BOOLEAN g_LabSharedV1Local;
+
+void GuardLabReadSharedV1Local(_In_ PDRIVER_OBJECT DriverObject)
+{
+    ULONG value = 0;
+    NTSTATUS status = ParameterDword(DriverObject, L"LabSharedV1Local", &value);
+
+    g_LabSharedV1Local = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
+    if (g_LabSharedV1Local) GuardLog("lab: shared v1 and plain v2/v3 surfaces prefer local memory without a CPU view");
+}
+
+BOOLEAN GuardLabSharedV1Local(void)
+{
+    return g_LabSharedV1Local;
+}
+
 // BD-352, lab flavour only, not a catalog setting for the reason of LabScaledPlane above. LabAllocLogMiB (REG_DWORD,
 // Parameters, read only at DriverEntry): N from 1 to 4096 makes WddmCreateAllocation write one guard-log line for each
 // UMD allocation and each type-0 LB7A allocation of at least N MiB, with the creating process, the size, the segment
@@ -848,28 +895,7 @@ void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject)
     AccessRecordEnable(NT_SUCCESS(status) ? value : 0);
     if (status != STATUS_OBJECT_NAME_NOT_FOUND)
         GuardLog("lab: access record selector from %s (read only, value %lu, 0x%08X)", source, value, status);
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-    GuardLabReadPhoenixWddm(DriverObject);
-#endif
 }
-
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-// Non-catalog lab Phoenix live WDDM 2.9 gate: reads Parameters\LabPhoenixWddm first and falls back to
-// Parameters\DefaultsV2\LabPhoenixWddm when absent. 1 = live WDDM 2.9 start; any other result = M4 proof.
-static BOOLEAN g_LabPhoenixWddm = FALSE;
-
-void GuardLabReadPhoenixWddm(_In_ PDRIVER_OBJECT DriverObject)
-{
-    const char* source;
-    ULONG value;
-    NTSTATUS status = ParameterOrDefaultDword(DriverObject, L"LabPhoenixWddm", &value, &source);
-
-    g_LabPhoenixWddm = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
-    if (status != STATUS_OBJECT_NAME_NOT_FOUND)
-        GuardLog("lab: phoenix wddm selector from %s (read only, value %lu, 0x%08X): %s",
-                 source, value, status, g_LabPhoenixWddm ? "live WDDM 2.9" : "off");
-}
-#endif
 #endif
 
 // BD-235: the ring boundary rule (bc250_ring.c, gfx.c). The lab flavour takes the arm's selector; the release flavour
@@ -931,15 +957,6 @@ BOOLEAN GuardLabGdiEngineOnly(void)
 {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     return g_LabGdiEngineOnly;
-#else
-    return FALSE;
-#endif
-}
-
-BOOLEAN GuardLabPhoenixWddm(void)
-{
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    return g_LabPhoenixWddm;
 #else
     return FALSE;
 #endif
@@ -1132,6 +1149,21 @@ ULONG GuardLogSummaryBase(void)
     base = SummaryBase();
     KeReleaseSpinLock(&g_LogLock, irql);
     return base;
+}
+
+// Lines that did not fit in the summary block named by From, or 0 when From is outside the summary space,
+// refers to a superseded block, or another thread is still writing the summary block.
+ULONG GuardLogSummaryDropped(ULONG From)
+{
+    KIRQL irql;
+    ULONG dropped = 0ul;
+
+    if (From < BC250_LOG_SUMMARY_SEQ) return 0ul;
+    KeAcquireSpinLock(&g_LogLock, &irql);
+    if (g_SummaryThread == NULL && (From - BC250_LOG_SUMMARY_SEQ) / BC250_LOG_SUMMARY_LINES == g_SummaryBlock)
+        dropped = g_SummaryDropped;
+    KeReleaseSpinLock(&g_LogLock, irql);
+    return dropped;
 }
 
 // The sequence number the next line will get. Racy by nature and that is fine: its only use is to stamp "the
@@ -1534,7 +1566,7 @@ static void KeepRing(void)
 void GuardLogKeep(void)
 {
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
-    if (GuardReadSetting(L"KeepLog", 0) == 0) return;
+    if (GuardReadDword(AmdgpuDword_KeepLog, 0) == 0) return;
     KeepRing();
 }
 
@@ -1603,7 +1635,7 @@ NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
 // names the step that never returned. The keep is synchronous file I/O: PASSIVE_LEVEL with special kernel APCs on.
 BOOLEAN GuardKeepActive(void)
 {
-    return KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled() && GuardReadSetting(L"KeepLog", 0) != 0;
+    return KeGetCurrentIrql() == PASSIVE_LEVEL && !KeAreAllApcsDisabled() && GuardReadDword(AmdgpuDword_KeepLog, 0) != 0;
 }
 
 static void GuardStartConfirmed(void);

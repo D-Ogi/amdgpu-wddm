@@ -8,6 +8,7 @@
 // - Never hold Lock across DxgkCbIndicateConnectorChange, GuardLog, ConnectorPollHpd or snapshot acquisition.
 // - All storage lives inside non-paged BC250_DEVICE (no dynamic pool allocation).
 #include "bc250kmd.h"
+#include "display_ops.h"
 #include "set_timings.h"
 #include "log_rate.h"
 
@@ -38,7 +39,7 @@ void ConnectionChangeStartReset(_Inout_ BC250_DEVICE* Device)
     KeAcquireSpinLock(&s->Lock, &irql);
     WddmConnectionStartReset(&s->Queue);
     s->Reporting = FALSE;
-    s->PathState = 0;
+    Bc250DisplayPathStateReset(s->PathState, BC250_DISPLAY_MAX_TARGETS);
     KeReleaseSpinLock(&s->Lock, irql);
     InterlockedExchange(&s->ModelActive, 0);
     InterlockedExchange(&s->FirstSetTimingsLogged, 0);
@@ -70,6 +71,7 @@ static NTSTATUS ConnectionChangeReportMonitorInternal(_Inout_ BC250_DEVICE* Devi
     NTSTATUS status = STATUS_SUCCESS;
 
     if (Notified != NULL) *Notified = FALSE;
+    if (!Bc250DisplayHasChild(Device->DisplayBackend, Device->DcnCaps, TargetId)) return STATUS_INVALID_PARAMETER;
     KeAcquireSpinLock(&s->Lock, &irql);
     result = WddmConnectionAppendMonitor(&s->Queue, TargetId, Connected ? 1 : 0, LinkTargetType, &change);
     notify = (result == WDDM_CONNECTION_QUEUED) && s->Reporting;
@@ -120,33 +122,74 @@ int ConnectionChangeApplyTargetState(_Inout_ BC250_DEVICE* Device, ULONG TargetI
     return result;
 }
 
-BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device)
+BOOLEAN ConnectionChangePathActiveForTarget(_In_ BC250_DEVICE* Device, ULONG TargetId)
 {
     BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
+    const int slot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, TargetId);
     KIRQL irql;
     BOOLEAN active;
     KeAcquireSpinLock(&s->Lock, &irql);
-    active = (s->PathState == 2u) ? TRUE : FALSE;
+    active = (Bc250DisplayPathStateGet(s->PathState, BC250_DISPLAY_MAX_TARGETS, slot) == 2ul) ? TRUE : FALSE;
     KeReleaseSpinLock(&s->Lock, irql);
     return active;
 }
 
-void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active)
+void ConnectionChangePathSetActiveForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Active)
 {
     BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
+    const int slot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, TargetId);
     KIRQL irql;
     KeAcquireSpinLock(&s->Lock, &irql);
-    s->PathState = Active ? 2u : 1u;
+    Bc250DisplayPathStateSet(s->PathState, BC250_DISPLAY_MAX_TARGETS, slot, Active ? 2ul : 1ul);
     KeReleaseSpinLock(&s->Lock, irql);
 }
 
-void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device)
+void ConnectionChangePathForgetForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId)
+{
+    BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
+    const int slot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, TargetId);
+    KIRQL irql;
+    KeAcquireSpinLock(&s->Lock, &irql);
+    Bc250DisplayPathStateSet(s->PathState, BC250_DISPLAY_MAX_TARGETS, slot, 0ul);
+    KeReleaseSpinLock(&s->Lock, irql);
+}
+
+static NTSTATUS ConnectionChangeEnableHpd(_Inout_ BC250_DEVICE* Device, ULONG Children, ULONG TargetId, LONG Call)
 {
     BC250_CONNECTION_CHANGE_STATE* s = &Device->ConnectionChange;
     KIRQL irql;
+    BOOLEAN connected, notified = FALSE, pending = FALSE;
+    ULONG tech = (ULONG)D3DKMDT_VOT_OTHER;
+    NTSTATUS indStatus = STATUS_SUCCESS;
+
     KeAcquireSpinLock(&s->Lock, &irql);
-    s->PathState = 0u;
+    s->Reporting = TRUE;
     KeReleaseSpinLock(&s->Lock, irql);
+    InterlockedExchange(&s->ModelActive, 1);
+    connected = ConnectorChildConnected(Device);
+    if (connected) {
+        tech = ConnectorSnapshotLinkType(Device);
+        indStatus = ConnectionChangeReportMonitorInternal(Device, BC250_DISPLAY_FIRST_UID, TRUE, tech, &notified);
+    }
+    if (Bc250DisplayOpsOf(Device)->ExternalConnected(Device, Children)) {
+        BOOLEAN extNotified = FALSE;
+        (void)ConnectionChangeReportMonitorInternal(Device, BC250_DISPLAY_FIRST_UID + 1u,
+                                                    TRUE, (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL, &extNotified);
+        if (extNotified) notified = TRUE;
+    }
+    // Publish the snapshot before resuming the worker so its fresh sense wins.
+    Bc250DisplayOpsOf(Device)->SetExternalHpd(Device, TRUE, Children);
+    if (!notified) {
+        KeAcquireSpinLock(&s->Lock, &irql);
+        pending = s->Reporting && s->Queue.Count > 0;
+        KeReleaseSpinLock(&s->Lock, irql);
+        if (pending) indStatus = ConnectionChangeNotify(Device);
+    }
+    (void)Call;
+    (void)TargetId;
+    GuardLog("connchange: detect %ld ENABLEHPD target %lX conn %u tech %lu st %08lX",
+             Call, TargetId, (UINT)connected, tech, (ULONG)indStatus);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
@@ -157,46 +200,28 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
     KIRQL irql;
     LONG call;
     BOOLEAN reporting;
+    ULONG children;
 
     if (device == NULL || Control == NULL) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    children = Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Children;
+    if (!children) return STATUS_NOT_SUPPORTED;
     s = &device->ConnectionChange;
     call = InterlockedIncrement(&s->CallsDetectControl);
 
     switch (Control->Type) {
     case WDDM_DDCT_ENABLEHPD:
-    {
-        BOOLEAN connected, notified = FALSE, pending = FALSE;
-        ULONG tech = (ULONG)D3DKMDT_VOT_OTHER;
-        NTSTATUS indStatus = STATUS_SUCCESS;
-        KeAcquireSpinLock(&s->Lock, &irql);
-        s->Reporting = TRUE;
-        KeReleaseSpinLock(&s->Lock, irql);
-        InterlockedExchange(&s->ModelActive, 1);
-        connected = ConnectorChildConnected(device);
-        if (connected) {
-            tech = ConnectorSnapshotLinkType(device);
-            indStatus = ConnectionChangeReportMonitorInternal(device, BC250_CHILD_UID, TRUE, tech, &notified);
-        }
-        if (!notified) {
-            KeAcquireSpinLock(&s->Lock, &irql);
-            pending = s->Reporting && s->Queue.Count > 0;
-            KeReleaseSpinLock(&s->Lock, irql);
-            if (pending) indStatus = ConnectionChangeNotify(device);
-        }
-        GuardLog("connchange: detect %ld ENABLEHPD target %lX conn %u tech %lu st %08lX",
-                 call, (ULONG)Control->TargetId, (UINT)connected, tech, (ULONG)indStatus);
-        return STATUS_SUCCESS;
-    }
+        return ConnectionChangeEnableHpd(device, children, (ULONG)Control->TargetId, call);
     case WDDM_DDCT_DISABLEHPD:
         KeAcquireSpinLock(&s->Lock, &irql);
         s->Reporting = FALSE;
         KeReleaseSpinLock(&s->Lock, irql);
+        Bc250DisplayOpsOf(device)->SetExternalHpd(device, FALSE, children);
         GuardLog("connchange: detect %ld DISABLEHPD target %lX", call, (ULONG)Control->TargetId);
         return STATUS_SUCCESS;
     case WDDM_DDCT_POLLONE:
-        if (Control->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
+        if (!Bc250DisplayHasChild(device->DisplayBackend, device->DcnCaps, Control->TargetId))
+            return STATUS_INVALID_PARAMETER;
         KeAcquireSpinLock(&s->Lock, &irql);
         reporting = s->Reporting;
         KeReleaseSpinLock(&s->Lock, irql);
@@ -233,7 +258,8 @@ NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
 
     if (device == NULL || Query == NULL) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    if (!Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Children)
+        return STATUS_NOT_SUPPORTED;
     s = &device->ConnectionChange;
     call = InterlockedIncrement(&s->CallsQueryChange);
 

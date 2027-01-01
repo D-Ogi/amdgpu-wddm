@@ -15,6 +15,9 @@ bool valid_queue_type(UINT32 type) noexcept {
     return type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE ||
            type == D3D12_COMMAND_LIST_TYPE_COPY;
 }
+
+HRESULT create_engine_queue_impl(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DESC* desc, void* cookie,
+                                 bool internal_init, EngineQueue** out) noexcept;
 } // namespace
 
 // Completes retirement tracking after an engine submission on q. On ABI 1.16 fused submission timelines
@@ -64,26 +67,25 @@ HRESULT complete_submit_locked(EngineQueue* q, uint64_t signalled, uint64_t* out
 }
 
 // Submits lists on q followed by retirement tracking. The caller holds q->submit_lock.
-HRESULT submit_locked(EngineQueue* q, UINT count, ID3D12CommandList* const* lists) noexcept {
+HRESULT submit_locked(EngineQueue* q, UINT count, ID3D12CommandList* const* lists, uint64_t* out_value) noexcept {
     // From here until retirement tracking succeeds, the queue has work that no signal covers (state bit 0).
     const uint64_t signalled = q->state.fetch_or(1) >> 1;
     if (count) q->queue->ExecuteCommandLists(count, lists);
-    return complete_submit_locked(q, signalled);
+    return complete_submit_locked(q, signalled, out_value);
 }
 
 // ---- Initialization of committed render targets and depth-stencil resources ------------------------------------
 // engine-ddi makes a committed resource as a heap and a resource placed at 0 (resources.cpp). vkd3d-proton gives a
 // placed render target or depth-stencil resource no initial layout transition, because D3D12 makes the application
-// initialize a placed one; a committed one the application does not initialize. Each such committed resource is
-// therefore queued at its create, and discarded as a whole (DiscardResource with no region) on engine-ddi's internal
-// DIRECT list at the next execute_command_lists of the device, before that call's lists: nothing of the device
-// reaches the resource on the GPU before an ExecuteCommandLists. One batch covers everything queued since the last.
-// It runs on the executing queue when that is DIRECT, otherwise on a live DIRECT queue of the device; init_fence is
-// signalled after it, and every queue waits for the last signalled value before its next lists. With no DIRECT queue
-// the resources stay queued. vkd3d-proton does not check the D3D12 state for DiscardResource: every subresource goes
-// from VK_IMAGE_LAYOUT_UNDEFINED to the resource's layout, and the content is undefined afterwards. A batch submits
-// like any other work (submit_locked), so the release sequence covers it: a resource destroyed while a batch names
-// it hands its engine resource to its backing, which releases it after retirement (resources.cpp).
+// initialize a placed one; a committed one the application does not initialize. Each such committed resource (and
+// each dirty recycled slab suballocation) is queued at its create and initialized on the device's single private
+// internal DIRECT EngineQueue (c->init_queue) at the next execute_command_lists of the device, before that call's
+// lists. No application DIRECT queue is ever borrowed, so an application Wait on a DIRECT queue can never block an
+// initialization batch or deadlock another queue. init_fence is signalled on c->init_queue after each batch, and
+// every application queue waits for the last signalled value when init > q->init_waited (zero waits in steady
+// state). A batch submits through submit_locked (never SubmitCommandEx), so the release sequence covers it: a
+// resource destroyed while a batch names it hands its engine resource to its backing, which releases it after
+// retirement (resources.cpp).
 namespace {
 void unlink(DeviceContext* c, ResourceRecord* r, uint32_t state) noexcept {
     if (r->init_prev)
@@ -95,23 +97,86 @@ void unlink(DeviceContext* c, ResourceRecord* r, uint32_t state) noexcept {
     r->init_state = state;
 }
 
-// Records pending GPU zero-clears (for recycled dirty slab suballocations) and/or RT/DS discards on an idle internal
-// list matching target_type and closes it; *index names the list.
-// The caller holds init_lock and the submit_lock of the queue that will run the list. A list whose last batch has
-// not completed is never reset and never waited for on the CPU: a batch can sit behind a queue Wait that only the
-// application's later work satisfies. Another list is made instead.
-HRESULT record_batch(DeviceContext* c, D3D12_COMMAND_LIST_TYPE target_type, size_t* index,
-                     PendingRelease** init_pins) noexcept {
-    if (init_pins) *init_pins = nullptr;
+// Lazily creates the device's single private internal DIRECT EngineQueue (cookie == nullptr) under
+// c->init_queue_lock, strictly outside c->init_lock and any submit_lock. Registered in c->queue_mask before its
+// first work so snapshot_marks sees it automatically.
+HRESULT ensure_init_queue(DeviceContext* c, EngineQueue** out) noexcept {
+    *out = nullptr;
+    if (EngineQueue* q = c->init_queue.load(std::memory_order_acquire)) {
+        *out = q;
+        return S_OK;
+    }
+    AcquireSRWLockExclusive(&c->init_queue_lock);
+    EngineQueue* q = c->init_queue.load(std::memory_order_acquire);
+    HRESULT hr = S_OK;
+    if (!q) {
+        if (c->lost()) {
+            hr = DXGI_ERROR_DEVICE_REMOVED;
+        } else {
+            BC250_VKD3D_COMMAND_QUEUE_DESC desc{};
+            desc.Size = sizeof(desc);
+            desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            desc.Priority = 0;
+            desc.Flags = 0;
+            desc.NodeMask = 0;
+            hr = create_engine_queue_impl(c, &desc, /*cookie=*/nullptr, /*internal_init=*/true, &q);
+            if (SUCCEEDED(hr) && q) {
+                c->init_queue.store(q, std::memory_order_release);
+            } else if (SUCCEEDED(hr)) {
+                hr = E_UNEXPECTED;
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&c->init_queue_lock);
+    if (SUCCEEDED(hr)) *out = q;
+    return hr;
+}
+
+void collect_unsubmitted_pins_locked(DeviceContext* c, PendingRelease** failed_slab_pins,
+                                     PendingRelease** failed_backing_pins) noexcept {
+    while (ResourceRecord* r = c->init_head) {
+        if (r->slab_alloc) {
+            Slab* pin_slab = nullptr;
+            if (PendingRelease* pin_node = slab_take_init_gpu_pin(r->slab_alloc, &pin_slab)) {
+                pin_node->next = *failed_slab_pins;
+                *failed_slab_pins = pin_node;
+            }
+        } else if (r->backing && r->backing->init_pin) {
+            BackingInitPin* pin = r->backing->init_pin;
+            if (PendingRelease* pin_node = pin->gpu_node) {
+                pin->gpu_node = nullptr;
+                pin_node->payload = {};
+                pin_node->payload.on_retired_ctx = pin;
+                pin_node->next = *failed_backing_pins;
+                *failed_backing_pins = pin_node;
+            }
+        }
+        unlink(c, r, kInitNone);
+    }
+}
+
+// Records pending GPU zero-clears (for recycled dirty slab suballocations) and RT/DS discards on an idle internal
+// DIRECT list and closes it; *index names the list. Calls list->Close() BEFORE unlinking c->init_head and taking
+// GPU init pins so a failed Close leaves c->init_head intact for clean rollback.
+// The caller holds init_lock and init_queue's submit_lock.
+HRESULT record_batch(DeviceContext* c, EngineQueue* target, size_t* index, PendingRelease** slab_pins,
+                     PendingRelease** backing_pins) noexcept {
+    if (slab_pins) *slab_pins = nullptr;
+    if (backing_pins) *backing_pins = nullptr;
     HRESULT hr = S_OK;
     if (!c->init_fence) {
         hr = c->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence),
                                     reinterpret_cast<void**>(&c->init_fence));
         if (FAILED(hr)) return hr;
     }
-    const uint64_t completed = c->init_fence->GetCompletedValue();
+    if (c->init_fence->GetCompletedValue() == kFenceRemoved) return DXGI_ERROR_DEVICE_REMOVED;
+    const uint64_t completed = observed_value(target);
+    if (completed == kFenceRemoved) return DXGI_ERROR_DEVICE_REMOVED;
     size_t i = 0;
-    while (i < c->init_lists.size() && (c->init_lists[i].type != target_type || c->init_lists[i].value > completed)) ++i;
+    for (; i < c->init_lists.size(); ++i) {
+        const auto& pair = c->init_lists[i];
+        if (!pair.owner_id || (pair.owner_id == target->id && pair.value <= completed)) break;
+    }
     if (i < c->init_lists.size()) {
         DeviceContext::InitList& idle = c->init_lists[i];
         hr = idle.allocator->Reset();
@@ -119,11 +184,10 @@ HRESULT record_batch(DeviceContext* c, D3D12_COMMAND_LIST_TYPE target_type, size
         if (FAILED(hr)) return hr;
     } else {
         DeviceContext::InitList made{};
-        made.type = target_type;
-        hr = c->device->CreateCommandAllocator(target_type, __uuidof(ID3D12CommandAllocator),
+        hr = c->device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator),
                                                reinterpret_cast<void**>(&made.allocator));
         if (SUCCEEDED(hr))
-            hr = c->device->CreateCommandList(0, target_type, made.allocator, nullptr,
+            hr = c->device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, made.allocator, nullptr,
                                               __uuidof(ID3D12GraphicsCommandList),
                                               reinterpret_cast<void**>(&made.list));
         if (SUCCEEDED(hr)) {
@@ -140,21 +204,17 @@ HRESULT record_batch(DeviceContext* c, D3D12_COMMAND_LIST_TYPE target_type, size
         }
     }
     ID3D12GraphicsCommandList* list = c->init_lists[i].list;
-    const bool is_direct = target_type == D3D12_COMMAND_LIST_TYPE_DIRECT;
     ID3D12Resource* zero_src = slab_pool_zero_buffer(c);
     bool any_zeroed = false;
 
     // Pass 1: zero-clear any dirty recycled slab suballocations using CopyBufferRegion from the device's zero buffer.
-    // On non-DIRECT queues (when no DIRECT queue exists on the device), process only zero-only resources so RT/DS
-    // discards wait until a DIRECT queue exists.
     for (ResourceRecord* r = c->init_head; r; r = r->init_next) {
-        if (!is_direct && r->init_needs_discard) continue;
         if (r->slab_needs_zero && r->slab_clear_buf && zero_src && r->alloc_size) {
             list->CopyBufferRegion(r->slab_clear_buf, r->offset, zero_src, 0, r->alloc_size);
             any_zeroed = true;
         }
     }
-    if (any_zeroed && target_type != D3D12_COMMAND_LIST_TYPE_COPY) {
+    if (any_zeroed) {
         D3D12_RESOURCE_BARRIER alias{};
         alias.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
         alias.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
@@ -163,55 +223,68 @@ HRESULT record_batch(DeviceContext* c, D3D12_COMMAND_LIST_TYPE target_type, size
         list->ResourceBarrier(1, &alias);
     }
 
-    // Pass 2: committed RT/DS discards + initial layout transitions (DIRECT only) and unlink all processed records.
+    // Pass 2: committed RT/DS discards + initial layout transitions (do not unlink or take pins before Close()).
+    for (ResourceRecord* r = c->init_head; r; r = r->init_next) {
+        if (!r->init_needs_discard) continue;
+        auto* engine_res = static_cast<ID3D12Resource*>(r->h.engine);
+        list->DiscardResource(engine_res, nullptr);
+        if (r->shadow_primary) list->DiscardResource(r->shadow_primary, nullptr);
+        const bool linear_engine = r->linear_row_pitch != 0 && r->shadow_primary == nullptr;
+        // vkd3d-proton DiscardResource transitions non-GENERAL RT/DS images from UNDEFINED to the attachment
+        // layout (COLOR_ATTACHMENT_OPTIMAL or the depth-stencil layout). Transition to the resource's actual
+        // D3D12 initial state when it differs, so non-unified-layout GPUs start in the layout the engine expects.
+        if (r->init_has_target_state && !(r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) &&
+            !linear_engine && r->desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR) {
+            D3D12_RESOURCE_STATES discard_state = D3D12_RESOURCE_STATE_COMMON;
+            bool has_discard_state = false;
+            if (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
+                discard_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                has_discard_state = true;
+            } else if (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+                discard_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                has_discard_state = true;
+            }
+            if (has_discard_state && r->init_target_state != discard_state) {
+                D3D12_RESOURCE_BARRIER barrier{};
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+                barrier.Transition.pResource = engine_res;
+                barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                barrier.Transition.StateBefore = discard_state;
+                barrier.Transition.StateAfter = r->init_target_state;
+                list->ResourceBarrier(1, &barrier);
+            }
+        }
+    }
+
+    hr = list->Close();
+    if (FAILED(hr)) return hr;
+
+    // Close succeeded: now take GPU init pins and unlink every record as kInitRecorded.
     ResourceRecord* r = c->init_head;
     while (r) {
         ResourceRecord* next = r->init_next;
-        if (!is_direct && r->init_needs_discard) {
-            r = next;
-            continue;
-        }
-        if (r->init_needs_discard) {
-            auto* engine_res = static_cast<ID3D12Resource*>(r->h.engine);
-            list->DiscardResource(engine_res, nullptr);
-            // vkd3d-proton DiscardResource transitions non-GENERAL RT/DS images from UNDEFINED to the attachment
-            // layout (COLOR_ATTACHMENT_OPTIMAL or the depth-stencil layout). Transition to the resource's actual
-            // D3D12 initial state when it differs, so non-unified-layout GPUs start in the layout the engine expects.
-            if (r->init_has_target_state && !(r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) &&
-                !r->linear_row_pitch && r->desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR) {
-                D3D12_RESOURCE_STATES discard_state = D3D12_RESOURCE_STATE_COMMON;
-                bool has_discard_state = false;
-                if (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
-                    discard_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
-                    has_discard_state = true;
-                } else if (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
-                    discard_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-                    has_discard_state = true;
-                }
-                if (has_discard_state && r->init_target_state != discard_state) {
-                    D3D12_RESOURCE_BARRIER barrier{};
-                    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                    barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-                    barrier.Transition.pResource = engine_res;
-                    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                    barrier.Transition.StateBefore = discard_state;
-                    barrier.Transition.StateAfter = r->init_target_state;
-                    list->ResourceBarrier(1, &barrier);
-                }
-            }
-        }
-        if (r->slab_alloc && init_pins) {
+        if (r->slab_alloc && slab_pins) {
             Slab* pin_slab = nullptr;
             if (PendingRelease* pin_node = slab_take_init_gpu_pin(r->slab_alloc, &pin_slab)) {
-                pin_node->next = *init_pins;
-                *init_pins = pin_node;
+                pin_node->next = *slab_pins;
+                *slab_pins = pin_node;
+            }
+        } else if (r->backing && r->backing->init_pin && backing_pins) {
+            BackingInitPin* pin = r->backing->init_pin;
+            if (PendingRelease* pin_node = pin->gpu_node) {
+                pin->gpu_node = nullptr;
+                pin_node->payload = {};
+                pin_node->payload.on_retired_ctx = pin;
+                pin_node->next = *backing_pins;
+                *backing_pins = pin_node;
             }
         }
         unlink(c, r, kInitRecorded);
         r = next;
     }
     *index = i;
-    return list->Close();
+    return S_OK;
 }
 } // namespace
 
@@ -236,124 +309,124 @@ void queue_initialization(DeviceContext* c, ResourceRecord* r, D3D12DDI_BARRIER_
 
 bool cancel_initialization(DeviceContext* c, ResourceRecord* r) noexcept {
     SlabSuballoc* unpin_sa = nullptr;
+    BackingInitPin* unpin_pin = nullptr;
+    PendingRelease* unpin_pin_node = nullptr;
     AcquireSRWLockExclusive(&c->init_lock);
     if (r->init_state == kInitQueued) {
         unpin_sa = r->slab_alloc;
+        if (!unpin_sa && r->backing && r->backing->init_pin) {
+            unpin_pin = r->backing->init_pin;
+            unpin_pin_node = unpin_pin->gpu_node;
+            unpin_pin->gpu_node = nullptr;
+        }
         unlink(c, r, kInitNone);
         if (!c->init_head) c->init_pending.store(false, std::memory_order_release);
     }
     const bool recorded = r->init_state == kInitRecorded;
     ReleaseSRWLockExclusive(&c->init_lock);
     if (unpin_sa) slab_suballoc_unpin_init(unpin_sa);
+    if (unpin_pin) {
+        delete unpin_pin_node;
+        backing_init_unpin_retired(unpin_pin);
+    }
     return recorded;
 }
 
-HRESULT flush_initializations(DeviceContext* c, EngineQueue* q, uint64_t* value,
-                              bool allow_borrow_direct, bool* needs_exclusive) noexcept {
-    if (needs_exclusive) *needs_exclusive = false;
+HRESULT flush_initializations(DeviceContext* c, uint64_t* value) noexcept {
+    const HRESULT prior_failure = c->init_failure.load(std::memory_order_acquire);
+    if (FAILED(prior_failure)) {
+        *value = c->init_value.load(std::memory_order_acquire);
+        return prior_failure;
+    }
     if (!c->init_pending.load(std::memory_order_acquire)) {
         *value = c->init_value.load(std::memory_order_acquire);
         return c->init_failure.load(std::memory_order_acquire);
     }
+
+    // Lazily create the private internal DIRECT init queue outside init_lock so create_engine_queue
+    // (and its process_retired / CreateCommandQueue) never nests with init_lock or any submit_lock.
+    EngineQueue* init_q = nullptr;
+    HRESULT init_q_hr = c->lost() ? DXGI_ERROR_DEVICE_REMOVED : ensure_init_queue(c, &init_q);
+
     HRESULT failed = S_OK;
-    PendingRelease* batch_pins = nullptr;
-    PendingRelease* failed_pins = nullptr;
+    PendingRelease* batch_slab_pins = nullptr;
+    PendingRelease* failed_slab_pins = nullptr;
+    PendingRelease* batch_backing_pins = nullptr;
+    PendingRelease* failed_backing_pins = nullptr;
     bool batch_submitted = false;
     AcquireSRWLockExclusive(&c->init_lock);
     HRESULT current_failure = c->init_failure.load(std::memory_order_relaxed);
     uint64_t current_value = c->init_value.load(std::memory_order_relaxed);
     if (c->init_head && SUCCEEDED(current_failure)) {
-        EngineQueue* target = nullptr;
-        if (q->type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            target = q;
-            AcquireSRWLockExclusive(&target->submit_lock);
+        if (FAILED(init_q_hr) || !init_q || c->lost()) {
+            const HRESULT hr = FAILED(init_q_hr) ? init_q_hr
+                                                 : (c->lost() ? DXGI_ERROR_DEVICE_REMOVED : E_UNEXPECTED);
+            current_failure = hr;
+            c->init_failure.store(hr, std::memory_order_release);
+            failed = hr;
+            collect_unsubmitted_pins_locked(c, &failed_slab_pins, &failed_backing_pins);
         } else {
-            // Check for a live non-closing DIRECT queue to borrow. When allow_borrow_direct is false,
-            // only defer to Exclusive if a DIRECT queue actually exists to borrow (avoids Shared->Exclusive
-            // thrashing on compute/copy-only workloads with no DIRECT queue).
-            AcquireSRWLockShared(&c->lock);
-            for (uint32_t s = 0; s < kMaxEngineQueues && !target; ++s) {
-                EngineQueue* e = ((c->queue_mask >> s) & 1) ? c->queues[s] : nullptr;
-                if (e && e->type == D3D12_COMMAND_LIST_TYPE_DIRECT && !e->closing.load(std::memory_order_acquire))
-                    target = e;
-            }
-            if (target && !allow_borrow_direct) {
-                ReleaseSRWLockShared(&c->lock);
-                ReleaseSRWLockExclusive(&c->init_lock);
-                *value = current_value;
-                if (needs_exclusive) *needs_exclusive = true;
-                return E_PENDING;
-            }
-            if (target) AcquireSRWLockExclusive(&target->submit_lock);
-            ReleaseSRWLockShared(&c->lock);
-            // If no DIRECT queue exists on this device, a COMPUTE or COPY queue can still execute zero-only
-            // CopyBufferRegion clears for dirty recycled slab suballocations.
-            if (!target) {
-                bool any_zero_only = false;
-                for (ResourceRecord* r = c->init_head; r; r = r->init_next) {
-                    if (r->slab_needs_zero && !r->init_needs_discard) {
-                        any_zero_only = true;
-                        break;
-                    }
-                }
-                if (any_zero_only) {
-                    target = q;
-                    AcquireSRWLockExclusive(&target->submit_lock);
-                }
-            }
-        }
-        if (target) {
+            AcquireSRWLockExclusive(&init_q->submit_lock);
             size_t index = 0;
-            HRESULT hr = record_batch(c, target->type, &index, &batch_pins);
+            uint64_t retirement = 0;
+            HRESULT hr = record_batch(c, init_q, &index, &batch_slab_pins, &batch_backing_pins);
             if (SUCCEEDED(hr)) {
                 ID3D12CommandList* list = c->init_lists[index].list;
                 batch_submitted = true;
-                hr = submit_locked(target, 1, &list);
+                hr = submit_locked(init_q, 1, &list, &retirement);
+                if (SUCCEEDED(hr)) {
+                    c->init_lists[index].owner_id = init_q->id;
+                    c->init_lists[index].value = retirement;
+                    hr = init_q->queue->Signal(c->init_fence, current_value + 1);
+                }
             }
-            if (SUCCEEDED(hr)) hr = target->queue->Signal(c->init_fence, current_value + 1);
             if (SUCCEEDED(hr)) {
                 ++current_value;
-                c->init_lists[index].value = current_value;
                 c->init_value.store(current_value, std::memory_order_release);
-                target->init_waited = current_value;
+                init_q->init_waited = current_value;
             } else {
-                // The resources stay uninitialized, and no further batch is made.
+                // The resources stay uninitialized (or in-flight if already submitted), and no further batch is made.
                 current_failure = hr;
                 c->init_failure.store(hr, std::memory_order_release);
                 failed = hr;
-                while (ResourceRecord* r = c->init_head) {
-                    if (r->slab_alloc) {
-                        Slab* pin_slab = nullptr;
-                        if (PendingRelease* pin_node = slab_take_init_gpu_pin(r->slab_alloc, &pin_slab)) {
-                            pin_node->next = failed_pins;
-                            failed_pins = pin_node;
-                        }
-                    }
-                    unlink(c, r, kInitNone);
-                }
+                collect_unsubmitted_pins_locked(c, &failed_slab_pins, &failed_backing_pins);
             }
-            ReleaseSRWLockExclusive(&target->submit_lock);
+            ReleaseSRWLockExclusive(&init_q->submit_lock);
         }
     }
     *value = current_value;
     const HRESULT result = current_failure;
     c->init_pending.store(c->init_head != nullptr && SUCCEEDED(current_failure), std::memory_order_release);
     ReleaseSRWLockExclusive(&c->init_lock);
-    // Release slab GPU-init pins outside init_lock and submit_lock (c->release takes c->lock; unsubmitted drops
-    // may call evict_slab outside every engine-ddi lock).
-    while (batch_pins) {
-        PendingRelease* pin = batch_pins;
-        batch_pins = pin->next;
+    // Release slab and dedicated RT GPU-init pins outside init_lock and submit_lock (c->release takes c->lock;
+    // unsubmitted drops may call evict hooks outside every engine-ddi lock).
+    while (batch_slab_pins) {
+        PendingRelease* pin = batch_slab_pins;
+        batch_slab_pins = pin->next;
         pin->next = nullptr;
         auto* slab = static_cast<Slab*>(pin->payload.on_retired_ctx);
         slab_release_init_gpu_pin(c, slab, pin, batch_submitted);
     }
-    while (failed_pins) {
-        PendingRelease* pin = failed_pins;
-        failed_pins = pin->next;
+    while (failed_slab_pins) {
+        PendingRelease* pin = failed_slab_pins;
+        failed_slab_pins = pin->next;
         pin->next = nullptr;
         auto* slab = static_cast<Slab*>(pin->payload.on_retired_ctx);
         slab_release_init_gpu_pin(c, slab, pin, false);
+    }
+    while (batch_backing_pins) {
+        PendingRelease* pin = batch_backing_pins;
+        batch_backing_pins = pin->next;
+        pin->next = nullptr;
+        auto* bpin = static_cast<BackingInitPin*>(pin->payload.on_retired_ctx);
+        backing_release_init_gpu_pin(c, bpin, pin, batch_submitted);
+    }
+    while (failed_backing_pins) {
+        PendingRelease* pin = failed_backing_pins;
+        failed_backing_pins = pin->next;
+        pin->next = nullptr;
+        auto* bpin = static_cast<BackingInitPin*>(pin->payload.on_retired_ctx);
+        backing_release_init_gpu_pin(c, bpin, pin, false);
     }
     if (FAILED(failed)) {                               // hooks are never called under a lock of engine-ddi
         log_line("initialization of committed render targets failed (hr %08lx): later ones are not initialized",
@@ -382,8 +455,9 @@ uint32_t harness_pending_initializations(DeviceContext* c) noexcept {
 }
 #endif
 
-HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DESC* desc, void* cookie,
-                            EngineQueue** out) noexcept {
+namespace {
+HRESULT create_engine_queue_impl(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DESC* desc, void* cookie,
+                                 bool internal_init, EngineQueue** out) noexcept {
     if (!out) return E_INVALIDARG;
     *out = nullptr;
     if (!c || !desc || desc->Size != sizeof(BC250_VKD3D_COMMAND_QUEUE_DESC) || !valid_queue_type(desc->Type) ||
@@ -393,7 +467,10 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
 
     auto* q = make_new<EngineQueue>();
     if (!q) return E_OUTOFMEMORY;
-    // Reserve a slot first, so that a device at kMaxEngineQueues creates nothing in the engine.
+    // Reserve a slot first, so that a device at capacity creates nothing in the engine.
+    // Application queues draw only from [0, kMaxAppEngineQueues); kInitQueueSlot is reserved
+    // exclusively for the private internal initialization queue so a full set of application
+    // queues can never starve lazy initialization into a permanent init_failure.
     // Snapshot the device's submission timeline hooks under c->lock in the same critical section so
     // set_submission_timeline_hooks() (which rejects calls while any slot is reserved) cannot race.
     uint32_t slot = kMaxEngineQueues;
@@ -401,14 +478,24 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
     PFN_vkGetSemaphoreCounterValue timeline_get_value = nullptr;
     PFN_vkWaitSemaphores timeline_wait = nullptr;
     AcquireSRWLockExclusive(&c->lock);
-    for (uint32_t s = 0; s < kMaxEngineQueues; ++s) {
-        if (!((c->queue_mask >> s) & 1) && !c->queues[s]) {
-            slot = s;
-            c->queues[s] = q;                           // reserved: not in queue_mask until the queue exists
+    if (internal_init) {
+        if (!((c->queue_mask >> kInitQueueSlot) & 1) && !c->queues[kInitQueueSlot]) {
+            slot = kInitQueueSlot;
+            c->queues[kInitQueueSlot] = q;              // reserved: not in queue_mask until the queue exists
             timeline_vk_device = c->timeline_vk_device;
             timeline_get_value = c->timeline_get_value;
             timeline_wait = c->timeline_wait;
-            break;
+        }
+    } else {
+        for (uint32_t s = 0; s < kMaxAppEngineQueues; ++s) {
+            if (!((c->queue_mask >> s) & 1) && !c->queues[s]) {
+                slot = s;
+                c->queues[s] = q;                       // reserved: not in queue_mask until the queue exists
+                timeline_vk_device = c->timeline_vk_device;
+                timeline_get_value = c->timeline_get_value;
+                timeline_wait = c->timeline_wait;
+                break;
+            }
         }
     }
     ReleaseSRWLockExclusive(&c->lock);
@@ -423,6 +510,11 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
         delete q;
     };
 
+    q->id = c->next_id.fetch_add(1);
+    if (!q->id) {
+        unreserve();
+        return E_UNEXPECTED;
+    }
     ID3D12CommandQueue* queue = nullptr;
     HRESULT hr = c->funcs.CreateCommandQueue(c->device, desc, cookie, __uuidof(ID3D12CommandQueue),
                                              reinterpret_cast<void**>(&queue));
@@ -459,7 +551,6 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
     q->queue = queue;
     q->fence = fence;
     q->vk_timeline = vk_timeline;
-    q->id = c->next_id.fetch_add(1);
     q->slot = slot;
     q->type = static_cast<D3D12_COMMAND_LIST_TYPE>(desc->Type);
     q->state.store(initial_value << 1);
@@ -473,12 +564,17 @@ HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DE
     *out = q;
     return S_OK;
 }
+} // namespace
+
+HRESULT create_engine_queue(DeviceContext* c, const BC250_VKD3D_COMMAND_QUEUE_DESC* desc, void* cookie,
+                            EngineQueue** out) noexcept {
+    return create_engine_queue_impl(c, desc, cookie, /*internal_init=*/false, out);
+}
 
 QueueClose destroy_engine_queue(EngineQueue* q) noexcept {
     if (!q) return QueueClose::Retired;
     DeviceContext* c = q->context;
-    // No initialization batch may borrow the queue from here on, and one that has borrowed it has finished once
-    // its submit_lock is free (flush_initializations).
+    // Mark queue teardown for ABI timeline queries, then drain any in-flight submission under submit_lock.
     AcquireSRWLockExclusive(&c->lock);
     q->closing.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&c->lock);
@@ -498,7 +594,17 @@ QueueClose destroy_engine_queue(EngineQueue* q) noexcept {
     c->queue_mask &= ~(uint64_t{1} << q->slot);
     c->queues[q->slot] = nullptr;
     ReleaseSRWLockExclusive(&c->lock);
-    if (!clean)
+    // Drop the context lock before taking init_lock. A replacement can already own this slot.
+    if (clean) {
+        AcquireSRWLockExclusive(&c->init_lock);
+        for (auto& pair : c->init_lists) {
+            if (pair.owner_id == q->id && pair.value <= done) {
+                pair.owner_id = 0;
+                pair.value = 0;
+            }
+        }
+        ReleaseSRWLockExclusive(&c->init_lock);
+    } else
         log_line("queue %llu destroyed without proven retirement (fence %llu, signalled %llu, unsignalled work %d): "
                  "later releases stay pending",
                  static_cast<unsigned long long>(q->id), static_cast<unsigned long long>(done),
@@ -512,6 +618,7 @@ QueueClose destroy_engine_queue(EngineQueue* q) noexcept {
 
 HRESULT execute_command_lists_mode(EngineQueue* q, UINT count, const D3D12DDI_HCOMMANDLIST* lists,
                                    bool allow_borrow_direct, bool* needs_exclusive) noexcept {
+    (void)allow_borrow_direct;
     if (needs_exclusive) *needs_exclusive = false;
     if (!q || (count && !lists)) return E_INVALIDARG;
     DeviceContext* c = q->context;
@@ -536,14 +643,11 @@ HRESULT execute_command_lists_mode(EngineQueue* q, UINT count, const D3D12DDI_HC
         if (l->markers) any_markers = true;
         engine.data()[i] = l->list();
     }
-    // Committed render targets created since the last call are initialized first; this queue then waits for them.
+    // Committed render targets, depth-stencil resources, and dirty recycled slab suballocations created since the
+    // last call are initialized first on the device's private DIRECT init queue; every application queue then
+    // waits on init_fence when init > q->init_waited.
     uint64_t init = 0;
-    bool defer_exclusive = false;
-    HRESULT hr = flush_initializations(c, q, &init, allow_borrow_direct, &defer_exclusive);
-    if (defer_exclusive) {
-        if (needs_exclusive) *needs_exclusive = true;
-        return E_PENDING;
-    }
+    HRESULT hr = flush_initializations(c, &init);
     if (FAILED(hr)) {
         c->report(hr);
         return hr;

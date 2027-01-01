@@ -16,15 +16,18 @@
 #   -Mutation any-version     the query answer does not compare the version
 #   -Mutation any-size        the query answer does not compare the size
 #   -Mutation stale-handle    a destroy does not advance the slot's generation, so an old handle matches a new output
-#   -Mutation refuse-success  a refused OPM call answers STATUS_SUCCESS
-#   -Mutation log-every       the query log writes a line for every request
+#   -Mutation refuse-success      a refused OPM call answers STATUS_SUCCESS
+#   -Mutation log-every           the query log writes a line for every request
+#   -Mutation target-range-single OpmCreateForRange only admits FirstTarget even when TargetCount > 1
+#   -Mutation target-count-zero   OpmCreateForRange admits FirstTarget when TargetCount == 0
+#   -Mutation target-not-stored   OpmCreateForRange does not record TargetId in the slot
 param(
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
     [string]$Out = "$Root\scratch\build\opm-policy",
     [string]$Kits = "$Root\toolchain\nuget",
     [string]$KitVersion = '10.0.26100.0',
     [string]$Llvm = "$Root\toolchain\llvm-23.1.4-win64",
-    [ValidateSet('none', 'any-guid', 'any-version', 'any-size', 'stale-handle', 'refuse-success', 'log-every')]
+    [ValidateSet('none', 'any-guid', 'any-version', 'any-size', 'stale-handle', 'refuse-success', 'log-every', 'target-range-single', 'target-count-zero', 'target-not-stored')]
     [string]$Mutation = 'none'
 )
 
@@ -90,8 +93,14 @@ $mutations = @{
     'any-size'       = @('opm_policy.h', 'if (Version != V1Version || Size < V1Size || Interface == 0)',
                          'if (Version != V1Version || Interface == 0 || V1Size == 0xFFFFFFFFu || Size == 0xFFFFFFFFu)')
     'stale-handle'   = @('opm_policy.h', '    Outputs->Generation[slot]++;', '    (void)Outputs->Generation[slot];')
-    'refuse-success' = @('opm_policy.h', '    Outputs->Refused++;', '    Outputs->Refused++; if (Outputs->Refused) return OPM_STATUS_SUCCESS;')
-    'log-every'      = @('query_interface_policy.h', '        if (same) return QI_LOG_NONE;', '        if (same) return QI_LOG_LINE;')
+    'refuse-success'      = @('opm_policy.h', '    Outputs->Refused++;', '    Outputs->Refused++; if (Outputs->Refused) return OPM_STATUS_SUCCESS;')
+    'log-every'           = @('query_interface_policy.h', '        if (same) return QI_LOG_NONE;', '        if (same) return QI_LOG_LINE;')
+    'target-range-single' = @('opm_policy.h', 'if (TargetCount == 0u || TargetId < FirstTarget || (TargetId - FirstTarget) >= TargetCount)',
+                              'if (TargetCount == 0u || TargetId != FirstTarget)')
+    'target-count-zero'   = @('opm_policy.h', 'if (TargetCount == 0u || TargetId < FirstTarget || (TargetId - FirstTarget) >= TargetCount)',
+                              'if (TargetId < FirstTarget || (TargetCount != 0u && (TargetId - FirstTarget) >= TargetCount))')
+    'target-not-stored'   = @('opm_policy.h', '        Outputs->TargetId[slot] = TargetId;',
+                              '        (void)Outputs->TargetId[slot];')
 }
 foreach ($name in 'opm_policy.h', 'query_interface_policy.h') {
     $text = Get-Content -LiteralPath (Join-Path $kmd $name) -Raw
@@ -139,6 +148,9 @@ NTSTATUS OpmPolicyProbe(const QUERY_INTERFACE* Q, OPM_OUTPUTS* T, QI_LOG* L)
                                                    Q->Interface, sizeof(DXGK_OPM_INTERFACE), DXGK_OPM_INTERFACE_VERSION_1);
     (void)QiLogNote(L, Q->InterfaceType, Q->Size, Q->Version, s);
     if (NT_SUCCESS(s)) s = (NTSTATUS)OpmCreate(T, 1u, 1u, OPM_SEMANTICS_OPM, &h);
+    if (NT_SUCCESS(s)) (void)OpmTargetOf(T, h);
+    if (NT_SUCCESS(s)) s = (NTSTATUS)OpmDestroy(T, h);
+    if (NT_SUCCESS(s)) s = (NTSTATUS)OpmCreateForRange(T, 1u, 1u, 2u, OPM_SEMANTICS_COPP, &h);
     if (NT_SUCCESS(s)) s = (NTSTATUS)OpmDestroy(T, h);
     return NT_SUCCESS(s) ? (NTSTATUS)OpmRefuse(T) : s;
 }

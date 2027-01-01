@@ -126,4 +126,70 @@ try {
     Refuses { New-HydratedDriverPackage $manifest $package $source $junction } 'reparse parent refused'
 } finally { [IO.Directory]::Delete($junction) }
 
+# Multi-family Option A (2-INF) hydration: Phoenix 11-blob family alongside Cyan Skillfish 8-blob family.
+$phxPin = Get-Content (Join-Path $repo 'tools\firmware\phoenix.json') -Raw | ConvertFrom-Json
+$phxFwFiles = @($phxPin.files) + @($fwSource.licence)
+$unionFwFiles = @($pin.files) + @($phxPin.files) + @($fwSource.licence)
+$multiFw = [pscustomobject]@{
+    delivery    = 'driver-store-v1'
+    commit      = $pin.commit
+    install_dir = '%13%'
+    files       = $unionFwFiles
+    families    = [pscustomobject]@{
+        'cyan-skillfish' = [pscustomobject]@{ inf = 'bc250kmd.inf'; cat = 'bc250kmd.cat'; files = @($pin.files) + @($fwSource.licence) }
+        'phoenix'        = [pscustomobject]@{ inf = 'bc250kmd_phoenix.inf'; cat = 'bc250kmd_phoenix.cat'; files = $phxFwFiles }
+    }
+}
+Check (Test-DriverStoreFirmware $multiFw) 'multi-family firmware contract passes'
+Check (Test-DriverStoreFirmware $multiFw -FamilyId 'phoenix') 'multi-family firmware contract validates phoenix family'
+Refuses { Test-DriverStoreFirmware $multiFw -FamilyId 'unknown-gpu' } 'unknown family id refused'
+$phxResolved = Get-FamilyFirmware -Firmware $multiFw -FamilyId 'phoenix'
+Check (@($phxResolved.files).Count -eq 12 -and $phxResolved.inf -ceq 'bc250kmd_phoenix.inf' -and $phxResolved.cat -ceq 'bc250kmd_phoenix.cat') 'Get-FamilyFirmware returns 11 Phoenix blobs + LICENSE'
+$phxSource = Join-Path $case 'source-phoenix'
+Copy-DriverStoreFirmware -Firmware $multiFw -FromDir $FirmwareDir -Destination $phxSource -FamilyId 'phoenix'
+[IO.File]::Copy((Join-Path $repo 'docs\testing\licenses\LICENSE.amdgpu'), (Join-Path $phxSource 'LICENSE.amdgpu'))
+Check ((Test-FirmwareFolder $phxResolved $phxSource).Count -eq 0) 'all twelve real pinned Phoenix files'
+
+$phxStage = Join-Path $case 'stage-phoenix'
+[void][IO.Directory]::CreateDirectory($phxStage)
+[IO.File]::Copy((Join-Path $repo 'driver\phoenix\inf\bc250kmd_phoenix.inf'), (Join-Path $phxStage 'bc250kmd_phoenix.inf'))
+[IO.File]::Copy($SysFile, (Join-Path $phxStage 'bc250kmd.sys'))
+[IO.File]::Copy((Join-Path $repo 'driver\state\amdgpu-state.bin'), (Join-Path $phxStage 'amdgpu-state.bin'))
+Copy-DriverStoreFirmware -Firmware $multiFw -FromDir $phxSource -Destination $phxStage -FamilyId 'phoenix'
+& $inf2cat "/driver:$phxStage" '/os:10_X64' *> (Join-Path $case 'complete-phoenix.log')
+Check ($LASTEXITCODE -eq 0) "complete Phoenix Driver Store package catalog: $(Join-Path $case 'complete-phoenix.log')"
+Test-DriverCatalogMembers -Directory $phxStage -Names (@('bc250kmd_phoenix.inf', 'bc250kmd.sys', 'amdgpu-state.bin') + @(Get-DriverStoreFirmwareNames -FamilyId 'phoenix')) -CatName 'bc250kmd_phoenix.cat'
+Check $true 'Phoenix catalog contains INF, SYS, state catalog and all eleven pinned Phoenix files'
+
+# Stage Option A 2-INF public payload/kmd/ (both INFs, both CATs, 1 shared SYS, 1 shared state catalog, 0 firmware).
+[IO.File]::Copy((Join-Path $phxStage 'bc250kmd_phoenix.inf'), (Join-Path $kmd 'bc250kmd_phoenix.inf'), $true)
+[IO.File]::Copy((Join-Path $phxStage 'bc250kmd_phoenix.cat'), (Join-Path $kmd 'bc250kmd_phoenix.cat'), $true)
+$multiManifest = [pscustomobject]@{
+    firmware = $multiFw
+    files    = @('bc250kmd.inf', 'bc250kmd.cat', 'bc250kmd_phoenix.inf', 'bc250kmd_phoenix.cat', 'bc250kmd.sys', 'amdgpu-state.bin' | ForEach-Object {
+        $p = Join-Path $kmd $_
+        [pscustomobject]@{ path = "payload/kmd/$_"; size = (Get-Item -LiteralPath $p).Length; sha256 = Get-Sha256 $p }
+    })
+}
+$scopePhx = New-HydratedDriverPackage -Manifest $multiManifest -PackageRoot $package -FirmwareDir $phxSource -Parent $parent -FamilyId 'phoenix' -InfName 'bc250kmd_phoenix.inf' -CatName 'bc250kmd_phoenix.cat'
+$stagePhxPath = $scopePhx.DirectoryPath
+try {
+    $stagedPhxFiles = @(Get-ChildItem -LiteralPath $stagePhxPath -File | ForEach-Object { $_.Name })
+    Check ($stagedPhxFiles.Count -eq 15) 'Phoenix hydration has exactly fifteen files (1 INF, 1 CAT, SYS, state, 11 Phoenix blobs)'
+    Check ($stagedPhxFiles -cnotcontains 'bc250kmd.inf' -and $stagedPhxFiles -cnotcontains 'bc250kmd.cat') 'Phoenix hydration excludes sibling Cyan Skillfish INF and CAT'
+    Check (@($stagedPhxFiles | Where-Object { $_ -like 'cyan_skillfish2_*' }).Count -eq 0) 'Phoenix hydration excludes Cyan Skillfish firmware blobs'
+} finally { $scopePhx.Dispose() }
+Check (-not (Test-Path -LiteralPath $stagePhxPath)) 'disposing Phoenix scope removes only its private files'
+
+$scopeCyan = New-HydratedDriverPackage -Manifest $multiManifest -PackageRoot $package -FirmwareDir $source -Parent $parent -FamilyId 'cyan-skillfish' -InfName 'bc250kmd.inf' -CatName 'bc250kmd.cat'
+try {
+    $stagedCyanFiles = @(Get-ChildItem -LiteralPath $scopeCyan.DirectoryPath -File | ForEach-Object { $_.Name })
+    Check ($stagedCyanFiles.Count -eq 12) 'Cyan Skillfish hydration from 2-INF manifest has exactly twelve files'
+    Check ($stagedCyanFiles -cnotcontains 'bc250kmd_phoenix.inf' -and $stagedCyanFiles -cnotcontains 'bc250kmd_phoenix.cat') 'Cyan Skillfish hydration excludes sibling Phoenix INF and CAT'
+} finally { $scopeCyan.Dispose() }
+
+$badMulti = Clone $multiManifest
+$badMulti.files += [pscustomobject]@{ path = 'payload/kmd/other.inf'; size = 1; sha256 = '0' * 64 }
+Refuses { New-HydratedDriverPackage -Manifest $badMulti -PackageRoot $package -FirmwareDir $phxSource -Parent $parent -FamilyId 'phoenix' } 'unknown other.inf in 2-INF manifest refused before staging'
+
 "firmware package: $script:checks checks PASS; artifacts $case"

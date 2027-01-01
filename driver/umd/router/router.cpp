@@ -969,6 +969,9 @@ extern "C" UMD_EXPORT HRESULT APIENTRY OpenAdapter10_2(D3D10DDIARG_OPENADAPTER *
 // The clean exit of a logon image on the GPU UMD removes its latch marker (router-latch.h). A non-null reserved
 // argument is ExitProcess; a FreeLibrary cannot reach this after a marker is armed, because ArmLatch pins the module.
 // TerminateProcess calls no DllMain, so a process ended that way keeps its marker, and that is the point.
+// bc250d3d_router.dll intentionally keeps the default _DllMainCRTStartup entry (no process-exit /ENTRY: bypass)
+// because DisarmLatchAtExit() must run on DLL_PROCESS_DETACH with reserved != nullptr, and the router has no worker
+// threads or locking static C++ destructors.
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_DETACH && reserved) DisarmLatchAtExit();

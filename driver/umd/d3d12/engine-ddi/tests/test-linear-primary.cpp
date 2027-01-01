@@ -191,7 +191,7 @@ bool round_trip(Env& env, Device& device, StubMemory& m, engine_ddi::EngineQueue
            "linear primary %ux%u: queued for its initialization", s.width, s.height);
 
     D3DKMT_HANDLE presented = 0;
-    hr = engine_ddi::present_allocation(device.context, target.hres(), &presented);
+    hr = engine_ddi::present_allocation(device.context, {}, target.hres(), true, false, &presented, nullptr);
     checkf(hr == S_OK && presented, "linear primary %ux%u: present_allocation gives its allocation (hr %08lx)",
            s.width, s.height, static_cast<unsigned long>(hr));
     hr = create_placed_buffer(env, device, target, 0, 4096, beside);
@@ -351,7 +351,7 @@ void test_linear_primary(Env& env) {
                static_cast<unsigned long>(hr), plain_flags);
         if (hr == S_OK) {
             D3DKMT_HANDLE none = 1;
-            const HRESULT refused = engine_ddi::present_allocation(device.context, plain.hres(), &none);
+            const HRESULT refused = engine_ddi::present_allocation(device.context, {}, plain.hres(), true, false, &none, nullptr);
             checkf(refused == E_INVALIDARG && !none,
                    "linear primary: present_allocation refuses the texture that is not a primary (hr %08lx)",
                    static_cast<unsigned long>(refused));

@@ -27,7 +27,7 @@ inline HRESULT APIENTRY unsupported_gamma(DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS *a
 inline bool overlay_caps_admitted(DXGI_DDI_HDEVICE hDevice,D3DDDI_VIDEO_PRESENT_SOURCE_ID vidpnSource,
                                   bc250_scanout_caps &caps) {
     caps={};
-    if (!hDevice || vidpnSource!=BC250_SCANOUT_VIDPN_SOURCE) return false;
+    if (!hDevice || vidpnSource==BC250_VIDPN_SOURCE_UNINITIALIZED) return false;
     auto *storage=reinterpret_cast<DdiDeviceHandle *>(hDevice);
     if (!storage || !storage->owner) return false;
     const ScanoutSource &source=storage->owner->scanout();
@@ -35,7 +35,8 @@ inline bool overlay_caps_admitted(DXGI_DDI_HDEVICE hDevice,D3DDDI_VIDEO_PRESENT_
     return caps.magic==BC250_SCANOUT_CAPS_MAGIC && caps.version==BC250_SCANOUT_CAPS_VERSION &&
            (caps.flags&BC250_SCANOUT_CAPS_DIRECT_FLIP)!=0u &&
            (caps.flags&BC250_SCANOUT_CAPS_MPO)!=0u &&
-           bc250_scanout_mpo_planes(caps.flags)!=0u;
+           bc250_scanout_mpo_planes(caps.flags)!=0u &&
+           vidpnSource<bc250_scanout_source_count(&caps);
 }
 inline HRESULT APIENTRY get_multiplane_overlay_caps(DXGI_DDI_ARG_GETMULTIPLANEOVERLAYCAPS *args) {
     if (!args) return ddi_status_note("GetMultiplaneOverlayCaps",E_INVALIDARG,DdiInputs("args=0"));

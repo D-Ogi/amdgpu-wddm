@@ -178,12 +178,37 @@ BOOLEAN ConnectorChildConnected(BC250_DEVICE* Device)
     return (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) ? FALSE : TRUE;
 }
 
+// Only routes that can answer without a link commit need this separate check.
+// An unpublished snapshot does not prove that the monitor was disconnected.
+NTSTATUS ConnectorMonitorStatus(BC250_DEVICE* Device, ULONG* Generation)
+{
+    BC250_CONNECTOR_SNAPSHOT* snapshot;
+    NTSTATUS status;
+    if (!ConnectorIsEnabled(Device))
+        return ConnectorChildConnected(Device) ? STATUS_SUCCESS : STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    snapshot = ConnectorSnapshotAcquire(Device);
+    if (!snapshot) return STATUS_DEVICE_BUSY;
+    status = snapshot->Sink.Kind == BC250_SINK_NONE ? STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY : STATUS_SUCCESS;
+    if (Generation) *Generation = snapshot->Generation;
+    if (!ConnectorGenerationCurrent(Device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
+    ConnectorSnapshotRelease(snapshot);
+    return status;
+}
+
+D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY ConnectorChildTechnology(BC250_DEVICE* Device)
+{
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (PhoenixKmdIsLiveWddm(Device) && Device->DisplayStart == BC250_DISPLAY_START_INHERITED)
+        return D3DKMDT_VOT_DISPLAYPORT_EMBEDDED;
+#endif
+    return ConnectorIsEnabled(Device) ? D3DKMDT_VOT_DISPLAYPORT_EXTERNAL : D3DKMDT_VOT_OTHER;
+}
+
 ULONG ConnectorSnapshotLinkType(BC250_DEVICE* Device)
 {
     BC250_CONNECTOR_SNAPSHOT* s;
-    ULONG tech = (ULONG)D3DKMDT_VOT_OTHER;
-    if (!ConnectorIsEnabled(Device)) return tech;
-    tech = (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
+    ULONG tech = (ULONG)ConnectorChildTechnology(Device);
+    if (tech != (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL) return tech;
     s = ConnectorSnapshotAcquire(Device);
     if (s) {
         if (s->Sink.Kind == BC250_SINK_HDMI) tech = (ULONG)D3DKMDT_VOT_HDMI;
@@ -274,16 +299,13 @@ void ConnectorChildRecord(BC250_DEVICE* Device, ULONG Kind, BOOLEAN Connected, L
     ChildEventLog("event", (ULONG)slot, &e);
 }
 
-void ConnectorLogChildSummary(BC250_DEVICE* Device)
+void ConnectorLogChildSummaryHeader(BC250_DEVICE* Device)
 {
     BC250_CONNECTOR* c = &Device->Connector;
-    BC250_CONNECTOR_CHILD_EVENT last = c->ChildLast;
     LONG count = ReadAtomic(&c->ChildEventCount);
-    LONG kept = count < (LONG)BC250_CONNECTOR_CHILD_EVENTS ? count : (LONG)BC250_CONNECTOR_CHILD_EVENTS;
     unsigned long control = 0;
     int sense = 0;
     NTSTATUS probe = STATUS_DEVICE_NOT_READY;
-    LONG i;
     // A live read only while the display block is powered: a retained D3 is not the time to touch DCN.
     if (InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0) == BC250_POWER_ACTIVE)
         probe = ConnectorHpdProbe(Device, &sense, &control);
@@ -296,8 +318,23 @@ void ConnectorLogChildSummary(BC250_DEVICE* Device)
     GuardLog("connector: child summary hpd sense %d control %08lX status %08lX armed %d irq %ld work %ld refused %ld",
         sense, control, (ULONG)probe, c->Hpd.Armed, ReadAtomic(&c->Interrupts), ReadAtomic(&c->Workers),
         ReadAtomic(&c->Refusals));
+}
+
+void ConnectorLogChildEvents(BC250_DEVICE* Device)
+{
+    BC250_CONNECTOR* c = &Device->Connector;
+    BC250_CONNECTOR_CHILD_EVENT last = c->ChildLast;
+    LONG count = ReadAtomic(&c->ChildEventCount);
+    LONG kept = count < (LONG)BC250_CONNECTOR_CHILD_EVENTS ? count : (LONG)BC250_CONNECTOR_CHILD_EVENTS;
+    LONG i;
     for (i = 0; i < kept; i++) ChildEventLog("kept", (ULONG)i, &c->ChildEvents[i]);
     if (count > kept) ChildEventLog("last", (ULONG)(count - 1), &last);
+}
+
+void ConnectorLogChildSummary(BC250_DEVICE* Device)
+{
+    ConnectorLogChildSummaryHeader(Device);
+    ConnectorLogChildEvents(Device);
 }
 
 BOOLEAN ConnectorIsConnected(BC250_DEVICE* Device)
@@ -379,10 +416,11 @@ static void Indicate(BC250_DEVICE* Device, BOOLEAN Connected, ULONG Generation)
 {
     DXGK_CHILD_STATUS child = {0};
     NTSTATUS status;
-    if (!ConnectorGenerationCurrent(Device, Generation)) return;
+    const ULONG uid = Bc250DisplayChildUid(Device->DisplayBackend, Device->DcnCaps);
+    if (!uid || !ConnectorGenerationCurrent(Device, Generation)) return;
     if (ConnectionChangeModelActive(Device)) {
         ULONG tech = Connected ? ConnectorSnapshotLinkType(Device) : (ULONG)D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
-        status = ConnectionChangeReportMonitor(Device, BC250_CHILD_UID, Connected, tech);
+        status = ConnectionChangeReportMonitor(Device, uid, Connected, tech);
         InterlockedIncrement(&Device->Connector.Notifications);
         if (!NT_SUCCESS(status)) InterlockedIncrement(&Device->Connector.NotifyFailures);
         GuardLog("connector: indicate-change generation %lu connected %u tech %lu status %08lX",
@@ -392,7 +430,7 @@ static void Indicate(BC250_DEVICE* Device, BOOLEAN Connected, ULONG Generation)
         return;
     }
     child.Type = StatusConnection;
-    child.ChildUid = BC250_CHILD_UID;
+    child.ChildUid = uid;
     child.HotPlug.Connected = Connected;
     status = Device->Dxgk.DxgkCbIndicateChildStatus(Device->Dxgk.DeviceHandle, &child);
     InterlockedIncrement(&Device->Connector.Notifications);
@@ -873,6 +911,7 @@ void ConnectorInitialize(BC250_DEVICE* Device)
     c->HpdIo.Write = ConnectorWrite;
     c->HpdIo.Stall = ConnectorStall;
     c->DiscoveryIo = c->HpdIo;
+    c->DiscoveryIo.AuxPath = &Device->Modeset.Aux0;
     c->DiscoveryIo.BudgetUs = CONNECTOR_DISCOVERY_US;
 }
 

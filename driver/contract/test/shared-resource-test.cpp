@@ -52,9 +52,158 @@ BC250_SHARED_RESOURCE BufferRecord()
     for (unsigned i = 0; i < 16; ++i) { r.DriverUuid[i] = (unsigned char)i; r.DeviceUuid[i] = (unsigned char)(0x80 + i); }
     return r;
 }
+
+// This is a reader fixture. No shell writes version 3 yet.
+void OptimalContract()
+{
+    auto a = TextureRecord();
+    a.Version = BC250_SHARED_RESOURCE_OPTIMAL;
+    a.Tiling = BC250_SR_VK_TILING_OPTIMAL;
+    const BC250_SR_OPTIMAL_LAYOUT layout{
+        256, 128, 1, 27, 11, 128, 128, 1, 131072, 131072, 0, 0, 0, 1, 0, 0, 0, 0, a.MemoryAlignment, 0, 0};
+    a.LayoutHash = Bc250SharedOptimalLayoutHash(&layout);
+    a.MipLevels = a.VkMipLevels = a.ArraySize = a.VkArrayLayers = 1;
+    a.MiscFlags = 0;
+    a.MemorySize = 196608;
+    auto match = [&](const BC250_SHARED_RESOURCE &b) { return Bc250SharedResourceMatchWhy(&a, &b, a.MemorySize); };
+    check(Bc250SharedResourceWhyOk(match(a)), "OPTIMAL same layout build and adapter");
+    check(a.LayoutHash == 0x77e7c9bbab0798e9ull, "OPTIMAL layout field order and byte order");
+    auto different = [&](const BC250_SR_OPTIMAL_LAYOUT &other, const char *field) {
+        auto changed = a;
+        changed.LayoutHash = Bc250SharedOptimalLayoutHash(&other);
+        check(changed.LayoutHash && is(match(changed), BC250_SR_WHY_LAYOUT) &&
+              is(Bc250SharedResourceMatchWhy(&changed, &a, a.MemorySize), BC250_SR_WHY_LAYOUT), field);
+    };
+    auto l = layout;
+    l = layout; l.Pitch++; different(l, "Pitch");
+    l = layout; l.Height++; different(l, "Height");
+    l = layout; l.SwizzleMode++; different(l, "SwizzleMode");
+    l = layout; l.EquationIndex++; different(l, "EquationIndex");
+    l = layout; l.BlockWidth++; different(l, "BlockWidth");
+    l = layout; l.BlockHeight++; different(l, "BlockHeight");
+    l = layout; l.BlockSlices++; different(l, "BlockSlices");
+    l = layout; l.SurfaceSize++; different(l, "SurfaceSize");
+    l = layout; l.SliceSize++; different(l, "SliceSize");
+    l = layout; l.SurfaceOffset++; different(l, "SurfaceOffset");
+    l = layout; l.LevelOffset++; different(l, "LevelOffset");
+    l = layout; l.MacroBlockOffset++; different(l, "MacroBlockOffset");
+    l = layout; l.FirstMipInTail = 0; different(l, "FirstMipInTail");
+    l = layout; l.MipTailOffset++; different(l, "MipTailOffset");
+    l = layout; l.MipTailX++; different(l, "MipTailX");
+    l = layout; l.MipTailY++; different(l, "MipTailY");
+    l = layout; l.MipTailZ++; different(l, "MipTailZ");
+    l = layout; l.Alignment *= 2; different(l, "Alignment");
+    check(!Bc250SharedOptimalLayoutHash(nullptr), "missing report");
+    auto invalid = [&](const BC250_SR_OPTIMAL_LAYOUT &other, const char *field) {
+        check(!Bc250SharedOptimalLayoutHash(&other), field);
+    };
+    l = layout; l.TileSwizzle = 1; invalid(l, "invalid TileSwizzle");
+    l = layout; l.Metadata = 1; invalid(l, "invalid Metadata");
+    l = layout; l.Depth = 2; invalid(l, "invalid Depth");
+    l = layout; l.SwizzleMode = 0; invalid(l, "invalid SwizzleMode");
+    l = layout; l.EquationIndex = 0xffffffffu; invalid(l, "invalid EquationIndex");
+    l = layout; l.BlockWidth = 0; invalid(l, "invalid BlockWidth");
+    l = layout; l.BlockHeight = 0; invalid(l, "invalid BlockHeight");
+    l = layout; l.BlockSlices = 0; invalid(l, "invalid BlockSlices");
+    l = layout; l.Pitch = 0; invalid(l, "invalid Pitch");
+    l = layout; l.Height = 0; invalid(l, "invalid Height");
+    l = layout; l.SurfaceSize = 0; invalid(l, "invalid SurfaceSize");
+    l = layout; l.SliceSize = 0; invalid(l, "invalid SliceSize");
+    l = layout; l.Alignment = 0; invalid(l, "invalid Alignment");
+    l = layout; l.FirstMipInTail = 2; invalid(l, "invalid FirstMipInTail");
+    l = layout; l.Alignment = 3; invalid(l, "alignment is not a power of two");
+    auto b = a;
+    unsigned char wire[BC250_SHARED_RESOURCE_BYTES + 1]{};
+    std::memcpy(wire + 1, &a, sizeof a);
+    auto out = BufferRecord();
+    const auto before = out;
+    for (unsigned bytes : {0u, BC250_SHARED_RESOURCE_BYTES - 1, BC250_SHARED_RESOURCE_BYTES + 1}) {
+        check(is(Bc250SharedResourceDecodeVersionWhy(wire + 1, bytes, &out, 1), BC250_SR_WHY_LENGTH) &&
+              !std::memcmp(&before, &out, sizeof out), "bad v3 length leaves output alone");
+    }
+    check(is(Bc250SharedResourceDecodeWhy(wire + 1, sizeof a, &out), BC250_SR_WHY_VERSION) &&
+          !std::memcmp(&before, &out, sizeof out), "old path refuses a valid tiled record");
+    check(Bc250SharedResourceWhyOk(Bc250SharedResourceDecodeVersionWhy(wire + 1, sizeof a, &out, 1)) &&
+          !std::memcmp(&a, &out, sizeof out), "read the unaligned v3 record");
+    b.CreatorApi = BC250_SR_CREATOR_D3D12;
+    check(Bc250SharedResourceWhyOk(match(b)), "the shell can differ");
+    b = a; b.CreateFlags = 0;
+    check(is(match(b), BC250_SR_WHY_CREATE_INFO), "mutable differs");
+    b = a; b.CreateUsage ^= 1;
+    check(is(match(b), BC250_SR_WHY_CREATE_INFO), "usage differs");
+    b = a; b.ViewFormats[1]++;
+    check(is(match(b), BC250_SR_WHY_VIEW_FORMATS), "second view differs");
+    b = a; b.ViewFormats[1] = 0; b.ViewFormatCount--;
+    check(is(match(b), BC250_SR_WHY_VIEW_FORMATS), "view count differs");
+    b = a; b.MemorySize -= 4096;
+    check(is(match(b), BC250_SR_WHY_MEMORY), "smaller memory is not identical");
+    b = a; b.MemoryAlignment *= 2;
+    check(is(match(b), BC250_SR_WHY_MEMORY), "alignment differs");
+    b = a; b.MemoryTypeBits ^= 2;
+    check(is(match(b), BC250_SR_WHY_MEMORY), "memory types differ");
+    check(is(Bc250SharedResourceMatchWhy(&a, &a, a.MemorySize - 1), BC250_SR_WHY_MEMORY), "short allocation");
+    for (unsigned i = 0; i < 16; ++i) {
+        b = a; b.DriverUuid[i] ^= 1;
+        check(is(match(b), BC250_SR_WHY_BUILD), "other layout build");
+        b = a; b.DeviceUuid[i] ^= 1;
+        check(is(match(b), BC250_SR_WHY_IDENTITY), "other GPU");
+    }
+    auto refuse = [](const BC250_SHARED_RESOURCE &r) {
+        check(!Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&r)), "invalid OPTIMAL record");
+        check(!Bc250SharedResourceWhyOk(Bc250SharedResourceMatchWhy(&r, &r, r.MemorySize)), "invalid self-match");
+    };
+    for (unsigned base : {37u, 44u}) {
+        auto image = a;
+        image.Format = base == 37 ? 28 : 87;
+        image.VkFormat = image.ViewFormats[0] = base;
+        image.ViewFormats[1] = base == 37 ? 43 : 50;
+        check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&image)), "UNORM and matching sRGB views");
+        b = image; b.CreateFlags = 0; refuse(b);
+        b = image; b.ViewFormats[1] = ~0u; refuse(b);
+        b = image; b.ViewFormats[1] = base == 37 ? 50 : 43; refuse(b);
+        b = image; b.ViewFormats[0] = b.ViewFormats[1]; refuse(b);
+        b = image; b.ViewFormats[2] = base; b.ViewFormatCount = 3; refuse(b);
+        b = image; b.ViewFormatCount = 1; b.ViewFormats[1] = 0; b.CreateFlags = 0;
+        check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&b)), "one ordinary view");
+        b.ViewFormats[0] = base == 37 ? 43 : 50; refuse(b);
+        b = image; b.ViewFormats[0] = image.ViewFormats[1]; b.ViewFormats[1] = base;
+        check(Bc250SharedResourceWhyOk(Bc250SharedResourceRecordWhy(&b)) &&
+              is(Bc250SharedResourceMatchWhy(&image, &b, image.MemorySize), BC250_SR_WHY_VIEW_FORMATS),
+              "each list is admissible but their order differs");
+    }
+    b = a; b.Version = 2; refuse(b);
+    b.Version = 1; b.CreatorApi = 0; refuse(b);
+    b = a; b.Tiling = 1; refuse(b);
+    b = a; b.Tiling = 2; refuse(b);
+    b = a; b.LayoutHash = 0; refuse(b);
+    b = a; b.MemorySize = 131071; refuse(b);
+    b = a; b.Format = 10; b.VkFormat = 97; refuse(b); // RGBA16F
+    b = a; b.CreateFlags |= 1; refuse(b); // sparse
+    b = a; b.ViewFormatCount = BC250_SHARED_RESOURCE_VIEW_FORMATS + 1; refuse(b);
+    b = a; b.CpuAccessFlags = BC250_SR_CPU_ACCESS_READ; refuse(b);
+    b = a; b.CpuAccessFlags = BC250_SR_CPU_ACCESS_WRITE; refuse(b);
+    b = a; b.VkMipLevels = b.MipLevels = 2; refuse(b);
+    b = a; b.VkArrayLayers = b.ArraySize = 2; refuse(b);
+    b = a; b.CreateFlags |= 0x800u; refuse(b); // protected
+    b = a; std::memset(b.DeviceUuid, 0, 16); refuse(b);
+    b = a; std::memset(b.DriverUuid, 0, 16); refuse(b);
+    b = BufferRecord(); b.Version = 3; refuse(b);
+    b = a; b.Version = 2; b.Tiling = 1;
+    check(!Bc250SharedResourceWhyOk(match(b)), "a linear reader cannot match a tiled record");
+    check(!Bc250SharedResourceWhyOk(Bc250SharedResourceMatchWhy(&b, &a, a.MemorySize)), "reverse mismatch");
+    bc250_umd_alloc_private blob{};
+    unsigned long long bytes = 0;
+    check(Bc250SharedResourceAllocInit(&blob, &a) &&
+          Bc250SharedResourceWhyOk(Bc250SharedResourceAllocWhy(&blob, sizeof blob, &a, &bytes)), "GPU-only BC2A");
+    auto bad = blob; bad.gem_flags = 0;
+    check(!Bc250SharedResourceWhyOk(Bc250SharedResourceAllocWhy(&bad, sizeof bad, &a, &bytes)), "no CPU view");
+    bad = blob; bad.version = BC250_UMD_ALLOC_VERSION_SCANOUT;
+    check(!Bc250SharedResourceWhyOk(Bc250SharedResourceAllocWhy(&bad, sizeof bad, &a, &bytes)), "no scanout");
+}
 }
 int main()
 {
+    OptimalContract();
     // The wire: 240 bytes at fixed offsets, "S26R" first. A field that moves is a new version.
     static_assert(sizeof(BC250_SHARED_RESOURCE) == 240, "S26R size");
     // Every field is pinned, so the x86 and the x64 build of each shell read the same bytes.
@@ -124,7 +273,7 @@ int main()
         v1.CreatorApi = BC250_SR_CREATOR_D3D11;
         check(is(Bc250SharedResourceRecordWhy(&v1), BC250_SR_WHY_RESERVED), "version 1 has 0 in Reserved0");
         auto v3 = record; v3.Version = 3;
-        check(is(Bc250SharedResourceDecodeWhy(&v3, sizeof(v3), &out), BC250_SR_WHY_VERSION), "version 3 is refused");
+        check(is(Bc250SharedResourceDecodeWhy(&v3, sizeof(v3), &out), BC250_SR_WHY_VERSION), "default reader refuses v3");
         auto v0 = record; v0.Version = 0;
         check(is(Bc250SharedResourceRecordWhy(&v0), BC250_SR_WHY_VERSION), "version 0 is refused");
         auto api = record; api.CreatorApi = BC250_SR_CREATOR_D3D12;
@@ -239,7 +388,7 @@ int main()
             auto v1 = record; v1.Version = BC250_SHARED_RESOURCE_VERSION_1; v1.CreatorApi = 0;
             check(Bc250SharedResourceWhyOk(Bc250SharedResourceMatchWhy(&v1, &record, alloc)), "a version 1 record matches");
             auto v3 = record; v3.Version = 3;
-            check(is(Bc250SharedResourceMatchWhy(&v3, &record, alloc), BC250_SR_WHY_VERSION), "version 3 does not");
+            check(is(Bc250SharedResourceMatchWhy(&v3, &record, alloc), BC250_SR_WHY_VERSION), "v3 with linear tiling is invalid");
         }
         m = record; m.LayoutHash ^= 1; check(is(match(m), BC250_SR_WHY_LAYOUT), "another layout");
         m = record; m.VkFormat = 44; check(is(match(m), BC250_SR_WHY_VK_FORMAT), "another VkFormat");
@@ -366,7 +515,7 @@ int main()
         std::memcpy(padded, &e26r, sizeof(e26r));
         check(is(Bc250SharedResourceDecodeWhy(padded, sizeof(padded), &out), BC250_SR_WHY_MAGIC), "E26R by magic");
     }
-    std::printf("PASS shared resource contract: %u checks, S26R wire v1 and v2, the match rule, the BC2A field check, "
+    std::printf("PASS shared resource contract: %u checks, S26R wire v1, v2 and opt-in v3, the match rule, the BC2A field check, "
                 "BC2A through umd_blob.c, the kernel driver's record readers, both forms refuse each other\n", checks);
     return 0;
 }

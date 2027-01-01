@@ -122,7 +122,7 @@ static __inline unsigned Bc250Mpo3Report(BC250_MPO3_TRACK* T, long long Shown, u
 enum {
     BC250_MPO3_OK = 0,
     BC250_MPO3_COUNT,                   /* not exactly one plane */
-    BC250_MPO3_SOURCE,                  /* a source other than 0 */
+    BC250_MPO3_SOURCE,                  /* source id outside active sources */
     BC250_MPO3_LAYER,                   /* a layer other than 0 */
     BC250_MPO3_GEOMETRY,                    /* source, destination or clip not the whole source mode */
     BC250_MPO3_ROTATION,                /* not D3DDDI_ROTATION_IDENTITY */
@@ -144,9 +144,10 @@ enum {
 typedef struct _BC250_MPO3_RECT { long Left, Top, Right, Bottom; } BC250_MPO3_RECT;
 
 /* One plane of a Check or a flip, and the source mode it is held against. Post* describe the post-composition
- * (PostPresent 0: none). AllowHdr10 is nonzero only when the display IP admits HDR10 and the committed wire is HDR10. */
+ * (PostPresent 0: none). SourceCount 0 defaults to 1. AllowHdr10 is nonzero only when the display IP admits
+ * HDR10 and the committed wire is HDR10. */
 typedef struct _BC250_MPO3_PLANE {
-    unsigned PlaneCount, SourceId, LayerIndex;
+    unsigned PlaneCount, SourceId, SourceCount, LayerIndex;
     BC250_MPO3_RECT Src, Dst, Clip;
     unsigned Rotation, Flags, AlphaBlend, ColorSpace;
     unsigned PostPresent, PostFlags, PostRotation;
@@ -167,7 +168,7 @@ static __inline unsigned Bc250Mpo3WholeMode(const BC250_MPO3_RECT* R, unsigned l
 static __inline unsigned Bc250Mpo3PlaneRule(const BC250_MPO3_PLANE* P, unsigned Scaled)
 {
     if (P->PlaneCount != 1u) return BC250_MPO3_COUNT;
-    if (P->SourceId != 0u) return BC250_MPO3_SOURCE;
+    if (P->SourceId >= (P->SourceCount ? P->SourceCount : 1u)) return BC250_MPO3_SOURCE;
     if (P->LayerIndex != 0u) return BC250_MPO3_LAYER;
     if (!Scaled &&
         (!Bc250Mpo3WholeMode(&P->Src, P->ModeWidth, P->ModeHeight) ||

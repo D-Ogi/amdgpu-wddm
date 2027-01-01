@@ -233,9 +233,14 @@ static void GuardLog(const char* format, ...)
     if (atLog) { atLog = FALSE; HoldRead(); openWhenWaited = FALSE; }
 }
 static void KeepRing(void) { Observe('K'); }
-static ULONG GuardReadSetting(const WCHAR* key, ULONG fallback)
+#include "../state/dword_keys.generated.h"
+static const AMDGPU_STATE_SPEC keepSpec = {0};
+const AMDGPU_STATE_SPEC *const AmdgpuDword_KeepLog = &keepSpec;
+static unsigned keepReads;
+static ULONG GuardReadDword(const AMDGPU_STATE_SPEC *key, ULONG fallback)
 {
-    CHECK(!wcscmp(key, L"KeepLog") && fallback == 0);
+    ++keepReads;
+    CHECK(key == &keepSpec && fallback == 0);
     return keepEnabled;
 }
 
@@ -1121,10 +1126,18 @@ static void InventoryFileResults(void)
     fileOrder[0] = 0;
     observeStart = TRUE;
     keepEnabled = FALSE;
+    keepReads = 0;
+    CHECK(!GuardKeepActive() && keepReads == 1);
     GuardLogKeep();
     CHECK(observed == 0);
     keepEnabled = TRUE;
+    keepReads = 0;
+    CHECK(GuardKeepActive() && keepReads == 1);
+    apcsOff = TRUE;
+    CHECK(!GuardKeepActive() && keepReads == 1);
+    apcsOff = FALSE;
     irqlNow = DISPATCH_LEVEL;
+    CHECK(!GuardKeepActive() && keepReads == 1);
     GuardLogKeep();
     GuardLogKeepRecording();
     CHECK(observed == 0);

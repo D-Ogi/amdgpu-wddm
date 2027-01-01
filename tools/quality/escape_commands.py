@@ -1,9 +1,9 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Check private escape commands across KMD headers and the shared HIP ABI.
+"""Check private escape commands across KMD headers, contract headers, and the shared HIP ABI.
 
-Command definitions use BC250_ESCAPE_* or BC250_HIP_JOURNAL_COMMAND. MAGIC, STATUS_* and FLAG_* describe
-other fields of the wire format. All other definitions must be literal DWORDs.
+Command definitions use BC250_ESCAPE_*, NAGI_ESCAPE_*, or BC250_HIP_JOURNAL_COMMAND. MAGIC, STATUS_*
+and FLAG_* describe other fields of the wire format. All other definitions must be literal DWORDs.
 Conditional definitions are checked together so build variants cannot collide.
 """
 import argparse
@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 
-DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(BC250_ESCAPE_\w+|BC250_HIP_JOURNAL_COMMAND)\b(.*)$", re.MULTILINE)
+DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+((?:BC250|NAGI)_ESCAPE_\w+|BC250_HIP_JOURNAL_COMMAND)\b(.*)$", re.MULTILINE)
 LITERAL = re.compile(r"(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:[uU](?:[lL]{1,2})?|[lL]{1,2}[uU]?)?$")
 
 
@@ -24,7 +24,10 @@ def check_sources(sources):
         source = re.sub(r"//[^\n]*", "", source)
         for match in DEFINE.finditer(source):
             name, expression = match.groups()
-            if name == "BC250_ESCAPE_MAGIC" or name.startswith(("BC250_ESCAPE_STATUS_", "BC250_ESCAPE_FLAG_")):
+            if name in ("BC250_ESCAPE_MAGIC", "NAGI_ESCAPE_MAGIC") or name.startswith((
+                "BC250_ESCAPE_STATUS_", "BC250_ESCAPE_FLAG_",
+                "NAGI_ESCAPE_STATUS_", "NAGI_ESCAPE_FLAG_",
+            )):
                 continue
             where = f"{path}:{source.count(chr(10), 0, match.start()) + 1}"
             expression = expression.strip()
@@ -56,6 +59,9 @@ def check_sources(sources):
 
 def check(root):
     headers = sorted(p for p in (root / "driver" / "kmd").rglob("*") if p.is_file() and p.suffix.lower() == ".h")
+    contract_dir = root / "driver" / "contract"
+    if contract_dir.is_dir():
+        headers.extend(sorted(p for p in contract_dir.iterdir() if p.is_file() and p.suffix.lower() == ".h"))
     shared = root / "driver/shim/include/bc250_hip_journal.h"
     if not shared.is_file():
         return [], ["missing shared escape ABI: driver/shim/include/bc250_hip_journal.h"]

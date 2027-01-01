@@ -104,16 +104,30 @@ done:
     return result;
 }
 
+// End failure leaves recovery to the writer. Only a clean refusal before the first
+// write on a new device start can leave audio for a later mode set.
+static BOOLEAN FinishTakeover(BC250_DEVICE *Device,const BC250_WRITER_CLAIM *Claim,BOOLEAN PredictionRefused,BOOLEAN Resume)
+{
+    const NTSTATUS status=WddmPrimaryExclusiveEndClaim(Device,Claim,FALSE);
+    if (!NT_SUCCESS(status)) {
+        GuardLog("hdmilink: primary transaction end failed 0x%08lX",status);
+        return TRUE;
+    }
+    if (PredictionRefused && !Resume) DpAudioSetModeSetPending(Device,TRUE);
+    return PredictionRefused;
+}
+
 void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
 {
     HDMI_LINK_CONTEXT *c=NULL;
     BC250_ATOM_FIRMWARE firmware={0}; BC250_ATOM_STATUS reason=BC250_ATOM_OK;
     BC250_ATOM_PLAN *plan=NULL;void *workspace=NULL;
     BC250_DPAUDIO_SINK sink; BC250_ATOM_CALLBACKS io;
-    ULONG generation=0;BOOLEAN exclusive=FALSE,predictionRefused=FALSE;NTSTATUS status;int result=-1,restore=0;
+    BC250_WRITER_CLAIM claim={0};BOOLEAN exclusive=FALSE,skipAudio=FALSE;NTSTATUS status;int result=-1,restore=0;
     const BC250_EDID_INFO *edid;
 
     NT_ASSERT(KeGetCurrentIrql()==PASSIVE_LEVEL);
+    DpAudioSetModeSetPending(Device,FALSE);
     // Scope: the ASIC whose DCN201 tables and powered DIG0 route are covered by
     // this shim, no audio switch override and no inherited DP or non-HDMI sink.
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL || Device->Profile->DisplayRoute!=BC250_DISPLAY_DIRECT_DCN ||
@@ -142,11 +156,11 @@ void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
     if (!c || !plan || !workspace) { GuardLog("hdmilink: refused: workspace allocation");goto done; }
     c->Device=Device;c->Owner=KeGetCurrentThread();
     io.Context=c;io.Owned=Owned;io.Allowed=Allowed;io.Read=Read;io.Write=Write;io.NowUs=NowUs;io.DelayUs=Delay;
-    if (!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_HDMI_START,&generation)) {
+    if (!WddmPrimaryExclusiveBeginClaim(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_START,&claim,NULL)) {
         GuardLog("hdmilink: refused: primary busy");goto done;
     }
     exclusive=TRUE;
-    if (Predict(c,&io,&firmware.Image,plan,workspace)) { predictionRefused=TRUE;goto done; }
+    if (Predict(c,&io,&firmware.Image,plan,workspace)) { skipAudio=TRUE;goto done; }
     result=Bc250HdmiLinkStart(&c->Link,&io,&firmware.Image,plan,workspace,Bc250AtomContextSize(),
         (uint32_t)(Device->InheritedSignal.PixelRate/1000),Device->InheritedSignal.ActiveSize.cx,
         Device->InheritedSignal.ActiveSize.cy,Device->InheritedSignal.TotalSize.cx,Device->InheritedSignal.TotalSize.cy);
@@ -170,20 +184,12 @@ void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
         Device->InheritedSignal.ActiveSize.cx,Device->InheritedSignal.ActiveSize.cy,
         Device->InheritedSignal.PixelRate,c->Link.Count);
 done:
-    if (exclusive) {
-        status=WddmPrimaryExclusiveEnd(Device,generation,FALSE);
-        if (!NT_SUCCESS(status)) {
-            // End kept the ownership state and queued recovery. Do not start
-            // audio after a primary transaction that could not finish.
-            predictionRefused=TRUE;
-            GuardLog("hdmilink: primary transaction end failed 0x%08lX",status);
-        }
-    }
+    if (exclusive) skipAudio=FinishTakeover(Device,&claim,skipAudio,Resume);
     if (workspace) ExFreePoolWithTag(workspace,'LwAB');
     if (plan) ExFreePoolWithTag(plan,'LpAB');
     AtomFirmwareRelease(&firmware);
     if (c && Device->HdmiLinkContext!=c) ExFreePoolWithTag(c,'LhAB');
-    if (!restore && !predictionRefused) Audio(Device,Resume);
+    if (!restore && !skipAudio) Audio(Device,Resume);
     if (Device->HdmiLinkContext) {
         c=Device->HdmiLinkContext;
         c->Owner=NULL;
@@ -227,14 +233,14 @@ void HdmiLinkGetRestoreFailure(BC250_DEVICE *Device, BC250_HDMI_RESTORE_DETAIL* 
 
 BOOLEAN HdmiLinkStop(BC250_DEVICE *Device)
 {
-    ULONG generation;BOOLEAN restored;NTSTATUS finish;
+    BC250_WRITER_CLAIM claim;BOOLEAN restored;NTSTATUS finish;
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL) return FALSE;
     if (!Device->HdmiLinkContext) return TRUE;
-    if (!WddmPrimaryExclusiveBegin(Device,BC250_WRITER_HDMI_STOP,&generation)) {
+    if (!WddmPrimaryExclusiveBeginClaim(Device,BC250_SCANOUT_SOURCE_UNBOUND,BC250_WRITER_HDMI_STOP,&claim,NULL)) {
         GuardLog("hdmilink: restore deferred: primary busy");return FALSE;
     }
     restored=HdmiLinkStopOwned(Device);
-    finish=WddmPrimaryExclusiveEnd(Device,generation,FALSE);
+    finish=WddmPrimaryExclusiveEndClaim(Device,&claim,FALSE);
     if (!NT_SUCCESS(finish)) GuardLog("hdmilink: restore primary transaction end failed 0x%08lX",finish);
     return restored && NT_SUCCESS(finish);
 }

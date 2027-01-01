@@ -34,6 +34,14 @@ typedef int KDPC;
 #ifndef _In_opt_
 #define _In_opt_
 #endif
+#ifndef _Inout_opt_
+#define _Inout_opt_
+#endif
+typedef struct _BC250_SOURCE_SCANOUT BC250_SOURCE_SCANOUT;
+typedef struct _BC250_OTG_VSYNC BC250_OTG_VSYNC;
+#define BC250_WDDM_NOTIFY_CHECK_SEQ 1u
+#define BC250_WDDM_NOTIFY_CHECK_HW  2u
+#define BC250_WDDM_NOTIFY_PAIR_PASS 4u
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define RtlZeroMemory(p, n) memset((p), 0, (n))
 #define BC250_WDDM_NODE_COUNT_MAX 3u
@@ -99,7 +107,14 @@ typedef struct {
 
 typedef struct {
     BC250_DEVICE* Device;
+    BC250_SOURCE_SCANOUT* Source;
+    BC250_OTG_VSYNC* Otg;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
+    ULONG Sequence;
+    LONG RouteGen;
+    ULONG Flags;
+    BOOLEAN CheckSequence;
+    BOOLEAN CheckHardwareActive;
     BOOLEAN Suppressed;
 } BC250_WDDM_NOTIFY;
 
@@ -479,18 +494,18 @@ int main(void)
         data.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
         reset_mocks(&dev, &wddm);
         suppress_report = TRUE;
-        CHECK(!WddmReport(&dev, &data, FALSE) && queue_dpc_calls == 0 && wddm.ReportFailures == 0);
+        CHECK(!WddmReport(&dev, &data, NULL, FALSE) && queue_dpc_calls == 0 && wddm.ReportFailures == 0);
         suppress_report = FALSE;
-        CHECK(WddmReport(&dev, &data, FALSE) && queue_dpc_calls == 1);
-        CHECK(WddmReport(&dev, &data, TRUE) && queue_dpc_calls == 1 && report_calls == 2);
+        CHECK(WddmReport(&dev, &data, NULL, FALSE) && queue_dpc_calls == 1);
+        CHECK(WddmReport(&dev, &data, NULL, TRUE) && queue_dpc_calls == 1 && report_calls == 2);
         dev.Dxgk.DxgkCbSynchronizeExecution = NULL;
-        CHECK(!WddmReport(&dev, &data, FALSE));
+        CHECK(!WddmReport(&dev, &data, NULL, FALSE));
         reset_mocks(&dev, &wddm);
         dev.Dxgk.DxgkCbNotifyInterrupt = NULL;
-        CHECK(!WddmReport(&dev, &data, FALSE) && report_calls == 0);
+        CHECK(!WddmReport(&dev, &data, NULL, FALSE) && report_calls == 0);
         reset_mocks(&dev, &wddm);
         dev.Dxgk.DxgkCbQueueDpc = NULL;
-        CHECK(!WddmReport(&dev, &data, FALSE) && report_calls == 0);
+        CHECK(!WddmReport(&dev, &data, NULL, FALSE) && report_calls == 0);
     }
 
     /* 11. No state yet, or no callback: nothing runs. */

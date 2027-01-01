@@ -136,7 +136,7 @@ C_ASSERT(FIELD_OFFSET(D3DKMDT_VIDPN_TARGET_MODE, MinimumVSyncFreq) == 68);
 C_ASSERT(FIELD_OFFSET(DXGK_NODEMETADATA, GpuMmuSupported) == 72);
 
 #define BC250_TAG 'dK52'
-#define BC250_CHILD_UID 0x250001        // the one DisplayPort output, as far as this driver is concerned
+#define BC250_CHILD_UID BC250_DISPLAY_FIRST_UID
 #define BC250_MAX_UNCONFIRMED_STARTS 2  // guard.c: refuse to start after this many starts nobody confirmed
 
 // ---- VRAM reservations ---------------------------------------------------------------------------------------
@@ -217,11 +217,14 @@ typedef struct _BC250_DCN_IMMEDIATE_RECORD {
     LONG EndUs;                 // the last sample
 } BC250_DCN_IMMEDIATE_RECORD;
 
+#include "otg_vsync.h"
+#include "display_lifecycle.h"
+
 typedef struct _BC250_CONNECTION_CHANGE_STATE {
     KSPIN_LOCK Lock;               // leaf lock: protects Queue, Reporting and PathState
     volatile LONG ModelActive;     // latched 1 by first ENABLEHPD of this start; cleared at start
     BOOLEAN Reporting;             // 1 between ENABLEHPD and DISABLEHPD
-    ULONG PathState;               // 0 unknown, 1 inactive, 2 active (last settled SetTimingsFromVidPn)
+    ULONG PathState[BC250_DISPLAY_MAX_TARGETS]; // 0 unknown, 1 inactive, 2 active per target slot
     volatile LONG FirstSetTimingsLogged;
     volatile LONG CallsSetTimings;
     volatile LONG CallsDetectControl;
@@ -237,7 +240,16 @@ typedef struct _BC250_VISIBILITY_EVENT {
     LONGLONG BeginQpc, EndQpc;
 } BC250_VISIBILITY_EVENT;
 
+typedef struct _BC250_TARGET_COLOR {
+    DXGK_COLORIMETRY AdjustedColorimetry; // last DxgkDdiSetTargetAdjustedColorimetry2 payload
+    UINT SdrWhiteLevel;                   // last SDR white level in integer nits (0 = unset)
+} BC250_TARGET_COLOR;
+
 typedef struct _BC250_VIDMM BC250_VIDMM;
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+#include "sensor_cache.h"
+#endif
 
 typedef struct _BC250_DEVICE {
     BC250_START_HEALTH_STATE StartHealth;
@@ -248,6 +260,7 @@ typedef struct _BC250_DEVICE {
     BC250_HWMON_OWNER Hwmon;           // hwmon.c: the board's own hardware monitor, read only, gated
     BC250_FAN_OWNER Fan;               // fan.c: the case fan control, the one writer of the board's monitor chip
     BC250_SMU_METRICS SmuMetrics;      // smu_metrics.c: the SMU metrics table, its page and its reader
+    volatile LONG64 TelemetrySequence; // telemetry.c: monotonic per-adapter Escape 41 sequence counter
     BC250_DPAUDIO DpAudio;             // dpaudio.c: the DP stream's Azalia endpoint, its switches and record
     BC250_MODESET Modeset;             // modeset.c: the EDID, the source modes, pipe 0's scaler and viewport
     BC250_CONNECTOR Connector;         // ISR/DPC/passive owner of the single physical connector
@@ -267,9 +280,7 @@ typedef struct _BC250_DEVICE {
     // it with Profile. A start that cannot read it, or that finds another device, ends there, before anything uses it.
     ULONG RetainedDownFailed;
     ULONG PciId;
-#ifdef AMDGPU_WDDM_LAB_FLAVOUR
-    BC250_PCI_IDENTITY PciIdentity;      // the complete checked identity for this start's inventory report
-#endif
+    BC250_PCI_IDENTITY PciIdentity;      // the complete checked identity for this start
     const BC250_DEVICE_PROFILE* Profile; // the admitted row, set in Bc250AddDevice before Windows has the device; never NULL
     BC250_DISPLAY_BACKEND DisplayBackend; // latched in StartDevice after identity/inventory; NONE is fail-closed render-only
     const BC250_DCN_CAPS* DcnCaps;        // latched per-IP display caps for this adapter (NULL when unknown/none)
@@ -348,6 +359,7 @@ typedef struct _BC250_DEVICE {
     DXGK_DISPLAY_INFORMATION RuntimePost;
     volatile LONG RuntimePostValid;
     volatile LONG RuntimeDisplayChanged;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     BOOLEAN SystemDisplayReady;        // bugcheck CPU writes only after verified scanout restore
     BOOLEAN PostDisplayStopAttempted;  // WddmStop restores before freeing scanout objects
     NTSTATUS PostDisplayStopStatus;    // separate from the ordinary StopDevice completion result
@@ -438,10 +450,10 @@ typedef struct _BC250_DEVICE {
     // (mmio.c's MmioStart), i.e. EnableMmio && EnableDcnWrite && EnableVidPnFlip. Meaningful only under the full
     // table: the display-only DDI table never calls DxgkDdiSetVidPnSourceAddress or DxgkDdiControlInterrupt.
     BOOLEAN VidPnFlipEnabled;
-    // The hardware vsync (OTG0's VUPDATE_NO_LOCK, facts M88): armed by wddm.c's WddmVSyncArm in place of the
+    // The hardware vsync (OTG VUPDATE_NO_LOCK, facts M88): armed by wddm.c's WddmVSyncArm in place of the
     // software timer while VidPnFlipEnabled is open. DcnVsyncArmed is read lock-free by the ISR (DIRQL,
-    // dcn.c's DcnVsyncInterrupt), the same acceptable race as ih.c's own Active; DcnVsyncAcked is what the ISR
-    // hands the vsync DPC (WddmDcnVsync, wddm.c) once per real event it found and acknowledged.
+    // dcn.c's DcnVsyncInterrupt), the same acceptable race as ih.c's own Active; Otg[k].PendingAckGen is what
+    // the ISR hands the vsync DPC (WddmDcnVsync, wddm.c) once per real event it found and acknowledged.
     // Diagnostic samples, not one atomic snapshot. Times are KeQueryInterruptTime
     // (100 ns, clock-tick resolution); zero means no sample since device start.
     volatile LONG64 InterruptLastTime;
@@ -452,7 +464,11 @@ typedef struct _BC250_DEVICE {
     volatile LONG DcnVsyncNoEvent, DcnVsyncReadFailed, DcnVsyncAckFailed;
     volatile LONG DcnVsyncLastStatus; // raw OTG_GLOBAL_SYNC_STATUS, valid after a successful read
     volatile LONG DcnVsyncArmed;
-    volatile LONG DcnVsyncAcked;
+    volatile LONG DcnVsyncStaleEpoch;   // DPC side: reports dropped because the token no longer matches RouteGen
+    volatile LONG DcnVsyncAckNoToken;   // ISR side: hardware events dismissed whose token Bc250OtgAckIsr refused,
+                                        // so the interrupt counts as handled and no DPC is requested
+    volatile LONG OtgActiveMask;        // bitmask of currently bound OTGs (0..BC250_OTG_COUNT-1)
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     volatile LONG DcnVsyncDpcPolls, DcnVsyncDpcAcked, DcnVsyncDpcSyncFailures;
     volatile LONG DcnVsyncTicks;         // every VUPDATE_NO_LOCK event the ISR acknowledged, armed or not
     volatile LONG DcnVsyncRefused;       // MmioDcnRead/MmioDcnWriteEx failed inside the ISR (should not happen:
@@ -582,8 +598,7 @@ typedef struct _BC250_DEVICE {
     ULONG PendingVrrVTotalMax;          // DIRQL-only inside interrupt lock: non-zero programs OTG_V_TOTAL_MAX
     BC250_VRR_RANGE CommittedVrrRange;  // immutable while CommittedVrrActive == 1 (written before Active=1)
     BC250_TARGET_TIMING CommittedVrrTiming; // immutable while CommittedVrrActive == 1 (written before Active=1)
-    DXGK_COLORIMETRY AdjustedColorimetry; // last DxgkDdiSetTargetAdjustedColorimetry2 payload
-    UINT TargetSdrWhiteLevel;           // last SDR white level in integer nits (0 = unset)
+    BC250_TARGET_COLOR TargetColor[BC250_DISPLAY_MAX_TARGETS];
     PAGING_APERTURE WddmAperture;        // immutable geometry for this device start; no owned pointer
     ULONGLONG WddmApertureRequest;       // the aperture size GartCaptureAperture asks for (wddm.c WddmStart,
                                          // ApertureSegmentMegabytes); 0 until WddmStart sets it
@@ -660,8 +675,13 @@ typedef struct _BC250_DEVICE {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     ULONGLONG LabSdmaRingStart;         // per-adapter lab paging ring start seed, consumed at SDMA0 bring-up
 #endif
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    /* Keep the epoch and counter across replacement of PhoenixKmd; allocated only on Phoenix adapters. */
+    KSPIN_LOCK SensorLock;
+    BC250_PHX_SENSOR_SESSION* PhoenixSensors;
+    EX_RUNDOWN_REF PhoenixKmdRundown;   // guards NoAdapterSynchronization readers of PhoenixKmd across Stop->Start replacement
     PVOID PhoenixKmd;                   // PHOENIX_KMD_STATE* (phoenix_kmd.h), NULL on all non-Phoenix adapters
+    volatile LONG PhxExtFaultTeardownLogged; // per-adapter log-once latch for tolerated faulted unbound external teardown
 #endif
 } BC250_DEVICE;
 
@@ -773,12 +793,10 @@ typedef struct BC250_BOARD_MEMORY_PROVIDER {
 } BC250_BOARD_MEMORY_PROVIDER;
 const BC250_BOARD_MEMORY_PROVIDER* BoardMemoryProvider(BC250_DEVICE* Device);
 void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG VbiosLength);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
 void HardwareInfoWriteExplicit(BC250_DEVICE* Device,
                                PCWSTR AdapterString,
                                PCWSTR ChipType,
                                PCWSTR BiosString);
-#endif
 // device_admission.c: the row that admits this device object, from the hardware IDs of Windows. Any other answer than
 // success is a refusal with nothing accessed, and Refusal names the failed step. PASSIVE_LEVEL.
 NTSTATUS DeviceAdmit(PDEVICE_OBJECT PhysicalDeviceObject, const BC250_DEVICE_PROFILE** Row, PCWSTR* Refusal);
@@ -842,7 +860,12 @@ BOOLEAN SmuMetricsFill(BC250_DEVICE* Device, BC250_DPM_METRICS* Out);
 // Same single-lock snapshot plus decoded mean core C0 residency (permille) for coupled DPM/CPU governing.
 BOOLEAN SmuMetricsFillEx(BC250_DEVICE* Device, BC250_DPM_METRICS* Out,
                          _Out_opt_ ULONG* CpuC0Permille, _Out_opt_ BOOLEAN* CpuC0Valid);
+// Read-only copy of the full published SMU metrics snapshot under SnapLock (zero SMU I/O).
+void SmuMetricsReadSnap(BC250_DEVICE* Device, _Out_ BC250_SMU_METRICS_SNAP* Out);
 void SmuMetricsLogLine(BC250_DEVICE* Device, _In_z_ const char* What);
+
+// telemetry.c: Escape 41 card-neutral telemetry snapshot dispatch (zero hardware I/O).
+NTSTATUS TelemetryEscapeDispatch(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_ESCAPE* Escape);
 
 // interop.c
 struct _BC250_ESCAPE_INTEROP;
@@ -959,6 +982,10 @@ BOOLEAN GuardLabTakeEngineHang(ULONG Node);
 // off DXGK_ALLOCATIONINFOFLAGS_WDDM2_0.CpuVisibleOnDemand for the UMD and the type-0 LB7A allocations (BD-352);
 // absent or any other value keeps it.
 void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject);
+void GuardLabReadComposeWindows(_In_ PDRIVER_OBJECT DriverObject);
+BOOLEAN GuardLabComposeWindows(void);
+void GuardLabReadSharedV1Local(_In_ PDRIVER_OBJECT DriverObject);
+BOOLEAN GuardLabSharedV1Local(void);
 // Lab flavour only (BD-352): LabAllocLogMiB (REG_DWORD under Parameters, read only in DriverEntry), 1 to 4096. Each UMD
 // and type-0 LB7A allocation create of at least that many MiB writes one guard-log line (wddm.c). GuardLabAllocLogMiB
 // returns the value, 0 for no line. Any IRQL: a value fixed at DriverEntry. The release flavour has neither function.
@@ -967,11 +994,6 @@ ULONG GuardLabAllocLogMiB(void);
 // Lab flavour only (access_record.h): LabAccessRecord (REG_DWORD under Parameters, read only in DriverEntry), 1 = each
 // PnP entry leaves a file with its hardware accesses, or a line in the log that says why there is none.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject);
-#if defined(AMDGPU_WDDM_PHOENIX_KMD)
-// Lab Phoenix KMD non-catalog gate: LabPhoenixWddm (REG_DWORD under Parameters or Parameters\DefaultsV2).
-// 1 enables live WDDM 2.9 runtime start on Phoenix; 0 / absent keeps M4 planned-stop proof.
-void GuardLabReadPhoenixWddm(_In_ PDRIVER_OBJECT DriverObject);
-#endif
 // Keep the final result of a recorded Start with its file status, including when KeepLog is off.
 void GuardLogKeepRecording(void);
 // Lab flavour only: one file <Kind>-<UTC>-<Entry>.bin in the Logs folder of the driver, the header and then the body.
@@ -1016,8 +1038,6 @@ ULONG GuardLabQueueReset(void);
 // (cpu_view_policy.h Bc250CpuViewOnDemandAllowed). Always TRUE in the release flavour; in the lab flavour FALSE only with
 // LabCpuVisibleOnDemand 0. Any IRQL: a value fixed at DriverEntry.
 BOOLEAN GuardCpuVisibleOnDemand(void);
-// Non-catalog lab Phoenix WDDM 2.9 runtime gate (guard.c): TRUE only in lab Phoenix builds when LabPhoenixWddm == 1.
-BOOLEAN GuardLabPhoenixWddm(void);
 // BD-114: a REG_DWORD under Windows' own HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers, read only. The
 // one value this driver reads there is TdrDelay, the OS's own timeout budget, which our private submit watchdog
 // must never undercut (submit_watchdog.h). Read-only: nothing in this driver writes that key - the installer
@@ -1088,6 +1108,7 @@ ULONGLONG GuardLogMilliseconds(void);                           // the stamp a l
 BOOLEAN GuardLogSummaryBegin(void);
 void GuardLogSummaryEnd(_Out_ ULONG* First, _Out_ ULONG* Lines, _Out_ ULONG* Dropped, _Out_ ULONG* RingSeq);
 ULONG GuardLogSummaryBase(void);
+ULONG GuardLogSummaryDropped(ULONG From);
 void GuardLogStats(_Out_ ULONG* Total, _Out_ ULONG* Lost, _Out_ ULONG* Above);
 ULONG GuardLogRead(ULONG From, _Out_writes_to_(Max, return) struct _BC250_LOG_LINE* Lines, ULONG Max,
                    _Out_ ULONG* Next);
@@ -1198,12 +1219,14 @@ void DcnFlipEscape(_Inout_ BC250_DEVICE* Device, _Inout_ struct _BC250_ESCAPE_DC
 // it unconditionally rather than reach into dcn.c's state.
 NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DcnSetVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);
+NTSTATUS Dcn201SetVisibilityCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, BOOLEAN OsRequest,
+                                 _Out_opt_ BOOLEAN* Touched);
 NTSTATUS DcnSetSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);
 NTSTATUS DcnBeginStartVisibility(_Inout_ BC250_DEVICE* Device, _Out_ BOOLEAN* Touched);
-NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device); // any IRQL; no allocation/log/lock
-NTSTATUS DcnRuntimeSurface(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);
+NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim);
+NTSTATUS DcnRuntimeSurface(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible, _In_ const BC250_WRITER_CLAIM* Claim);
 NTSTATUS DcnRestorePostDisplaySerialized(_Inout_ BC250_DEVICE* Device);
-NTSTATUS DcnFlipToFirmwareSurface(_Inout_ BC250_DEVICE* Device);   // the same without the unblank (modeset.c)
+NTSTATUS DcnFlipToFirmwareSurface(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim);   // the same without the unblank (modeset.c)
 
 // dcn.c (0.7.24, ADR 0011 point 3 step 3): SetVidPnSourceAddress's own path - the same M87 write sequence
 // DcnFlipEscape uses (step 2), never PollFlipPending's blocking poll (this may run above DISPATCH_LEVEL, per
@@ -1226,6 +1249,17 @@ NTSTATUS DcnFlipSourceAddress(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddres
 // written inside the same OTG lock as the address, and only when it differs from the one on the pipe.
 NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG CardAddress, ULONG Pitch,
     ULONG PlaneFormat, ULONGLONG AllocationBytes, BOOLEAN Immediate, _In_opt_ const BC250_SCALER_PLAN* Shape,
+    _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote);
+typedef struct _BC250_FLIP_REQ {
+    ULONGLONG CardAddress;
+    ULONGLONG AllocationBytes;
+    const BC250_SCALER_PLAN* Shape;
+    ULONG Pitch;
+    ULONG PlaneFormat;
+    BOOLEAN Immediate;
+} BC250_FLIP_REQ;
+// Multi-source flip dispatch: routes SourceId to every bound OTG/pipe (single-pipe Pipe 0, Pipe 1, or clone).
+NTSTATUS DcnFlipSourceAddressForSource(_Inout_ BC250_DEVICE* Device, ULONG SourceId, _In_ const BC250_FLIP_REQ* Req,
     _Out_opt_ ULONGLONG* PhysicalOut, _Out_ BOOLEAN* Wrote);
 // Lift a commit-time blank (BC250_PATH_BLANK_UNTIL_PLANE) from inside L after an OS plane flip succeeds.
 void DcnCommitBlankLift(_Inout_ BC250_DEVICE* Device);
@@ -1321,6 +1355,8 @@ NTSTATUS DcnWriterBridgeRetire(_Inout_ BC250_DEVICE* Device, _In_ volatile LONG*
 int DcnOtgRunning(_In_ const BC250_DEVICE* Device);
 // BD-407: HUBP0_DCHUBP_CNTL.HUBP_BLANK_EN, 1 or 0, and -1 when the read failed. No wait, no log line, any IRQL.
 int DcnPlaneBlanked(_In_ const BC250_DEVICE* Device);
+// Per-OTG plane blank state: 1 blanked, 0 not, -1 read failed or unmapped OTG.
+int DcnPlaneBlankedForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex);
 NTSTATUS DcnFaultBlank(_Inout_ BC250_DEVICE* Device);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 // BD-170 r6, the lab flavour's witnesses (docs/design/vidpn-flip.md section 7.2), never in the release flavour. For an
@@ -1357,8 +1393,10 @@ void DcnPipeConnectorPlan(_Inout_ BC250_DEVICE* Device, ULONG DetPlane1);
 // Non-blocking hardware observations: pending includes EARLIEST_INUSE mismatch.
 // Scanout returns the actual card address, independently of request publication.
 BOOLEAN DcnFlipPending(_In_ const BC250_DEVICE* Device, ULONGLONG RequestedAddress);
+BOOLEAN DcnFlipPendingForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, ULONGLONG RequestedAddress);
 NTSTATUS DcnReadScanoutAddress(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG* CardAddress);
-NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine);
+NTSTATUS DcnReadScanoutAddressForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ ULONGLONG* CardAddress);
+NTSTATUS DcnReadScanLineForOtg(_In_ const BC250_DEVICE* Device, ULONG OtgIndex, _Out_ BOOLEAN* InBlank, _Out_ UINT* ScanLine);
 // The hardware vsync interrupt's own enable/ack (0.7.24, ADR 0011 point 3 step 3). DcnVsyncEnable is
 // wddm.c's WddmVSyncArm's hardware branch: a read-modify-write of OTG0_OTG_GLOBAL_SYNC_STATUS that sets or
 // clears VUPDATE_NO_LOCK_INT_EN and always acks whatever VUPDATE_NO_LOCK_EVENT_CLEAR finds pending, so neither
@@ -1467,7 +1505,7 @@ NTSTATUS GartCaptureAperture(BC250_DEVICE* Device, PAGING_APERTURE* Aperture);
 struct _BC250_ESCAPE_PSP;
 NTSTATUS PspDriverInit(_In_ PDRIVER_OBJECT DriverObject);
 void PspDriverCleanup(void);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 HANDLE PspFirmwareDirectory(void);
 #endif
 NTSTATUS PspStart(_Inout_ BC250_DEVICE* Device);
@@ -1865,9 +1903,10 @@ ULONG ConnectionChangeMonitorCount(_In_ BC250_DEVICE* Device);
 int ConnectionChangeApplyTargetState(_Inout_ BC250_DEVICE* Device, ULONG TargetId, ULONG Request,
                                      _In_ const struct _WDDM_TIMING_OUTCOME* Outcome,
                                      _Out_ WDDM_CONNECTION_CHANGE* State);
-BOOLEAN ConnectionChangePathActive(_In_ BC250_DEVICE* Device);
-void ConnectionChangePathSetActive(_Inout_ BC250_DEVICE* Device, BOOLEAN Active);
-void ConnectionChangePathForget(_Inout_ BC250_DEVICE* Device);
+BOOLEAN ConnectionChangePathActiveForTarget(_In_ BC250_DEVICE* Device, ULONG TargetId);
+void ConnectionChangePathSetActiveForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId, BOOLEAN Active);
+void ConnectionChangePathForgetForTarget(_Inout_ BC250_DEVICE* Device, ULONG TargetId);
+void DisplayLifecycleStartReset(_Inout_ BC250_DEVICE* Device);
 NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
                                    _In_ CONST DXGKARG_DISPLAYDETECTCONTROL* Control);
 NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
@@ -1876,6 +1915,7 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
                                    _Inout_ DXGKARG_SETTIMINGSFROMVIDPN* SetTimings);
 NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE* Device);
+BOOLEAN DisplayRecordFirmwarePost(_Inout_ BC250_DEVICE* Device);
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device);
 void DisplayLogFramebufferSample(_In_ BC250_DEVICE* Device);
 void DisplayDrawBootLogo(_In_ BC250_DEVICE* Device);    // the boot-screen mascot (boot_logo.h), start only
@@ -1893,6 +1933,7 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data);
 void WddmLevelStart(_Inout_ BC250_DEVICE* Device);  // StartDevice: the WDDMVersion of this start (WddmVersionCap)
 NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device);   // required resources fail before paging DDIs begin
 void WddmSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible);   // display.c's SetVidPnSourceVisibility
+void WddmSourceSetMode(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Width, ULONG Height);
 void WddmStop(_Inout_ BC250_DEVICE* Device);
 // BD-296 part (b): display.c's BC250_ESCAPE_SET_DESKTOP_COMPOSITOR. Compositor: the caller's token user is a Window
 // Manager account (display.c checks it). Software state of the device only, any escape flags, PASSIVE_LEVEL.
@@ -1909,20 +1950,45 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
 // section never runs its operation: the caller receives failure and recovery is queued for a later legal section.
 // Invalidate keeps the reserved surface unless a new deposit must be programmed. No application address escapes L.
 #include "flip_state.h"
-BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out_ ULONG* Generation);
-NTSTATUS WddmPrimaryExclusiveEnd(_Inout_ BC250_DEVICE* Device, ULONG Generation, BOOLEAN Invalidate);
-// Resume authorizes only reserved-buffer writes. An error prohibits those writes as well. Bugcheck/stop callbacks
+#include "source_scanout.h"
+// After a successful BeginClaim, a caller must execute either EndClaim with the same claim or
+// WddmWriterSectionFailure handoff, never both and never neither.
+BOOLEAN WddmPrimaryExclusiveBeginClaim(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind,
+                                       _Out_ BC250_WRITER_CLAIM* Claim, _Out_opt_ BOOLEAN* Untouched);
+NTSTATUS WddmWriterResumeClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim);
+NTSTATUS WddmPrimaryExclusiveEndClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim,
+                                      BOOLEAN Invalidate);
+
+BOOLEAN WddmWriterGatePause(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                            BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan);
+BOOLEAN WddmWriterGatePauseEx(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                              BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan,
+                              _Out_opt_ BOOLEAN* AlreadyClosed);
+BOOLEAN WddmWriterGateResume(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, _Out_opt_ BOOLEAN* CallbackRan);
+// WddmWriterResumeClaim authorizes only reserved-buffer writes for the active epoch claim. Bugcheck/stop callbacks
 // use a distinct, explicitly OS-serialized entry; IRQL or a failed section never selects that entry implicitly.
-NTSTATUS WddmWriterResume(_Inout_ BC250_DEVICE* Device);
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 // Probe calls remain inside one OS-synchronized escape. A failure requests
 // display recovery before End, so failed cleanup cannot restore an app buffer.
-NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG Generation, BOOLEAN Fail);
+NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim, BOOLEAN Fail);
 #endif
-// pnp.c's Bc250SetPowerState at the start of D3: dxgmms2 flushed the flip queue, so nothing is owed any more.
+// Adapter-wide flip flush for Stop/D3/TDR, plus the per-OTG hot-unplug flush helpers. A flush of one source is
+// WddmFlipFlushedChecked with that source's bit in the mask.
 void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device);
+NTSTATUS WddmFlipFlushedChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, _Out_opt_ BOOLEAN* CallbackRan);
+NTSTATUS WddmDetachOtgMaskChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgMask,
+                                  _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ ULONG* RetiredSourceMask);
+NTSTATUS WddmDetachOtgChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                              _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ BOOLEAN* SourceRetired);
 // Clear CommitBlankPending inside L before PASSIVE_LEVEL source-visibility writes to OTG_BLANK_CONTROL.
 void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device);
+// Shared transient sync-uncertainty recovery and one-shot ready-picture gate hold logger (PASSIVE_LEVEL).
+BOOLEAN WddmRecoverTransientSync(_Inout_ BC250_DEVICE* Device);
+void WddmLogReadyPictureBlockedOnce(_Inout_ BC250_DEVICE* Device, _In_z_ const char* Where);
+// TDR writer admission barrier and multi-source display state preservation (PASSIVE_LEVEL).
+BOOLEAN WddmTdrWriterBarrierEnter(_Inout_ BC250_DEVICE* Device, _Out_opt_ BOOLEAN* AlreadyClosed);
+BOOLEAN WddmTdrWriterBarrierRelease(_Inout_ BC250_DEVICE* Device);
+void WddmTdrPreserveDisplayState(_Inout_ BC250_DEVICE* Device);
 // pnp.c's Bc250DpcRoutine: E5's notification (DMA_PAGE_FAULTED) and drain record, a no-op unless E5 queued it.
 void WddmFlipFaultDpc(_Inout_ BC250_DEVICE* Device);
 // PASSIVE/Level Three, software-owner retention only. Not wired to power DDIs
@@ -1934,7 +2000,7 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device);
 // work, which only the adapter reset after D0 ends. PASSIVE_LEVEL.
 void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device);
 void WddmDpc(_Inout_ BC250_DEVICE* Device);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, UINT FenceId, BOOLEAN QueueReportDpc);
 void WddmKickPhoenixPendingReports(_Inout_ BC250_DEVICE *Device, ULONG NodeMask);
 void WddmPhoenixFailSubmission(_Inout_ BC250_DEVICE *Device, UINT FenceId, UINT Node);
@@ -1946,11 +2012,29 @@ void WddmPhoenixResetAbort(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal);
 #endif
 void WddmGpuFencesFromDpc(_Inout_ BC250_DEVICE* Device); // Wave 7A: poll all 3 rings inside Bc250DpcRoutine without queueing ReportDpc
 // ADR 0011 point 3 step 3 (0.7.24): the hardware vsync's own DPC-side report - CRTC_VSYNC once per DPC run that
-// found at least one VUPDATE_NO_LOCK event acknowledged (Device->DcnVsyncAcked).
+// found at least one VUPDATE_NO_LOCK event acknowledged (Device->Otg[k].PendingAckGen).
 // A pending flip reports the distinct scanned buffer when the generation is stable;
 // ambiguous observations remain deferred rather than retiring an unlatched flip. A no-op with Device->VidPnFlipEnabled closed. See pnp.c's
 // Bc250DpcRoutine and docs/design/vidpn-flip.md.
 void WddmDcnVsync(_Inout_ BC250_DEVICE* Device);
+// Synchronize OTG epoch invalidation under the interrupt lock (L).
+// WddmOtgInvalidateEpoch marks EpochInvalidationPending before synchronizing so a failed sync fails closed
+// (blocking ISR ACKs and DPC/notify/timer reports without mutating other OTG or sibling latch fields outside L).
+// WddmOtgFlushPendingInvalidations flushes any pending epoch invalidations under L before re-arming VSync.
+// Direct Bc250OtgInvalidateEpoch / Bc250OtgFlushPendingLocked / Bc250OtgSetRunning calls are permitted only
+// while holding L (or strictly before interrupts / after KeFlushQueuedDpcs teardown).
+// A bind leaves the OTG stopped; WddmOtgSetRunningChecked starts it when the pipe is programmed.
+// WddmOtgBindStoppedChecked returns the synchronization status, so a commit path stops before it publishes a
+// mode or reports success for a binding that was never made. CallbackRan (optional) separates the two
+// refusals: FALSE means the old binding still stands, TRUE means the new one took effect before the failure.
+NTSTATUS WddmOtgBindStoppedChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId, _Out_opt_ BOOLEAN* CallbackRan);
+NTSTATUS WddmRunSection(_Inout_ BC250_DEVICE* Device, _In_ PKSYNCHRONIZE_ROUTINE Routine, _In_ PVOID Context);
+NTSTATUS WddmOtgSetRunningChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, BOOLEAN Running, _Out_opt_ BOOLEAN* CallbackRan);
+NTSTATUS WddmOtgPauseForRecommitChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _Out_opt_ BOOLEAN* CallbackRan);
+NTSTATUS WddmOtgResumeAfterRecommitChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex, _Out_opt_ BOOLEAN* CallbackRan);
+BOOLEAN WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex);
+void WddmOtgInvalidateAllEpochs(_Inout_ BC250_DEVICE* Device);
+BOOLEAN WddmOtgFlushPendingInvalidations(_Inout_ BC250_DEVICE* Device);
 void WddmGpuFence(_Inout_ BC250_DEVICE* Device);    // stage C: has the packet in flight finished? <= DISPATCH_LEVEL
 // ADR 0008 stage D: node 1's own twin of WddmGpuFence above, same call sites, same IRQL bound - see pnp.c's
 // Bc250DpcRoutine.
@@ -1991,7 +2075,7 @@ BOOLEAN VidMmTranslatePagingAccessSpan(_In_ const BC250_DEVICE* Device, ULONGLON
                                        _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System, _Out_ ULONGLONG* SpanBytes);
 BOOLEAN VidMmTranslatePaging(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
 NTSTATUS VidMmUpdatePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 NTSTATUS VidMmCopyPageTableCpu(_Inout_ BC250_DEVICE *Device, _In_ const DXGKARG_BUILDPAGINGBUFFER *Args);
 NTSTATUS VidMmFillTablesCpu(_In_ BC250_DEVICE *Device, _In_ ULONGLONG OffsetInBytes, _In_ ULONGLONG SizeInBytes, _In_ ULONG FillPattern);
 void VidMmForgetContextRoot(_Inout_ BC250_DEVICE* Device, _In_opt_ HANDLE Context);
@@ -2024,6 +2108,8 @@ BOOLEAN VidMmTranslate(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, 
 // or the dword would cross into the next page. PASSIVE_LEVEL. The walk is VidMmTranslate's.
 BOOLEAN VidMmProbeIb(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf, _Out_ ULONGLONG* Physical,
                      _Out_ BOOLEAN* System, _Out_writes_(BC250_IB_PROBE_DWORDS) ULONG* Dwords);
+void ConnectorLogChildSummaryHeader(BC250_DEVICE* Device);
+void ConnectorLogChildEvents(BC250_DEVICE* Device);
 void VidMmSummary(_In_ const BC250_DEVICE* Device);
 void WddmSummary(_In_ BC250_DEVICE* Device);        // writes the DDI counter tables into the log ring, or beside
                                                     // it under GuardLogSummaryBegin (BD-097). It does nothing
@@ -2065,7 +2151,7 @@ DXGKDDI_STOP_DEVICE_AND_RELEASE_POST_DISPLAY_OWNERSHIP AccessStopDeviceAndReleas
 #else
 #define ACCESS_HOOK_ENTRIES(Table) ((void)0)
 #endif
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 BOOLEAN PhoenixKmdIsLiveWddm(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixHostReadClockTsc(_Inout_ BC250_DEVICE *Device, _Out_ ULONGLONG *OutTsc);
 BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device);

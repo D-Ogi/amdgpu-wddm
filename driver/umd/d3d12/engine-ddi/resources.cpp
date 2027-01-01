@@ -153,13 +153,20 @@ D3D12_RESOURCE_DESC to_desc0(const D3D12_RESOURCE_DESC1& d) noexcept {
             d.Layout, d.Flags};
 }
 
+bool is_sampler_feedback_desc(const D3D12_RESOURCE_DESC1& d) noexcept {
+    return d.Format == DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE ||
+           d.Format == DXGI_FORMAT_SAMPLER_FEEDBACK_MIP_REGION_USED_OPAQUE ||
+           d.SamplerFeedbackMipRegion.Width != 0 || d.SamplerFeedbackMipRegion.Height != 0 ||
+           d.SamplerFeedbackMipRegion.Depth != 0;
+}
+
 // The engine's size and alignment for desc at the given alignment, with the castable formats of the create. A
 // compressed image with unordered access is valid only with an uncompressed castable format (RelaxedFormatCasting,
-// which the runtime reports from DDI 0094 on). The engine's GetResourceAllocationInfo takes no castable formats and
-// refuses such an image, and Unreal Engine 5 then reports that video memory is exhausted. GetResourceAllocationInfo3
-// takes them. Only a description without castable formats goes to the older query: it cannot carry a list, so a list
-// without an ID3D12Device12 (or a count without a list) is refused with UINT64_MAX at the default alignment, the
-// engine's own refusal shape, and each caller handles it as it handles an engine refusal.
+// which the runtime reports from DDI 0094 on). GetResourceAllocationInfo3 takes castable formats; a list without
+// an ID3D12Device12 (or a count without a list) is refused with UINT64_MAX at the default alignment, the engine's
+// own refusal shape, and each caller handles it as it handles an engine refusal. Every description without castable
+// formats goes through ID3D12Device8::GetResourceAllocationInfo2 so D3D12_RESOURCE_DESC1 fields such as
+// SamplerFeedbackMipRegion reach the engine intact without a lossy conversion through D3D12_RESOURCE_DESC.
 namespace {
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
 std::atomic<uint64_t> legacy_sizing_calls{0}, castable_sizing_calls{0};
@@ -189,12 +196,13 @@ D3D12_RESOURCE_ALLOCATION_INFO engine_allocation_info(DeviceContext* c, const D3
         const UINT32 count = castable_count;
         result = c->device12->GetResourceAllocationInfo3(0, 1, &d1, &count, &castable, nullptr);
     } else {
+        if (!c->device8) return {UINT64_MAX, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS
-    legacy_sizing_calls.fetch_add(1, std::memory_order_relaxed);
+        legacy_sizing_calls.fetch_add(1, std::memory_order_relaxed);
 #endif
-    D3D12_RESOURCE_DESC d0 = to_desc0(desc);
-    d0.Alignment = tight_alignment ? 0 : alignment;
-    result = c->device->GetResourceAllocationInfo(0, 1, &d0);
+        D3D12_RESOURCE_DESC1 d1 = desc;
+        d1.Alignment = tight_alignment ? 0 : alignment;
+        result = c->device8->GetResourceAllocationInfo2(0, 1, &d1, nullptr);
     }
     if (!tight::normalize(desc, alignment, result)) return {UINT64_MAX, 0};
     return result;
@@ -312,15 +320,15 @@ HRESULT place(DeviceContext* c, Backing* b, uint64_t offset, D3D12_RESOURCE_DESC
     *out = nullptr;
     if (alloc_size) *alloc_size = 0;
     if (!(b->desc.Flags & category_of(desc))) return E_INVALIDARG;
-    D3D12_RESOURCE_DESC d0 = to_desc0(desc);
     D3D12_RESOURCE_ALLOCATION_INFO info{UINT64_MAX, 0};
-    const uint64_t requested = d0.Alignment;
+    const uint64_t requested = desc.Alignment;
+    uint64_t chosen = requested;
     const uint64_t candidates[] = {requested, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT,
                                    D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT};
     bool fits = false;
     for (const uint64_t alignment : candidates) {
         if (alignment && requested && alignment != requested) break;  // an explicit alignment is the only one
-        d0.Alignment = alignment;
+        chosen = alignment;
         info = engine_allocation_info(c, desc, alignment, castable_count, castable);
         if (info.SizeInBytes == UINT64_MAX || !info.Alignment || offset % info.Alignment) continue;
         if (alignment && !tight::enabled(desc) && info.Alignment != alignment) continue; // exact legacy alignment
@@ -329,7 +337,7 @@ HRESULT place(DeviceContext* c, Backing* b, uint64_t offset, D3D12_RESOURCE_DESC
         break;
     }
     if (!fits) return E_INVALIDARG;
-    desc.Alignment = d0.Alignment;
+    desc.Alignment = chosen;
     D3D12_RESOURCE_DESC1 engine_desc = desc;
     if (tight::enabled(desc)) engine_desc.Alignment = 0; // The DDI floor is checked above; engine owns its alignment.
     // Cross-adapter tier 1: the placed buffer's cross-adapter property is its heap's kernel allocation (cross-adapter.h).
@@ -539,6 +547,37 @@ HRESULT place_linear(DeviceContext* c, Backing* b, const D3D12_RESOURCE_DESC1& d
     const HRESULT legacy = initial_layout(desc, &layout, &state);
     if (FAILED(legacy)) return legacy;
     return place_linear_at(c, b, desc, state, clear, surface, out);
+}
+
+LogOnce shadow_primary_fallback_logged;
+
+// Shadow primary: creates a private OPTIMAL committed resource matching desc, clear values, and castable
+// formats (CreateCommittedResource3 when enhanced layout or castable formats are present so sRGB views over
+// UNORM preserve format-list compatibility and DCC; CreateCommittedResource2 otherwise).
+HRESULT create_shadow_primary(DeviceContext* c, const D3D12_RESOURCE_DESC1& desc, D3D12DDI_BARRIER_LAYOUT layout,
+                              const D3D12DDI_CLEAR_VALUES* clear, UINT castable_count, const DXGI_FORMAT* castable,
+                              ID3D12Resource** out) noexcept {
+    *out = nullptr;
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC1 shadow_desc = desc;
+    shadow_desc.Alignment = 0;
+    shadow_desc.Flags = cross_adapter::engine_create_flags(desc.Dimension, desc.Flags);
+    const D3D12_CLEAR_VALUE* cv = clear_value(shadow_desc, clear);
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+    const HRESULT legacy = initial_layout(shadow_desc, &layout, &state);
+    if (FAILED(legacy)) return legacy;
+    if (legacy == S_OK && castable_count == 0) {
+        if (!c->device8) return E_NOINTERFACE;
+        return c->device8->CreateCommittedResource2(&hp, D3D12_HEAP_FLAG_NONE, &shadow_desc, state, cv, nullptr,
+                                                    __uuidof(ID3D12Resource), reinterpret_cast<void**>(out));
+    }
+    if (!c->device10) return E_NOINTERFACE;
+    const D3D12_BARRIER_LAYOUT bar_layout =
+        (legacy == S_OK) ? D3D12_BARRIER_LAYOUT_COMMON : static_cast<D3D12_BARRIER_LAYOUT>(layout);
+    return c->device10->CreateCommittedResource3(&hp, D3D12_HEAP_FLAG_NONE, &shadow_desc, bar_layout, cv, nullptr,
+                                                 castable_count, castable, __uuidof(ID3D12Resource),
+                                                 reinterpret_cast<void**>(out));
 }
 
 // BD-373 step 4 / BD-435: the engine's LINEAR image of a texture description, its layouts and its create facts, before
@@ -1025,21 +1064,21 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         } else {
             // A heap alignment below the default is the small placement alignment the resource was granted: its
             // size is the one for that alignment (a 16 KB texture in a 16 KB heap), and place() picks it again.
-            D3D12_RESOURCE_DESC d0 = to_desc0(desc);
+            uint64_t query_align = desc.Alignment;
             if (sized.Alignment && sized.Alignment < D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)
-                d0.Alignment = sized.Alignment;
+                query_align = sized.Alignment;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
             const bool implicit_tight = tight::enabled(desc) && (sized.Flags & D3D12DDI_HEAP_FLAG_0115_IMPLICIT);
-            if (implicit_tight) d0.Alignment = std::max<UINT64>(d0.Alignment, 4096);
+            if (implicit_tight) query_align = std::max<UINT64>(query_align, 4096);
 #endif
             D3D12_RESOURCE_ALLOCATION_INFO info = engine_allocation_info(
-                c, desc, d0.Alignment, res_desc->NumCastableFormats, res_desc->pCastableFormats);
-            if (info.SizeInBytes == UINT64_MAX && d0.Alignment && !tight::enabled(desc)) {
-                d0.Alignment = 0;
+                c, desc, query_align, res_desc->NumCastableFormats, res_desc->pCastableFormats);
+            if (info.SizeInBytes == UINT64_MAX && query_align && !tight::enabled(desc)) {
+                query_align = 0;
                 info = engine_allocation_info(c, desc, 0, res_desc->NumCastableFormats, res_desc->pCastableFormats);
             }
             if (info.SizeInBytes == UINT64_MAX || !info.SizeInBytes) return E_INVALIDARG;
-            desc.Alignment = d0.Alignment;              // the image is placed with the alignment its memory has
+            desc.Alignment = query_align;               // the image is placed with the alignment its memory has
             need = info.SizeInBytes;
             align = info.Alignment;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
@@ -1259,6 +1298,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
     b->engine_layout = engine_layout;
 
     ID3D12Resource* engine = nullptr;
+    ID3D12Resource* shadow_primary = nullptr;
     if (res_desc) {
         if (xa_emulated) {
             hr = place_xa_buffer(b, 0, need, xa_std_swz, &engine);
@@ -1275,6 +1315,56 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
             return hr;
         }
     }
+    const bool needs_rt_init =
+        res_desc && !xa_emulated && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
+        (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
+    if (needs_rt_init && b->imported && b->memory.allocation) {
+        auto* init_pin = make_new<BackingInitPin>();
+        auto* gpu_node = init_pin ? make_new<PendingRelease>() : nullptr;
+        if (!init_pin || !gpu_node) {
+            delete gpu_node;
+            delete init_pin;
+            if (engine) engine->Release();
+            backing_release(b);
+            return E_OUTOFMEMORY;
+        }
+        init_pin->context = c;
+        init_pin->allocation = b->memory.allocation;
+        init_pin->gpu_node = gpu_node;
+        b->init_pin = init_pin;
+    }
+    if (res_desc) {
+        const bool try_shadow_primary =
+            c->shadow_primary_enabled && linear && !xa_emulated && c->mode == MemoryMode::RuntimeBacked &&
+            sized.MemoryPool == D3D12DDI_MEMORY_POOL_L1 &&
+            (sized.Flags & D3D12DDI_HEAP_FLAG_PRIMARY) != 0 &&
+            !(sized.Flags & D3D12DDI_HEAP_FLAG_COHERENT_SYSTEMWIDE) &&
+            sized.CPUPageProperty == D3D12DDI_CPU_PAGE_PROPERTY_NOT_AVAILABLE &&
+            desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+            (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0 &&
+            !(desc.Flags & (D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE |
+                            D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS |
+                            D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER)) &&
+            linear_surface_shape(desc, *res_desc, composed_format(desc.Format));
+        if (try_shadow_primary) {
+            ID3D12Resource* shadow = nullptr;
+            const HRESULT sh_hr = create_shadow_primary(c, desc, res_desc->InitialBarrierLayout, clear,
+                                                        res_desc->NumCastableFormats, res_desc->pCastableFormats,
+                                                        &shadow);
+            if (SUCCEEDED(sh_hr) && shadow) {
+                shadow_primary = engine;
+                engine = shadow;
+            } else {
+                if (shadow) shadow->Release();
+                if (shadow_primary_fallback_logged.first())
+                    log_refusal("shadow primary: OPTIMAL shadow creation failed (%08lx, format %d, %llux%u); "
+                                "falling back to linear primary",
+                                static_cast<unsigned long>(sh_hr), static_cast<int>(desc.Format),
+                                static_cast<unsigned long long>(desc.Width), desc.Height);
+            }
+        }
+    }
+
     heap->AddRef();
     new (hheap.pDrvPrivate) HeapRecord{{Tag::Heap, 0, heap, c}, b};
     c->live.fetch_add(1);
@@ -1286,6 +1376,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         if (linear) {
             record->linear_row_pitch = static_cast<uint32_t>(surface.info.RowPitch);
             record->linear_size = surface.backing_size;
+            record->shadow_primary = shadow_primary;
         } else if (engine_layout) {
             record->engine_layout_depth_as_color = engine_layout_storage_format(desc.Format) != desc.Format;
         } else if (xa_row_major) {
@@ -1299,9 +1390,7 @@ HRESULT create_heap_and_resource(DeviceContext* c, const D3D12DDIARG_CREATEHEAP_
         // A committed render target or depth-stencil texture starts in VK_IMAGE_LAYOUT_UNDEFINED: engine-ddi
         // discards it and transitions it to its initial state before any work of the device runs (queue.cpp,
         // INTEGRATION.md "Committed render targets").
-        if (!xa_emulated && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER &&
-            (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
-            queue_initialization(c, record, res_desc->InitialBarrierLayout);
+        if (needs_rt_init) queue_initialization(c, record, res_desc->InitialBarrierLayout);
     }
     return S_OK;
 }
@@ -2254,9 +2343,16 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
             poison(r->h);
             c->live.fetch_sub(1);
         } else {
-            if (r->kind == ResourceKind::Committed && cancel_initialization(c, r) && b && !b->retained) {
-                b->retained = r->h.engine;              // an initialization batch names it: see Backing::retained
+            ID3D12Resource* res_shadow_primary = r->shadow_primary;
+            r->shadow_primary = nullptr;
+            const bool init_in_flight = r->kind == ResourceKind::Committed && cancel_initialization(c, r);
+            if ((init_in_flight || res_shadow_primary != nullptr) && b && !b->retained) {
+                // Keep the committed OPTIMAL shadow (and its paired linear primary) alive behind b's
+                // GPU retirement fence so an in-flight Present copy or init batch never hits UAF on ResizeBuffers.
+                b->retained = r->h.engine;
                 r->h.engine = nullptr;
+                b->retained_secondary = res_shadow_primary;
+                res_shadow_primary = nullptr;
             }
             res_engine = r->h.engine;
             r->h.engine = nullptr;
@@ -2271,11 +2367,19 @@ void APIENTRY destroy_heap_and_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP 
                     res_engine->Release();
                     res_engine = nullptr;
                 }
+                if (res_shadow_primary) {
+                    res_shadow_primary->Release();
+                    res_shadow_primary = nullptr;
+                }
                 if (b) {
                     const uint32_t post_refs = backing_release(b);
                     if (adopted) adopted_destroy_line("res", bid, hheap.pDrvPrivate != nullptr, true, post_refs);
                 }
             } else {
+                if (res_shadow_primary) {
+                    res_shadow_primary->Release();
+                    res_shadow_primary = nullptr;
+                }
                 res_backing = b;
             }
         }
@@ -2427,8 +2531,9 @@ HRESULT allocation_info(DeviceContext* c, D3D12_RESOURCE_DESC1 desc, D3D12DDI_RE
         out->Layout = D3D12DDI_TL_ROW_MAJOR;
     } else {
         out->Layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(desc.Layout);
-        if (!castable_count && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN && desc.SampleDesc.Count <= 1 &&
-            (c->funcs.QueryImagePlanes || c->funcs.QueryImageSurface) && !c->surface_layouts.empty()) {
+        if (!castable_count && !is_sampler_feedback_desc(desc) && desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+            desc.SampleDesc.Count <= 1 && (c->funcs.QueryImagePlanes || c->funcs.QueryImageSurface) &&
+            !c->surface_layouts.empty()) {
             BC250_VKD3D_IMAGE_SURFACE planes[BC250_VKD3D_SURFACE_MAX_PLANES]{};
             uint32_t plane_count = 0;
             D3D12DDI_TEXTURE_LAYOUT resolved = D3D12DDI_TL_UNDEFINED;
@@ -2603,7 +2708,7 @@ void APIENTRY check_subresource_info(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE
         out->DepthStride = uint64_t{r->linear_row_pitch} * r->desc.Height;
         return;
     }
-    if (!r->castable_count && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
+    if (!r->castable_count && !is_sampler_feedback_desc(r->desc) && r->desc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN &&
         r->desc.SampleDesc.Count <= 1 && (c->funcs.QueryImagePlanes || c->funcs.QueryImageSurface) &&
         !c->surface_layouts.empty()) {
         BC250_VKD3D_IMAGE_SURFACE planes[BC250_VKD3D_SURFACE_MAX_PLANES]{};
@@ -3200,11 +3305,8 @@ UINT stored_side(CommandListRecord* l, const D3D12DDIARG_BUFFER_PLACEMENT* p,
 
 // ---- BD-453: cross-adapter emulated texture copy & barrier helpers ----------------------------------------------
 HRESULT ensure_xa_swizzle_pipeline(DeviceContext* c) noexcept {
-    AcquireSRWLockExclusive(&c->xa_lock);
-    if (c->xa_swizzle_rs && c->xa_swizzle_pso) {
-        ReleaseSRWLockExclusive(&c->xa_lock);
-        return S_OK;
-    }
+    native12::SrwExclusive held(c->xa_lock);
+    if (c->xa_swizzle_rs && c->xa_swizzle_pso) return S_OK;
     D3D12DDI_ROOT_PARAMETER_0013 params[3]{};
     params[0].ParameterType = D3D12DDI_ROOT_PARAMETER_TYPE_SRV;
     params[0].ShaderVisibility = D3D12DDI_SHADER_VISIBILITY_ALL;
@@ -3238,7 +3340,6 @@ HRESULT ensure_xa_swizzle_pipeline(DeviceContext* c) noexcept {
         if (rs) rs->Release();
         if (SUCCEEDED(hr)) hr = E_UNEXPECTED;
     }
-    ReleaseSRWLockExclusive(&c->xa_lock);
     return hr;
 }
 
@@ -4706,12 +4807,27 @@ uint32_t backing_release(Backing* b) noexcept {
     const uint32_t prev = b->refs.fetch_sub(1);
     if (prev != 1) return prev - 1;
     DeviceContext* c = b->device;
+    if (BackingInitPin* pin = b->init_pin) {
+        b->init_pin = nullptr;
+        AcquireSRWLockExclusive(&c->residency_pin_lock);
+        while (pin->residency_in_flight != 0) {
+            uint32_t epoch = c->residency_pin_epoch;
+            ReleaseSRWLockExclusive(&c->residency_pin_lock);
+            WaitOnAddress(&c->residency_pin_epoch, &epoch, sizeof(epoch), INFINITE);
+            AcquireSRWLockExclusive(&c->residency_pin_lock);
+        }
+        pin->backing_alive = false;
+        pin->deferred_evicts = 0;
+        pin->active_or_deferred.store(false, std::memory_order_release);
+        ReleaseSRWLockExclusive(&c->residency_pin_lock);
+        backing_init_pin_release(pin);
+    }
     PendingRelease* node = b->release_node;
     // in_ddi: a linear surface's memory, and borrowed memory of either kind (BD-075), is released inside the destroy
     // that ends it. For an adopted allocation that is not a preference but the contract: the runtime destroys the
     // allocation as soon as pfnDestroyHeapAndResource returns, so a release recorded for later would unmap a handle
     // that is no longer ours.
-    node->payload = ReleasePayload{{b->retained, b->heap}, b->imported, b->memory, b->id,
+    node->payload = ReleasePayload{{b->retained, b->retained_secondary, b->heap}, b->imported, b->memory, b->id,
                                    b->linear || b->adopted, b->adopted};        // resource first
     delete b;
     c->release(node);
@@ -4771,28 +4887,79 @@ HRESULT adopt_memory(DeviceContext* c, const AdoptRequest& request, ImportedMemo
     return S_OK;
 }
 
-// One rule, two admitted kinds. `opened` is the destination form: see engine-ddi.h for why the two questions
-// must not share an answer.
-HRESULT linear_surface_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, bool opened,
+enum class LinearUse { Source, BltSource, Destination };
+
+HRESULT linear_surface_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, LinearUse use,
                                  D3DKMT_HANDLE* allocation) noexcept {
     if (!allocation) return E_INVALIDARG;
     *allocation = 0;
     if (!c) return E_INVALIDARG;
     auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
+    const bool opened = use == LinearUse::Destination;
     const bool kind = r && (r->kind == ResourceKind::Committed || (opened && r->kind == ResourceKind::Opened));
     if (!r || !kind || c->mode != MemoryMode::RuntimeBacked || !r->backing || !r->backing->imported ||
         !r->backing->linear || r->offset || !r->linear_row_pitch || !r->backing->memory.allocation)
+        return E_INVALIDARG;
+    // A shared create has linear bytes but no primary. Direct presentation keeps the
+    // UMD queue context, which WddmBuildGpuPresent refuses before it reads either allocation.
+    // Use the existing ordered copy on its separate present context for this Blt.
+    if (use == LinearUse::BltSource && !(r->backing->desc.Flags & D3D12DDI_HEAP_FLAG_PRIMARY))
         return E_INVALIDARG;
     *allocation = r->backing->memory.allocation;
     return S_OK;
 }
 
-HRESULT present_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, D3DKMT_HANDLE* allocation) noexcept {
-    return linear_surface_allocation(c, hres, false, allocation);
+// Shared Present copy recording helper used by both present_copy_allocation (destination Blt) and the shadow
+// primary Flip / redirected-Flip path in present_allocation. Both source and destination enter and leave in COMMON.
+void record_present_copy(CommandListRecord* l, ID3D12Resource* dst, ID3D12Resource* src) noexcept {
+    struct Barriers {
+        D3D12_RESOURCE_BARRIER b[2];
+    } before{}, after{};
+    for (unsigned i = 0; i < 2; ++i) {
+        ID3D12Resource* resource = i ? dst : src;
+        const D3D12_RESOURCE_STATES state = i ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COPY_SOURCE;
+        before.b[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        before.b[i].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+        before.b[i].Transition.pResource = resource;
+        before.b[i].Transition.Subresource = 0;
+        before.b[i].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+        before.b[i].Transition.StateAfter = state;
+        after.b[i] = before.b[i];
+        after.b[i].Transition.StateBefore = state;
+        after.b[i].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+    }
+    record(l, [=](ID3D12GraphicsCommandList* e) { e->ResourceBarrier(2, before.b); });
+    record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyResource(dst, src); });
+    record(l, [=](ID3D12GraphicsCommandList* e) { e->ResourceBarrier(2, after.b); });
+}
+
+HRESULT present_allocation(DeviceContext* c, D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE hres, bool windowed_blt,
+                           bool has_destination, D3DKMT_HANDLE* allocation, bool* added_gpu_work) noexcept {
+    if (added_gpu_work) *added_gpu_work = false;
+    const HRESULT hr = linear_surface_allocation(c, hres, windowed_blt ? LinearUse::BltSource : LinearUse::Source,
+                                                 allocation);
+    if (hr != S_OK) return hr;
+    auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
+    if (r && r->shadow_primary) {
+        if (windowed_blt && has_destination) {
+            // A destination Blt enters WddmBuildGpuPresent, which refuses a UMD queue context; decline direct
+            // presentation so present_source_copy copies r->h.engine (shadow) on the separate present_context.
+            *allocation = 0;
+            return E_INVALIDARG;
+        }
+        auto* l = record_of<CommandListRecord>(hlist.pDrvPrivate, Tag::CommandList, c);
+        if (!l || !r->h.engine) {
+            *allocation = 0;
+            return E_INVALIDARG;
+        }
+        record_present_copy(l, r->shadow_primary, static_cast<ID3D12Resource*>(r->h.engine));
+        if (added_gpu_work) *added_gpu_work = true;
+    }
+    return S_OK;
 }
 
 HRESULT present_destination_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, D3DKMT_HANDLE* allocation) noexcept {
-    return linear_surface_allocation(c, hres, true, allocation);
+    return linear_surface_allocation(c, hres, LinearUse::Destination, allocation);
 }
 
 HRESULT destroy_owner_allocation(DeviceContext* c, D3D12DDI_HHEAP hheap, D3D12DDI_HRESOURCE hres,
@@ -5134,29 +5301,8 @@ HRESULT present_copy_allocation(DeviceContext* c, D3D12DDI_HCOMMANDLIST hlist, D
     // D3D12_RESOURCE_STATE_PRESENT - the same value as COMMON (d3d12.h: both are 0) - and the destination was
     // created in COMMON and is touched by nothing but this copy. Both pairs are balanced, so the list leaves the
     // state of both resources exactly as it found it and no later call of the application sees a state this
-    // driver invented.
-    struct Barriers {
-        D3D12_RESOURCE_BARRIER b[2];
-    } before{}, after{};
-    for (unsigned i = 0; i < 2; ++i) {
-        ID3D12Resource* resource = i ? destination : source;
-        const D3D12_RESOURCE_STATES state = i ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COPY_SOURCE;
-        before.b[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        before.b[i].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        before.b[i].Transition.pResource = resource;
-        before.b[i].Transition.Subresource = 0;
-        before.b[i].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
-        before.b[i].Transition.StateAfter = state;
-        after.b[i] = before.b[i];
-        after.b[i].Transition.StateBefore = state;
-        after.b[i].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
-    }
-    // One entry each, in this order, on the list the runtime handed to pfnPresent and closes and executes right
-    // afterwards. record() makes the engine call here, or writes the entry for the list's replay worker; either
-    // way the order within the list is this order (replay.h, R1 and R2).
-    record(l, [=](ID3D12GraphicsCommandList* e) { e->ResourceBarrier(2, before.b); });
-    record(l, [=](ID3D12GraphicsCommandList* e) { e->CopyResource(destination, source); });
-    record(l, [=](ID3D12GraphicsCommandList* e) { e->ResourceBarrier(2, after.b); });
+    // driver invented. One entry each, in order, on the list the runtime handed to pfnPresent.
+    record_present_copy(l, destination, source);
     *allocation = s->allocation;
     *slot = &s->slot;
     ++s->presents;

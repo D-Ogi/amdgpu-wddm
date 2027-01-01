@@ -129,6 +129,14 @@ public:
     native12::sm610::DebugBreakData debug_break{};                           // feature 74 / caps 0x452 (1106)
     native12::sm610::LinearAlgebraSupportData linear_algebra{};              // feature 77 / caps 0x456 (1110)
     native12::sm610::UavOfDepthStencilData uav_of_depth_stencil{};           // feature 81 / caps 0x454 (1108)
+    struct LinearAlgebraEnumCache {
+        uint32_t count = 0;
+        std::vector<uint8_t> bytes;
+    };
+    native12::sm610::LinearAlgebraQueryFormsData linear_algebra_query_forms{};
+    LinearAlgebraEnumCache linear_algebra_enum[native12::sm610::kLinearAlgebraOperationTypeCount]{};
+    bool linear_algebra_abi_supported{false};
+    bool linear_algebra_caps_valid{false};
     MemoryArchitecturePolicy memory_policy;     // all Default until set_memory_architecture_policy
     bool partial_graphics_programs{};
     bool report_raytracing_tier{true};          // the driver's default; set_raytracing_tier_reporting takes it back
@@ -233,17 +241,290 @@ D3D_SHADER_MODEL listed_shader_model(const AdapterCaps& c, uint32_t ddi_version)
     return m;
 }
 
-// Effective Linear Algebra tier for GetCaps 0x456 (1110). report_linear_algebra stays false until the shell
-// publishes extended feature 15 (_0115_2+) and table 29 (0x1d). Even when it is on, TIER_1_0 needs both SM 6.10
-// listed at ddi_version, because D3D12Core zeroes LinearAlgebraTier unless SM 6.10 is reported, and an engine
-// that reports TIER_1_0 for this GPU. A GPU whose engine answer is NOT_SUPPORTED keeps the tier at 0.
+// Effective Linear Algebra tier for GetCaps 0x456 (1110). Fails closed to Tier 0 unless report_linear_algebra
+// is enabled, the engine exposes ABI 1.17 conversion entry points, its 0x45b/0x45a capabilities passed validation,
+// SM 6.10 is listed at ddi_version, and the engine reports TIER_1_0 for this GPU.
 UINT effective_linear_algebra_tier(const AdapterCaps& c, uint32_t ddi_version) noexcept {
-    if (!c.report_linear_algebra) return native12::sm610::kLinearAlgebraTierNotSupported;
+    if (!c.report_linear_algebra || !c.linear_algebra_abi_supported || !c.linear_algebra_caps_valid)
+        return native12::sm610::kLinearAlgebraTierNotSupported;
     if (static_cast<UINT>(listed_shader_model(c, ddi_version)) < native12::sm610::kApiShaderModel)
         return native12::sm610::kLinearAlgebraTierNotSupported;
     if (c.linear_algebra.LinearAlgebraTier >= native12::sm610::kLinearAlgebraTier1_0)
         return native12::sm610::kLinearAlgebraTier1_0;
     return native12::sm610::kLinearAlgebraTierNotSupported;
+}
+
+constexpr uint32_t kMaxLinearAlgebraEnumEntries = 4096u;
+
+void clear_linear_algebra_cache(AdapterCaps& c) noexcept {
+    c.linear_algebra_query_forms = {};
+    for (auto& slot : c.linear_algebra_enum) {
+        slot.count = 0;
+        slot.bytes.clear();
+    }
+    c.linear_algebra_caps_valid = false;
+}
+
+bool range_matches_or_any(UINT query_val, UINT min_val, UINT max_val) noexcept {
+    return query_val == 0u || (query_val >= min_val && query_val <= max_val);
+}
+
+bool dim_multiple_of(UINT query_dim, UINT native_dim) noexcept {
+    return native_dim > 0u && query_dim > 0u && (query_dim % native_dim) == 0u;
+}
+
+// The component types, the wave size and the shape of a matrix multiply. The wave and the thread group form share them.
+template <class Entry, class Inputs, class Shape>
+bool matrix_multiply_matches(const Entry& e, const Inputs& in, const Shape& shape) noexcept {
+    return range_matches_or_any(in.WaveSize, e.MinWaveSize, e.MaxWaveSize) &&
+           e.MatrixAComponentType == in.MatrixAComponentType && e.MatrixBComponentType == in.MatrixBComponentType &&
+           e.AccumulatorComponentType == in.AccumulatorComponentType && dim_multiple_of(shape.M, e.Shape.M) &&
+           dim_multiple_of(shape.K, e.Shape.K) && dim_multiple_of(shape.N, e.Shape.N);
+}
+
+// The support flags of every cached entry that `match` admits, joined. An empty cache gives 0.
+template <class Entry, class Cache, class Match>
+UINT joined_support_flags(const Cache& cache, Match match) noexcept {
+    UINT flags = 0u;
+    for (uint32_t i = 0; i < cache.count; ++i) {
+        Entry e{};
+        std::memcpy(&e, cache.bytes.data() + static_cast<size_t>(i) * sizeof(Entry), sizeof(Entry));
+        if (match(e)) flags |= e.SupportFlags;
+    }
+    return flags;
+}
+
+// Evaluates 0x457 (LinearAlgebraMatrixOperationSupportData, 40 B at v5) against the cached 0x45a enumeration.
+// Preserves all caller input fields and writes only the operation's output fields.
+void evaluate_linear_algebra_op_support(const AdapterCaps& c, bool tier1_active,
+                                        native12::sm610::LinearAlgebraMatrixOperationSupportData& d) noexcept {
+    namespace sm = native12::sm610;
+    const auto& cache = c.linear_algebra_enum[d.OperationType];
+    const size_t stride = sm::kLinearAlgebraOperationEntryStrides[d.OperationType];
+    const bool has_entries = tier1_active && cache.count > 0u &&
+                             cache.bytes.size() == static_cast<size_t>(cache.count) * stride;
+    switch (d.OperationType) {
+    case sm::kLinearAlgebraOpMatrixConstruction: {
+        d.MatrixConstruction.Supported = FALSE;
+        if (!has_entries) return;
+        for (uint32_t i = 0; i < cache.count; ++i) {
+            sm::LinearAlgebraMatrixConstructionEnumEntry e{};
+            std::memcpy(&e, cache.bytes.data() + static_cast<size_t>(i) * stride, sizeof(e));
+            if (e.ComponentType == d.MatrixConstruction.ComponentType &&
+                e.Use == d.MatrixConstruction.Use &&
+                e.Scope == d.MatrixConstruction.Scope &&
+                range_matches_or_any(d.MatrixConstruction.WaveSize, e.MinWaveSize, e.MaxWaveSize) &&
+                range_matches_or_any(d.MatrixConstruction.ThreadGroupSize, e.MinThreadGroupSize, e.MaxThreadGroupSize) &&
+                dim_multiple_of(d.MatrixConstruction.Shape.M, e.Shape.M) &&
+                dim_multiple_of(d.MatrixConstruction.Shape.N, e.Shape.N)) {
+                d.MatrixConstruction.Supported = TRUE;
+                return;
+            }
+        }
+        return;
+    }
+    case sm::kLinearAlgebraOpWaveMatrixMultiply: {
+        auto& q = d.WaveMatrixMultiply;
+        q.SupportFlags = 0u;
+        if (!has_entries) return;
+        q.SupportFlags = joined_support_flags<sm::LinearAlgebraWaveMatrixMultiplyEnumEntry>(
+            cache, [&q](const auto& e) noexcept { return matrix_multiply_matches(e, q.Inputs, q.Shape); });
+        return;
+    }
+    case sm::kLinearAlgebraOpThreadGroupMatrixMultiply: {
+        auto& q = d.ThreadGroupMatrixMultiply;
+        q.SupportFlags = 0u;
+        if (!has_entries) return;
+        q.SupportFlags = joined_support_flags<sm::LinearAlgebraThreadGroupMatrixMultiplyEnumEntry>(
+            cache, [&q](const auto& e) noexcept {
+                return range_matches_or_any(q.ThreadGroupSize, e.MinThreadGroupSize, e.MaxThreadGroupSize) &&
+                       matrix_multiply_matches(e, q.WaveInputs, q.Shape);
+            });
+        return;
+    }
+    case sm::kLinearAlgebraOpThreadVectorMatrixMultiply: {
+        auto& q = d.ThreadVectorMatrixMultiply;
+        q.SupportFlags = 0u;
+        if (!has_entries) return;
+        q.SupportFlags = joined_support_flags<sm::LinearAlgebraThreadVectorMatrixMultiplyEnumEntry>(
+            cache, [&q](const auto& e) noexcept {
+                return e.VectorInputType == q.VectorInputType && e.MatrixInputType == q.MatrixInputType &&
+                       e.BiasInputType == q.BiasInputType && e.VectorResultType == q.VectorResultType;
+            });
+        return;
+    }
+    case sm::kLinearAlgebraOpThreadOuterProduct: {
+        d.ThreadOuterProductSupport.Supported = FALSE;
+        if (!has_entries) return;
+        for (uint32_t i = 0; i < cache.count; ++i) {
+            sm::LinearAlgebraThreadOuterProductEnumEntry e{};
+            std::memcpy(&e, cache.bytes.data() + static_cast<size_t>(i) * stride, sizeof(e));
+            if (e.InputComponentType == d.ThreadOuterProductSupport.InputComponentType &&
+                e.ResultComponentType == d.ThreadOuterProductSupport.ResultComponentType) {
+                d.ThreadOuterProductSupport.Supported = TRUE;
+                return;
+            }
+        }
+        return;
+    }
+    case sm::kLinearAlgebraOpAtomicAccumulateStore: {
+        d.AccumulateStore.RWByteAddressBufferSupported = FALSE;
+        d.AccumulateStore.GroupSharedSupported = FALSE;
+        if (!has_entries) return;
+        for (uint32_t i = 0; i < cache.count; ++i) {
+            sm::LinearAlgebraAtomicAccumulateStoreEnumEntry e{};
+            std::memcpy(&e, cache.bytes.data() + static_cast<size_t>(i) * stride, sizeof(e));
+            if (e.ComponentType == d.AccumulateStore.ComponentType) {
+                if (e.RWByteAddressBufferSupported) d.AccumulateStore.RWByteAddressBufferSupported = TRUE;
+                if (e.GroupSharedSupported) d.AccumulateStore.GroupSharedSupported = TRUE;
+            }
+        }
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+void query_linear_algebra_enumerations(const BC250_VKD3D_ENGINE_FUNCS* funcs,
+                                       const BC250_VKD3D_DEVICE_CREATE_INFO* info, AdapterCaps& c) noexcept {
+    namespace sm = native12::sm610;
+    constexpr UINT kOps = sm::kLinearAlgebraOperationTypeCount;
+    sm::LinearAlgebraOperationEnumerationHeader headers[kOps]{};
+    BC250_VKD3D_FEATURE_QUERY pass1[kOps + 1u]{};
+    for (UINT op = 0; op < kOps; ++op) {
+        headers[op] = {op, 0u, nullptr};
+        pass1[op] = {sm::kFeatureLinearAlgebraOperationEnumeration,
+                     static_cast<UINT32>(sizeof(headers[op])), &headers[op], E_FAIL, 0};
+    }
+    c.linear_algebra_query_forms = {};
+    pass1[kOps] = {sm::kCapsLinearAlgebraQueryForms,
+                   static_cast<UINT32>(sizeof(c.linear_algebra_query_forms)),
+                   &c.linear_algebra_query_forms, E_FAIL, 0};
+    if (FAILED(funcs->QueryAdapterCaps(info, kOps + 1u, pass1))) {
+        clear_linear_algebra_cache(c);
+        return;
+    }
+    const bool query_forms_answered = SUCCEEDED(pass1[kOps].Result);
+
+    bool enum_ok[kOps]{};
+    UINT active_ops[kOps]{};
+    UINT active_count = 0;
+    sm::LinearAlgebraOperationEnumerationHeader fill_headers[kOps]{};
+    BC250_VKD3D_FEATURE_QUERY pass2[kOps]{};
+
+    for (UINT op = 0; op < kOps; ++op) {
+        if (FAILED(pass1[op].Result)) {
+            enum_ok[op] = false;
+            continue;
+        }
+        const uint32_t count = headers[op].NumEntries;
+        if (count > kMaxLinearAlgebraEnumEntries) {
+            log_line("QueryAdapterCaps: Linear Algebra op %u count %u exceeds bound %u; failing closed",
+                     op, count, kMaxLinearAlgebraEnumEntries);
+            clear_linear_algebra_cache(c);
+            return;
+        }
+        const size_t stride = sm::kLinearAlgebraOperationEntryStrides[op];
+        if (count > SIZE_MAX / stride) {
+            clear_linear_algebra_cache(c);
+            return;
+        }
+        if (count == 0u) {
+            c.linear_algebra_enum[op].count = 0u;
+            c.linear_algebra_enum[op].bytes.clear();
+            enum_ok[op] = true;
+            continue;
+        }
+        try {
+            c.linear_algebra_enum[op].bytes.assign(static_cast<size_t>(count) * stride, 0u);
+        } catch (const std::bad_alloc&) {
+            clear_linear_algebra_cache(c);
+            return;
+        }
+        if (active_count >= kOps) {
+            clear_linear_algebra_cache(c);
+            return;
+        }
+        c.linear_algebra_enum[op].count = count;
+        fill_headers[active_count] = {op, count, c.linear_algebra_enum[op].bytes.data()};
+        pass2[active_count] = {sm::kFeatureLinearAlgebraOperationEnumeration,
+                               static_cast<UINT32>(sizeof(fill_headers[active_count])),
+                               &fill_headers[active_count], E_FAIL, 0};
+        active_ops[active_count] = op;
+        ++active_count;
+    }
+
+    if (active_count > 0u) {
+        if (FAILED(funcs->QueryAdapterCaps(info, active_count, pass2))) {
+            clear_linear_algebra_cache(c);
+            return;
+        }
+        for (UINT i = 0; i < active_count; ++i) {
+            const UINT op = active_ops[i];
+            if (FAILED(pass2[i].Result) || fill_headers[i].NumEntries != c.linear_algebra_enum[op].count) {
+                log_line("QueryAdapterCaps: Linear Algebra op %u pass-2 mismatch (hr=%08lx expected=%u got=%u); "
+                         "failing closed",
+                         op, static_cast<unsigned long>(pass2[i].Result), c.linear_algebra_enum[op].count,
+                         fill_headers[i].NumEntries);
+                clear_linear_algebra_cache(c);
+                return;
+            }
+            enum_ok[op] = true;
+        }
+    }
+
+    if (query_forms_answered) {
+        if (!sm::linear_algebra_query_forms_valid_for_tier1(c.linear_algebra_query_forms)) {
+            log_line("QueryAdapterCaps: invalid 0x45b query forms (%u,%u,%u,%u,%u,%u); failing closed",
+                     c.linear_algebra_query_forms.MatrixConstruction,
+                     c.linear_algebra_query_forms.WaveMatrixMultiply,
+                     c.linear_algebra_query_forms.ThreadGroupMatrixMultiply,
+                     c.linear_algebra_query_forms.ThreadVectorMatrixMultiply,
+                     c.linear_algebra_query_forms.ThreadOuterProduct,
+                     c.linear_algebra_query_forms.AtomicAccumulateStore);
+            clear_linear_algebra_cache(c);
+            return;
+        }
+        for (UINT op = 0; op < kOps; ++op) {
+            const UINT form = sm::linear_algebra_query_form_of(c.linear_algebra_query_forms, op);
+            const bool mandatory = op == sm::kLinearAlgebraOpMatrixConstruction ||
+                                   op == sm::kLinearAlgebraOpWaveMatrixMultiply ||
+                                   op == sm::kLinearAlgebraOpThreadVectorMatrixMultiply;
+            if (mandatory && (form & sm::kLinearAlgebraQueryFormEnumeration) &&
+                !c.linear_algebra_enum[op].count) {
+                log_line("QueryAdapterCaps: empty mandatory Linear Algebra enumeration for op %u", op);
+                clear_linear_algebra_cache(c);
+                return;
+            }
+            if (form != 0u && !enum_ok[op]) {
+                log_line("QueryAdapterCaps: 0x45b reports non-zero form %u for op %u but pass 1/2 failed; failing closed",
+                         form, op);
+                clear_linear_algebra_cache(c);
+                return;
+            }
+        }
+    } else {
+        c.linear_algebra_query_forms = {};
+        for (UINT op = 0; op < kOps; ++op) {
+            if (enum_ok[op] && c.linear_algebra_enum[op].count > 0u)
+                sm::set_linear_algebra_query_form(c.linear_algebra_query_forms, op,
+                                                  sm::kLinearAlgebraQueryFormEnumeration);
+        }
+        if (!sm::linear_algebra_query_forms_valid_for_tier1(c.linear_algebra_query_forms)) {
+            log_line("QueryAdapterCaps: derived 0x45b query forms missing mandatory Tier 1.0 ops (%u,%u,%u,%u,%u,%u); "
+                     "failing closed",
+                     c.linear_algebra_query_forms.MatrixConstruction,
+                     c.linear_algebra_query_forms.WaveMatrixMultiply,
+                     c.linear_algebra_query_forms.ThreadGroupMatrixMultiply,
+                     c.linear_algebra_query_forms.ThreadVectorMatrixMultiply,
+                     c.linear_algebra_query_forms.ThreadOuterProduct,
+                     c.linear_algebra_query_forms.AtomicAccumulateStore);
+            clear_linear_algebra_cache(c);
+            return;
+        }
+    }
+    c.linear_algebra_caps_valid = true;
 }
 
 // Raytracing tier 1.2: opacity micromaps and SER (DirectX-Specs Raytracing.md, tier 1.2). All of these:
@@ -285,6 +566,9 @@ bool raytracing(const AdapterCaps& c) noexcept {
 #ifndef BC250_VKD3D_VRS_FLAG_NOOP_STUB
 #define BC250_VKD3D_VRS_FLAG_NOOP_STUB (1u << 1)
 #endif
+#ifndef BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER2
+#define BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER2 (1u << 2)
+#endif
 
 // Reads offset 28 of BC250_VKD3D_VRS_CONTRACT (Reserved in rev 1 headers, ProvenanceFlags in rev 2 headers).
 uint32_t vrs_contract_provenance_flags(const BC250_VKD3D_VRS_CONTRACT& v) noexcept {
@@ -297,11 +581,12 @@ uint32_t vrs_contract_provenance_flags(const BC250_VKD3D_VRS_CONTRACT& v) noexce
 
 bool valid_vrs_tile_size(UINT s) noexcept { return s == 8u || s == 16u || s == 32u; }
 
-// M922-guarded VRS tier derivation (zero PCI-ID checks). Accepts contract revision 1 (ABI 1.13 native engines) or
-// revision 2 (native HW or software Tier 1). Fails closed on older ABI 1.12 engines (zeroed vrs_contract),
-// EmulatedVrs != 0, or revision 2 NOOP_STUB. When NativePipelineShadingRate == 0, admits TIER_1 only if revision 2
-// SOFTWARE_TIER1 is set and OPTIONS6 >= TIER_1 (never Tier 2 and never FL 12_2). Tier 2 needs shader model 6_4: without
-// it the runtime refuses the device. Tier 1 has no such rule.
+// Contract-guarded VRS tier derivation (zero PCI-ID checks). Accepts contract revision 1 (ABI 1.13 native engines) or
+// revision 2 (native HW, software Tier 1, or software Tier 2). Fails closed on older ABI 1.12 engines (zeroed
+// vrs_contract), EmulatedVrs != 0, or revision 2 NOOP_STUB. When NativePipelineShadingRate == 0, revision 2
+// SOFTWARE_TIER2 admits TIER_2 when SM >= 6_4, OPTIONS6 >= TIER_2, NonTrivialCombinerOps != 0, and a matching tile
+// size in {8, 16, 32} all hold (else degrades to TIER_1); revision 2 SOFTWARE_TIER1 admits TIER_1 only (never Tier 2
+// and never FL 12_2). Tier 2 needs shader model 6_4: without it the runtime refuses the device. Tier 1 has no such rule.
 D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noexcept {
     if (!c.report_vrs) return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
     const uint32_t rev = c.vrs_contract.Revision;
@@ -312,6 +597,16 @@ D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noe
     if (c.options6.VariableShadingRateTier < D3D12_VARIABLE_SHADING_RATE_TIER_1)
         return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
     if (c.vrs_contract.NativePipelineShadingRate == 0u) {
+        if (rev >= 2u && (provenance & BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER2) != 0u) {
+            if (has_model(c, D3D_SHADER_MODEL_6_4) &&
+                c.options6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 &&
+                c.vrs_contract.NonTrivialCombinerOps != 0u &&
+                valid_vrs_tile_size(c.options6.ShadingRateImageTileSize) &&
+                c.vrs_contract.ShadingRateImageTileSize == c.options6.ShadingRateImageTileSize) {
+                return D3D12DDI_VARIABLE_SHADING_RATE_TIER_2;
+            }
+            return D3D12DDI_VARIABLE_SHADING_RATE_TIER_1;
+        }
         if (rev >= 2u && (provenance & BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER1) != 0u)
             return D3D12DDI_VARIABLE_SHADING_RATE_TIER_1;
         return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
@@ -415,6 +710,9 @@ const char* feature_name(D3D12_FEATURE f) noexcept {
         return "VARIABLE_GROUPSHARED_LIMITS";
     if (static_cast<UINT32>(f) == native12::sm610::kFeatureDebugBreak) return "DEBUG_BREAK";
     if (static_cast<UINT32>(f) == native12::sm610::kFeatureLinearAlgebraSupport) return "LINEAR_ALGEBRA_SUPPORT";
+    if (static_cast<UINT32>(f) == native12::sm610::kCapsLinearAlgebraQueryForms) return "LINEAR_ALGEBRA_QUERY_FORMS";
+    if (static_cast<UINT32>(f) == native12::sm610::kFeatureLinearAlgebraOperationEnumeration)
+        return "LINEAR_ALGEBRA_OPERATION_ENUMERATION";
     if (static_cast<UINT32>(f) == native12::sm610::kFeatureUavOfDepthStencil) return "UAV_OF_DEPTH_STENCIL";
     switch (f) {
     case D3D12_FEATURE_FEATURE_LEVELS: return "FEATURE_LEVELS";
@@ -712,6 +1010,7 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
     c->partial_graphics_programs = funcs->AbiVersion >= ((1u << 16) | 9u) &&
         funcs->CreatePartialGraphicsLibrary && funcs->AddRefPartialGraphicsLibrary &&
         funcs->ReleasePartialGraphicsLibrary && funcs->CreateLinkedGraphicsPipeline;
+    c->linear_algebra_abi_supported = linear_algebra_engine_funcs(funcs).valid();
     c->levels.NumFeatureLevels = static_cast<UINT>(std::size(kLevels));
     c->levels.pFeatureLevelsRequested = kLevels;
     c->shader_model.HighestShaderModel = kHighestShaderModel;
@@ -795,6 +1094,12 @@ HRESULT query_adapter_caps(const BC250_VKD3D_ENGINE_FUNCS* funcs, const BC250_VK
         }
         std::memset(entries[i].data, 0, entries[i].size);   // the engine leaves *pData alone on failure (V11)
     }
+    if (c->linear_algebra_abi_supported &&
+        c->linear_algebra.LinearAlgebraTier >= native12::sm610::kLinearAlgebraTier1_0) {
+        query_linear_algebra_enumerations(funcs, info, *c);
+    } else {
+        clear_linear_algebra_cache(*c);
+    }
     // If the adapter reports more equations than kInitialSurfaceEquations (S_FALSE), retry once with exact room.
     if (eq_hr == S_FALSE && surface_eq.Count > kInitialSurfaceEquations && surface_eq.Count <= kMaxSurfaceEquations) {
         const UINT32 need = surface_eq.Count;
@@ -873,6 +1178,11 @@ const SurfaceLayoutTable* adapter_surface_layouts(const AdapterCaps* caps) noexc
 
 bool render_pass_supported(const AdapterCaps* caps) noexcept {
     return caps && render_pass_tier(*caps) != D3D12DDI_RENDER_PASS_TIER_NOT_SUPPORTED;
+}
+
+bool linear_algebra_supported(const AdapterCaps* caps, uint32_t ddi_version) noexcept {
+    return caps && ddi_version >= native12::sm610::kCapsLinearAlgebraSupportMinDdi &&
+           effective_linear_algebra_tier(*caps, ddi_version) >= native12::sm610::kLinearAlgebraTier1_0;
 }
 
 HRESULT set_raytracing_tier_reporting(AdapterCaps* caps, bool report) noexcept {
@@ -984,7 +1294,10 @@ HRESULT set_memory_architecture_policy(AdapterCaps* caps, const MemoryArchitectu
 bool caps_type_reads_engine(UINT type) noexcept {
     if (type == 1099 || type == native12::sm610::kCapsVariableGroupSharedLimits ||
         type == native12::sm610::kCapsDebugBreak || type == native12::sm610::kCapsUavOfDepthStencil ||
-        type == native12::sm610::kCapsLinearAlgebraSupport)
+        type == native12::sm610::kCapsLinearAlgebraSupport ||
+        type == native12::sm610::kCapsLinearAlgebraMatrixOperationSupport ||
+        type == native12::sm610::kCapsLinearAlgebraOperationEnumeration ||
+        type == native12::sm610::kCapsLinearAlgebraQueryForms)
         return true;
     switch (static_cast<D3D12DDICAPS_TYPE>(type)) {
     case D3D12DDICAPS_TYPE_0081_3DPIPELINESUPPORT1:
@@ -1073,6 +1386,53 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
         auto* d = payload<native12::sm610::LinearAlgebraSupportData>(r);
         if (!d) return E_INVALIDARG;
         d->LinearAlgebraTier = effective_linear_algebra_tier(c, ddi_version);
+        return S_OK;
+    }
+    if (raw_type == native12::sm610::kCapsLinearAlgebraQueryForms) {
+        if (ddi_version < native12::sm610::kCapsLinearAlgebraSupportMinDdi || r.pInfo) return E_INVALIDARG;
+        auto* d = payload<native12::sm610::LinearAlgebraQueryFormsData>(r);
+        if (!d) return E_INVALIDARG;
+        if (effective_linear_algebra_tier(c, ddi_version) >= native12::sm610::kLinearAlgebraTier1_0) {
+            *d = c.linear_algebra_query_forms;
+        } else {
+            *d = native12::sm610::LinearAlgebraQueryFormsData{};
+        }
+        return S_OK;
+    }
+    if (raw_type == native12::sm610::kCapsLinearAlgebraOperationEnumeration) {
+        if (ddi_version < native12::sm610::kCapsLinearAlgebraSupportMinDdi || r.pInfo) return E_INVALIDARG;
+        auto* d = payload<native12::sm610::LinearAlgebraOperationEnumerationHeader>(r);
+        if (!d || d->OperationType >= native12::sm610::kLinearAlgebraOperationTypeCount) return E_INVALIDARG;
+        const bool tier1 = effective_linear_algebra_tier(c, ddi_version) >= native12::sm610::kLinearAlgebraTier1_0;
+        if (!tier1) {
+            d->NumEntries = 0u;
+            return S_OK;
+        }
+        const auto& cache = c.linear_algebra_enum[d->OperationType];
+        const size_t stride = native12::sm610::kLinearAlgebraOperationEntryStrides[d->OperationType];
+        if (!d->pEntries) {
+            d->NumEntries = cache.count;
+            return S_OK;
+        }
+        if (d->NumEntries < cache.count) {
+            d->NumEntries = cache.count;
+            return E_INVALIDARG;
+        }
+        if (cache.count > 0u) {
+            const size_t bytes = static_cast<size_t>(cache.count) * stride;
+            if (cache.bytes.size() != bytes) return E_UNEXPECTED;
+            std::memcpy(d->pEntries, cache.bytes.data(), bytes);
+        }
+        d->NumEntries = cache.count;
+        return S_OK;
+    }
+    if (raw_type == native12::sm610::kCapsLinearAlgebraMatrixOperationSupport) {
+        if (ddi_version < native12::sm610::kCapsLinearAlgebraSupportMinDdi || r.pInfo) return E_INVALIDARG;
+        // Feature 15 v5 payload is strictly 40 B; reject v3/v4 48 B payloads without modifying caller memory.
+        auto* d = payload<native12::sm610::LinearAlgebraMatrixOperationSupportData>(r);
+        if (!d || d->OperationType >= native12::sm610::kLinearAlgebraOperationTypeCount) return E_INVALIDARG;
+        const bool tier1 = effective_linear_algebra_tier(c, ddi_version) >= native12::sm610::kLinearAlgebraTier1_0;
+        evaluate_linear_algebra_op_support(c, tier1, *d);
         return S_OK;
     }
     switch (r.Type) {
@@ -1277,17 +1637,6 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
 }
 
 static HRESULT build_shell_caps(uint32_t ddi_version, const D3D12DDIARG_GETCAPS& r) noexcept {
-    const UINT raw_type = static_cast<UINT>(r.Type);
-    // Linear Algebra _0115_2+ extended caps (0x457 MATRIX_OPERATION_SUPPORT, 0x45a OPERATION_ENUMERATION,
-    // 0x45b QUERY_FORMS) answer only once the shell publishes extended feature 15 and table 29. Until then
-    // 0x456 reports NOT_SUPPORTED, so each of them is declined cleanly, without a write to pData.
-    if (raw_type == native12::sm610::kCapsLinearAlgebraMatrixOperationSupport ||
-        raw_type == native12::sm610::kCapsLinearAlgebraOperationEnumeration ||
-        raw_type == native12::sm610::kCapsLinearAlgebraQueryForms) {
-        log_line("GetCaps type %u (0x%x, DataSize %u): Linear Algebra _0115_2+ is not published", raw_type, raw_type,
-                 r.DataSize);
-        return E_NOTIMPL;
-    }
     switch (r.Type) {
     case D3D12DDICAPS_TYPE_TEXTURE_LAYOUT_SETS: {
         // *pInfo is UINT[2] {D3D12DDI_TL_ROW_MAJOR, D3D12DDI_FUNCTIONAL_UNIT}, pData D3D12DDI_ROW_MAJOR_LAYOUT_CAPS

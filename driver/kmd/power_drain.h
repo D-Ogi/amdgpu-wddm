@@ -18,6 +18,7 @@
 #define BC250_POWER_BUSY_REFUSAL       0x0400u /* a refused or rejected submission waits for its report */
 #define BC250_POWER_BUSY_WATCHDOG      0x0800u /* a node watchdog reported a fault: only a reset ends it */
 #define BC250_POWER_BUSY_STOPPING      0x1000u /* the device stop has begun */
+#define BC250_POWER_BUSY_WRITER        0x2000u /* a display writer holds primary ownership */
 // The bound of the wait. Long enough for the interrupt and DPC path of a job that is about to finish (a frame is
 // about 16 ms), short against the power IRP budget. A watchdog fault is not waited for: no completion can come.
 #define BC250_WDDM_SUSPEND_DRAIN_MS 500u

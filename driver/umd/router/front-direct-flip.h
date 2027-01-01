@@ -113,6 +113,7 @@ inline bc250_direct_flip_resource DirectFlipResourceOf(const Resource &resource)
     out.primary = resource.primary ? 1 : 0;
     out.shared = resource.shared ? 1 : 0;
     out.vidpn_source = resource.vidpn_source;
+    out.vidpn_source_implicit = resource.vidpn_source_implicit ? 1 : 0;
     out.width = resource.width;
     out.height = resource.height;
     out.pitch = resource.pitch;

@@ -280,7 +280,7 @@ static void test_exact_0x119_race(void)
     seq1 = submit_os_job(&state, BC250_PHX_NODE_GFX, 100u);
     CHECK(seq1 == 1u);
     CHECK(PhoenixKmdNodeBusy(&dev, 0u) == TRUE);
-    CHECK(PhoenixKmdNodeUnreported(&dev, 0u) == FALSE);
+    CHECK(state.UnreportedCompletions[0] == 0u);
 
     /* Preemption arrives for node 0 while last reported fence is N-1 = 99. */
     wddm.LastReportedValid[0] = TRUE;
@@ -317,7 +317,6 @@ static void test_exact_0x119_race(void)
     CHECK(state.NodeBridges[0].Pending.Count == 0u);
     CHECK(wddm.CompletionPending[0] == 0);
     CHECK(state.UnreportedCompletions[0] == 1u);
-    CHECK(PhoenixKmdNodeUnreported(&dev, 0u) == TRUE);
     CHECK(PhoenixKmdNodeBusy(&dev, 0u) == TRUE);
     CHECK(wddm_publish_can_preempt(&dev, &wddm, 0u) == FALSE);
     CHECK(PhoenixKmdNodeBusy(&dev, 1u) == FALSE);
@@ -332,7 +331,6 @@ static void test_exact_0x119_race(void)
     wddm.ReportAgain = FALSE;
     PhoenixBridgeReleaseCompletions(&dev, &state, evBuf, dpcRes.EventCount);
     CHECK(state.UnreportedCompletions[0] == 0u);
-    CHECK(PhoenixKmdNodeUnreported(&dev, 0u) == FALSE);
     CHECK(PhoenixKmdNodeBusy(&dev, 0u) == FALSE);
     CHECK(wddm.ReportDpc.QueueCount == 1u && g_dpcQueues == 1u);
     CHECK(wddm.ReportAgain == FALSE);
@@ -440,14 +438,12 @@ static void test_multinode_refcount(void)
     PhoenixBridgeReleaseCompletions(&dev, &state, &ev0, 1u);
     CHECK(state.UnreportedCompletions[0] == 1u);
     CHECK(PhoenixKmdNodeBusy(&dev, 0u) == TRUE);
-    CHECK(PhoenixKmdNodeUnreported(&dev, 0u) == TRUE);
     CHECK(wddm.ReportDpc.QueueCount == 0u && wddm.ReportAgain == FALSE);
 
     /* Second drainer releases on node 0: refcount 1 -> 0, idle, kicks for node 0 only! */
     PhoenixBridgeReleaseNodeCompletion(&dev, &state, BC250_PHX_NODE_GFX, 1u);
     CHECK(state.UnreportedCompletions[0] == 0u);
     CHECK(PhoenixKmdNodeBusy(&dev, 0u) == FALSE);
-    CHECK(PhoenixKmdNodeUnreported(&dev, 0u) == FALSE);
     CHECK(wddm.ReportDpc.QueueCount == 1u && wddm.ReportAgain == TRUE);
     /* Node 2 still held and busy. */
     CHECK(state.UnreportedCompletions[2] == 1u);
@@ -629,11 +625,8 @@ static void test_paging_pipeline_and_null_paging_state(void)
     /* NULL / out-of-range guards. */
     CHECK(PhoenixKmdNodeBusy(NULL, 0u) == FALSE);
     CHECK(PhoenixKmdNodeBusy(&dev, 3u) == FALSE);
-    CHECK(PhoenixKmdNodeUnreported(NULL, 0u) == FALSE);
-    CHECK(PhoenixKmdNodeUnreported(&dev, 3u) == FALSE);
     dev.PhoenixKmd = NULL;
     CHECK(PhoenixKmdNodeBusy(&dev, 0u) == FALSE);
-    CHECK(PhoenixKmdNodeUnreported(&dev, 0u) == FALSE);
     CHECK(g_lockAcquires == g_lockReleases && g_heldLockMask == 0u);
 }
 

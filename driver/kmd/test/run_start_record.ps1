@@ -127,6 +127,9 @@ $source=Get-Content (Join-Path $Repo 'driver\kmd\pnp.c') -Raw
 $first=$source.IndexOf('NTSTATUS Bc250StartDevice(')
 $last=$source.IndexOf('NTSTATUS Bc250StopDevice(',$first)
 if ($first -lt 0 -or $last -lt $first) { throw 'pnp.c has no Bc250StartDevice' }
+# The helper that StartDevice calls stands before it. An older tree (-Repo) does not have it.
+$helper=$source.IndexOf('static void DisplayStartCounts(')
+if ($helper -ge 0 -and $helper -lt $first) { $first=$helper }
 $pnp=$source.Substring($first,$last-$first)
 foreach($mutation in @(@{Enabled=$NoInitialBlank;Step='StartDisplayBlank';Call='DcnBeginStartVisibility\(device,\s*&displayBlankOwned\)'},
                        @{Enabled=$NoFinalBlank;Step='StartDisplayBlankConfirm';Call='DcnSetVisibility\(device,\s*FALSE\)'})) {

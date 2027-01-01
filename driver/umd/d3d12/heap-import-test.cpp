@@ -11,6 +11,7 @@
 #include "../../contract/bc250_hosted_va.h"
 #include <bc250_host_bootstrap.h>
 #include <d3dkmthk.h>
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <cstdio>
@@ -55,7 +56,8 @@ static engine_ddi::ImportedMemory* evict_free_target=nullptr;
 static HRESULT evict_free_result=S_OK;
 static bool evict_free_done=false;
 static unsigned surfaces=0;
-static unsigned scanout_surfaces=0;           // M15.14: primaries created with the v3 scan-out record
+static unsigned scanout_surfaces=0;
+D3DDDI_VIDEO_PRESENT_SOURCE_ID expected_scanout_source=BC250_SCANOUT_VIDPN_SOURCE;           // M15.14: primaries created with the v3 scan-out record
 static bool last_alloc_scanout=false;           // whether the most recent allocate_cb created a scan-out primary
 static unsigned scanout_block_composed=0;     // the composed primaries the M15.14 block made
 // M15.14 increment 3: the adapter's QueryAdapterInfo, answering with the trailer of "now". The geometry
@@ -85,8 +87,10 @@ static unsigned desktop_double(bc250_desktop_route* record) noexcept {
 static unsigned mode_reads=0;
 static uint32_t offered_width=0,offered_height=0;
 static UINT64 mode_luid=0;
-static ScanoutModeList mode_double(UINT64 luid,unsigned width,unsigned height) noexcept {
- ++mode_reads;mode_luid=luid;
+static D3DDDI_VIDEO_PRESENT_SOURCE_ID mode_source=D3DDDI_ID_UNINITIALIZED;
+static ScanoutModeList mode_double(UINT64 luid,D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id,
+                                   unsigned width,unsigned height) noexcept {
+ ++mode_reads;mode_luid=luid;mode_source=source_id;
  return width==offered_width && height==offered_height?ScanoutModeList::Offered:ScanoutModeList::NotOffered;
 }
 static unsigned long surface_format=0;
@@ -97,6 +101,8 @@ static bool refuse_shareable_create=false;    // the runtime's E_INVALIDARG for 
 static HRESULT refuse_shareable_status=E_INVALIDARG;
 // private-tiled (EnvelopeCreate::Probe): the next GPU-only BC2A allocation is the probe, which keeps its CPU view.
 static bool expect_cpu_view=false;
+static UINT64 accepted_view_bytes=0;          // GPU-only BC2A probes accepted with a create-time CPU view
+static void* expected_rt_owner=handle<void*>(2);
 static uint32_t shared_width=256,shared_height=64,shared_pitch=1024,shared_dxgi=0,shared_bind=0;
 static uint64_t shared_size=65536;
 static unsigned creates=0,makes_resident=0,evictions=0,waits=0,probes=0;
@@ -132,7 +138,7 @@ static unsigned reserves=0;
 static HRESULT reserve_result=S_OK;
 static UINT64 map_answer=0;                          // the address the map mock answers, 0: the ordinary one
 // What the allocation holds: the request's 4096 bytes rounded up to the alignment asked for.
-// BD-373: the size of an adopted allocation that is not the 64 KiB of the other cases (0: none).
+// Override the size for an adopted allocation or a larger texture without changing the alignment.
 static UINT64 held_override=0;
 static UINT64 held_bytes(){return held_override?held_override:msaa_alignment?msaa_alignment:UINT64_C(65536);}
 // BD-133: the Present copy's surface is allocated on the driver's own request, with no runtime resource.
@@ -147,13 +153,13 @@ static BC250_SHARED_RESOURCE engine_layout_record{};
 static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_0022* a){
  last_alloc_scanout=false;
  assert(d.handle==handle<void*>(1) && !a->hKMResource);
- assert(a->hResource==(driver_surface_request?nullptr:handle<void*>(2)));
+ assert(a->hResource==(driver_surface_request?nullptr:expected_rt_owner));
  assert(a->NumAllocations==1);
  if(a->pAllocationInfo->PrivateDriverDataSize==32 && a->PrivateDriverDataSize==64 &&
     a->pAllocationInfo->Flags==D3D12DDI_ALLOCATION_INFO_FLAGS_0022_PRIMARY){
   // M15.14, the scan-out primary: the same LB7A v1 description at the scan-out pitch, PRIMARY on the scan-out
   // video present source, under the 64-byte E26R v3 record with Access PRIMARY|SCANOUT.
-  assert(a->pPrivateDriverData && a->pAllocationInfo->VidPnSourceId==BC250_SCANOUT_VIDPN_SOURCE);
+  assert(a->pPrivateDriverData && a->pAllocationInfo->VidPnSourceId==expected_scanout_source);
   uint32_t w[8];std::memcpy(w,a->pAllocationInfo->pPrivateDriverData,sizeof(w));
   assert(w[0]==0x4137424Cu && w[1]==1 && w[2]==surface_width && w[3]==64 && w[4]==1024);
   assert(w[5]==surface_format && w[6]==65536 && w[7]==0);
@@ -226,7 +232,7 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
  assert(a->pAllocationInfo->Flags==D3D12DDI_ALLOCATION_INFO_FLAGS_0022_NONE && !a->pAllocationInfo->VidPnSourceId);
  assert(a->pAllocationInfo->PrivateDriverDataSize==sizeof(bc250_umd_alloc_private));
  auto blob=static_cast<const bc250_umd_alloc_private*>(a->pAllocationInfo->pPrivateDriverData);
- assert(blob->alloc_size==held_bytes() && blob->phys_alignment==held_bytes());
+ assert(blob->alloc_size==held_bytes() && blob->phys_alignment==(msaa_alignment?msaa_alignment:65536));
  if(blob->flags==BC250_UMD_A_SHARED){
   assert(blob->preferred_heap==uint32_t(AMDGPU_GEM_DOMAIN_GTT));
   assert(blob->gem_flags==(expected_type==1
@@ -245,11 +251,11 @@ static HRESULT APIENTRY allocate_cb(D3D12DDI_HRTDEVICE d,D3D12DDICB_ALLOCATE_002
  // BD-075: the runtime's measured answer to the allocate callback of a shared resource whose allocation
  // carries no resource-level private data (lab-20261005T172552Z, ddi.log line 50860).
  if(refuse_shareable_create)return refuse_shareable_status;
+ if(blob->preferred_heap==uint32_t(AMDGPU_GEM_DOMAIN_VRAM) && !blob->gem_flags)accepted_view_bytes+=blob->alloc_size;
  a->pAllocationInfo->hAllocation=++next_allocation;return S_OK;
 }
 // D: by handle list, with the resident object's two flags. R: by the runtime resource with both flags (retired).
 // r: by the runtime resource with flags NONE (unproved). O: by handle list with flags NONE (BD-201 R v2).
-static void* expected_rt_owner=handle<void*>(2);
 static HRESULT APIENTRY deallocate_cb(D3D12DDI_HRTDEVICE,const D3D12DDICB_DEALLOCATE_0022* a){
  if(a->hResource){
   assert(a->hResource==expected_rt_owner && !a->NumAllocations && !a->HandleList &&
@@ -352,7 +358,7 @@ static void VKAPI_CALL memory_properties(VkPhysicalDevice d,VkPhysicalDeviceMemo
   out->memoryTypes[4].propertyFlags=local_types_first?host_coherent:local_visible;
  }
 }
-// The size every probe must have: the request's 4096 bytes, or (BD-373) the adopted allocation of an opened buffer.
+// The probe uses the request's byte size, usually 4096 bytes.
 static UINT64 probe_size=4096;
 static VkResult VKAPI_CALL buffer_create(VkDevice d,const VkBufferCreateInfo* info,const VkAllocationCallbacks*,VkBuffer* out){
  assert(d==handle<VkDevice>(4) && info->size==probe_size && (info->usage&VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT));++probes;*out=handle<VkBuffer>(7);return VK_SUCCESS;
@@ -396,7 +402,10 @@ static PFN_vkVoidFunction VKAPI_CALL gipa(VkInstance i,const char* name){
  if(!std::strcmp(name,"vkGetPhysicalDeviceMemoryProperties"))return reinterpret_cast<PFN_vkVoidFunction>(memory_properties);
  if(!std::strcmp(name,"vkGetDeviceProcAddr"))return reinterpret_cast<PFN_vkVoidFunction>(gdpa);return nullptr;
 }
-int main(){
+int main(int argc,char** argv){
+ const bool off=argc==2 && !std::strcmp(argv[1],"--scanout-off");
+ assert(argc==1 || off);
+ test_experiments(off);
  Device device{};device.runtime={handle<void*>(1)};device.callbacks.pfnAllocateCb=allocate_cb;device.callbacks.pfnDeallocateCb=deallocate_cb;
  auto& k=device.kernel_callbacks;k.pfnCreatePagingQueueCb=paging_create;k.pfnDestroyPagingQueueCb=paging_destroy;k.pfnMapGpuVirtualAddressCb=map_cb;
  k.pfnFreeGpuVirtualAddressCb=unmap_cb;k.pfnReserveGpuVirtualAddressCb=reserve_cb;
@@ -409,6 +418,8 @@ int main(){
  // so the suite is also the proof that the switches off reproduce it. The gate itself is tested at the end.
  RuntimeHeapImports owner(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),gipa,identity,
                           ImportReleasePolicy::off());imports=&owner;
+ assert(scanout_request().state==(off?ScanoutSwitch::Off:ScanoutSwitch::Default));
+ assert(ddi_lookup_count>0);
  assert(owner.initialize()==E_UNEXPECTED);bc250::umd::RuntimeDomain::Scope scope(domain);assert(owner.initialize()==S_OK);
  D3D12DDIARG_CREATEHEAP_0001 heap{};heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;heap.CreationNodeMask=heap.VisibleNodeMask=1;
  D3D12DDIARG_CREATERESOURCE_0088 resource{};resource.ResourceType=D3D12DDI_RT_BUFFER;
@@ -1054,6 +1065,64 @@ int main(){
    assert(owner.envelope_shared()==shared+1);
    refuse_shareable_create=false;
    owner.create_envelope_with(EnvelopeCreate::Linear);
+  }
+  // #62: keep the WPF target, unrelated private BGRA targets and one shared texture live together.
+  // Count accepted BC2A view bytes at the peak. The fake runtime cannot measure process VA.
+  {
+   constexpr unsigned private_count=5;
+   constexpr UINT64 tiled_bytes=589824;       // #62 before the linear retry, also 384 x 384 x 4
+   auto peak=[&](std::optional<EnvelopeCreate> forced){
+    ImportReleasePolicy policy{};policy.progress_gate=true;
+    RuntimeHeapImports batch(device,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),handle<VkInstance>(5),
+                             gipa,identity,policy);
+    batch.bind_progress({&batch,progress_snapshot_cb,progress_retired_cb});
+    assert(batch.initialize()==S_OK);
+    if(forced)batch.create_envelope_with(*forced);
+    else if(*ddi_experiment_name())batch.create_envelope_with(envelope_create(nullptr));
+    const auto before=accepted_view_bytes;
+    engine_ddi::ImportedMemory items[private_count+1]{};
+    expect_cpu_view=batch.envelope()==EnvelopeCreate::Probe;
+    for(unsigned i=0;i<=private_count;++i){
+     auto image=target;
+     image.Width=shared_width=384;image.Height=shared_height=(i?384:261);
+     image.Format=i?DXGI_FORMAT_B8G8R8A8_UNORM:DXGI_FORMAT_B8G8R8X8_UNORM;
+     shared_dxgi=image.Format;shared_pitch=1536;shared_size=i?tiled_bytes:405504;
+     auto p=req;p.resource=&image;p.flags=shareable_flags;p.byte_size=probe_size=held_override=tiled_bytes;
+     p.rt_owner.handle=expected_rt_owner=handle<void*>(2+i);
+     OwnerScope create(&batch,0);
+     refuse_shareable_create=(i==private_count);
+     HRESULT hr=batch.allocate(&p,&items[i]);
+     if(refuse_shareable_create)assert(hr==engine_ddi::kShareRequired);
+     refuse_shareable_create=false;
+     if(hr==engine_ddi::kShareRequired){
+      p.flags=shared_flags;p.memory_type_bits=1;p.alignment=128;p.surface_row_pitch=shared_pitch;
+      p.byte_size=p.surface_layout_size=held_override=shared_size;
+      hr=batch.allocate(&p,&items[i]);
+     }
+     assert(hr==S_OK && batch.owns_allocation(items[i].allocation));
+    }
+    const UINT64 bytes=accepted_view_bytes-before;
+    events.clear();progress_retired_flag=false;
+    for(unsigned i=0;i<=private_count;++i){
+     held_override=items[i].byte_size;expected_rt_owner=handle<void*>(2+i);
+     OwnerScope destroy(&batch,items[i].allocation);
+     assert(batch.free(&items[i])==S_OK);
+    }
+    // Only accepted private probes can outlive their destroy. All have the same size in this batch.
+    const auto held=batch.held_count();
+    assert(batch.held_bytes()==bytes && held*tiled_bytes==bytes);
+    assert(std::count(events.begin(),events.end(),'R')==int(private_count+1-held));
+    events.clear();progress_retired_flag=true;batch.retire_held();
+    assert(std::count(events.begin(),events.end(),'D')==int(held));
+    assert(!batch.held_count() && !batch.held_bytes() && !batch.forced_releases());
+    assert(batch.close_after_engine_retirement()==S_OK && batch.discard_metadata()==0);
+    return bytes;
+   };
+   const auto probe=peak(EnvelopeCreate::Probe),linear=peak(EnvelopeCreate::Linear);
+   assert(probe==private_count*tiled_bytes && !linear);
+   assert(peak(std::nullopt)==(sizeof(void*)<8?linear:probe));
+   expected_rt_owner=handle<void*>(2);expect_cpu_view=false;held_override=0;probe_size=4096;
+   shared_width=256;shared_height=64;shared_pitch=1024;shared_size=65536;
   }
   // Every refusal of the shared surface names its own check, before any callback, and allocates nothing.
   auto refused=[&](HRESULT expected,const char* why){
@@ -1731,7 +1800,8 @@ int main(){
   // Every field of the record and the stand-down decision are allocation-request-test's; the shape on
   // the wire is here.
   AllocationRequest direct;
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true)==S_OK);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
   assert(direct.args.PrivateDriverDataSize==64 && direct.args.pPrivateDriverData==&direct.resource);
   std::memcpy(e,direct.args.pPrivateDriverData,sizeof(e));
   assert(e[0]==0x52363245u && e[1]==3 && e[2]==1 && e[3]==5);
@@ -1739,31 +1809,45 @@ int main(){
   assert(direct.info.PrivateDriverDataSize==32);
   {uint32_t d[8];std::memcpy(d,direct.info.pPrivateDriverData,sizeof(d));
    assert(d[0]==0x4137424Cu && d[1]==1 && d[2]==1920 && d[3]==1200 && d[4]==7680 && d[5]==21 && d[6]==7680u*1200u && !d[7]);}
+  // Explicit secondary source id passes through; omitting vidpnSourceId on scanout=true fails closed.
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true,false,
+                                false,1u)==S_OK && direct.info.VidPnSourceId==1u);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,false,false,
+                                false,0u)==E_INVALIDARG);
   // X8 is the other scan-out row of the table and has no DXGI name, so no v3 record can describe it and
   // the compositor could never open it: refused, although the plane itself could read it.
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_X8R8G8B8,7680*1200,handle<void*>(2),false,true,true)==E_NOTIMPL);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_X8R8G8B8,7680*1200,handle<void*>(2),false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_NOTIMPL);
   // The composed-only FP16 row cannot be scanned out, which keeps an FP16 primary on the composition
   // path whatever the instance selects. RGB10A2 and RGBA8 are SCANOUT_PRIMARY rows from 0.7.216.20: the
   // wire shape is the same v3 record with their own DXGI format and the LB7A blob with their own
   // D3DDDIFORMAT (scanout_decide asks the caps first; allocation-request-test drives that).
-  assert(direct.prepare_surface(1920,1200,15360,D3DDDIFMT_A16B16G16R16F,15360*1200,handle<void*>(2),false,true,true)==E_NOTIMPL);
+  assert(direct.prepare_surface(1920,1200,15360,D3DDDIFMT_A16B16G16R16F,15360*1200,handle<void*>(2),false,true,true,
+                                false,false,BC250_SCANOUT_VIDPN_SOURCE)==E_NOTIMPL);
   for(const auto pair:{std::pair<D3DDDIFORMAT,uint32_t>{D3DDDIFMT_A2B10G10R10,24u},
                        std::pair<D3DDDIFORMAT,uint32_t>{D3DDDIFMT_A8B8G8R8,28u}}){
-   assert(direct.prepare_surface(1920,1200,7680,pair.first,7680*1200,handle<void*>(2),false,true,true)==S_OK);
+   assert(direct.prepare_surface(1920,1200,7680,pair.first,7680*1200,handle<void*>(2),false,true,true,false,false,
+                                 BC250_SCANOUT_VIDPN_SOURCE)==S_OK);
    uint32_t r[16];std::memcpy(r,direct.args.pPrivateDriverData,sizeof(r));
    assert(direct.args.PrivateDriverDataSize==64 && r[1]==3 && r[3]==5 && r[8]==pair.second);
    uint32_t d[8];std::memcpy(d,direct.info.pPrivateDriverData,sizeof(d));
    assert(d[4]==7680 && d[5]==uint32_t(pair.first) && direct.info.VidPnSourceId==0);
   }
   // Scan-out contradicts both of the other two intents and is refused rather than silently reduced.
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),true,true,true)==E_INVALIDARG);
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,false,true)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),true,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,false,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
   // The geometry rules are the same ones: a pitch that does not hold the row, and a size that does not
   // hold the rows, are refused before any record is built.
-  assert(direct.prepare_surface(1920,1200,7676,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true)==E_INVALIDARG);
-  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,4096,handle<void*>(2),false,true,true)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7676,D3DDDIFMT_A8R8G8B8,7680*1200,handle<void*>(2),false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7680,D3DDDIFMT_A8R8G8B8,4096,handle<void*>(2),false,true,true,false,false,
+                                BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
   // The pitch pin: a wider pitch is a valid composed primary and not a scan-out one.
-  assert(direct.prepare_surface(1920,1200,7936,D3DDDIFMT_A8R8G8B8,7936ull*1200u,handle<void*>(2),false,true,true)==E_INVALIDARG);
+  assert(direct.prepare_surface(1920,1200,7936,D3DDDIFMT_A8R8G8B8,7936ull*1200u,handle<void*>(2),false,true,true,false,
+                                false,BC250_SCANOUT_VIDPN_SOURCE)==E_INVALIDARG);
   assert(direct.prepare_surface(1920,1200,7936,D3DDDIFMT_A8R8G8B8,7936ull*1200u,handle<void*>(2))==S_OK);
   // M15.14 increment 3: the trailer is read for every primary, so the geometry clause follows the source
   // mode of the moment of the create. A device with no adapter - every other owner of this suite - has no
@@ -1864,12 +1948,15 @@ int main(){
    // double: the kernel driver offers the chain's geometry, so it is a scan-out primary after one list read; it
    // offers another one, so the chain is composed. A chain that is the committed mode reads no list, and nor
    // does a chain that an earlier clause stands down: an offered geometry turns the geometry clause only.
-   assert(carried.mode_list_now(256,64)==ScanoutModeList::Failed);
+   assert(carried.mode_list_now(BC250_SCANOUT_VIDPN_SOURCE,256,64)==ScanoutModeList::Failed);
    carried.read_mode_list_with(&mode_double);probe.contract.luid=0x1234;
    const unsigned list_reads=shell_on?1u:0u;
    trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
+   mode_source=D3DDDI_ID_UNINITIALIZED;
    unsigned reads=mode_reads;create(shell_on);assert(mode_reads==reads+list_reads);
-   assert(!shell_on || mode_luid==0x1234);
+   assert(!shell_on || (mode_luid==0x1234 && mode_source==BC250_SCANOUT_VIDPN_SOURCE));
+   assert(carried.mode_list_now(1u,256,64)==ScanoutModeList::Offered && mode_source==1u);
+   mode_reads=reads+list_reads;
    offered_width=1280;offered_height=720;reads=mode_reads;create(false);assert(mode_reads==reads+list_reads);
    trailer_width=256;trailer_height=64;reads=mode_reads;create(shell_on);assert(mode_reads==reads);
    trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
@@ -1883,12 +1970,36 @@ int main(){
    trailer_width=1920;trailer_height=1080;offered_width=128;offered_height=64;
    reads=mode_reads;create(false);assert(mode_reads==reads+list_reads);
    target.Format=DXGI_FORMAT_B8G8R8A8_UNORM;target.Width=256;surface_width=256;surface_format=D3DDDIFMT_A8R8G8B8;
+   // Multi-source adapter (BC250_SCANOUT_CAPS_MULTI_SOURCE): D3D12 create-resource has no VidPnSourceId,
+   // so both identical-mode and different-mode creates stand down to composed primaries (D3DDDI_ID_UNINITIALIZED)
+   // without calling mode_list_now with a guessed source 0.
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,2u,0u);
+   trailer_width=256;trailer_height=64;offered_width=256;offered_height=64;
+   reads=mode_reads;create(false);assert(mode_reads==reads);
+   trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
+   reads=mode_reads;create(false);assert(mode_reads==reads);
+   // Zero active sources (active_sources == 0) also stands down cleanly.
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,0u,0u);
+   trailer_width=256;trailer_height=64;
+   reads=mode_reads;create(false);assert(mode_reads==reads);
+   // SourceCount = 4, active_sources = 1, single_active_source = 1 (external monitor alone on source 1):
+   // both matching mode and offered mode (mode_list_now queried on source 1!) admit scan-out on source 1.
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,1u,1u);
+   expected_scanout_source=1u;
+   trailer_width=256;trailer_height=64;
+   reads=mode_reads;create(shell_on);assert(mode_reads==reads);
+   trailer_width=1920;trailer_height=1080;offered_width=256;offered_height=64;
+   mode_source=D3DDDI_ID_UNINITIALIZED;
+   reads=mode_reads;create(shell_on);assert(mode_reads==reads+list_reads);
+   assert(!shell_on || mode_source==1u);
+   expected_scanout_source=BC250_SCANOUT_VIDPN_SOURCE;
+   trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP;trailer_width=256;trailer_height=64;
    assert(carried.close_after_engine_retirement()==S_OK && carried.discard_metadata()==0);
    heap.Flags=D3D12DDI_HEAP_FLAG_BUFFERS;
    scanout_block_composed=surfaces-composed_before;
    const unsigned appcontainer_scanout=env_on?2u:0u;
-   assert(scanout_block_composed==(shell_on?9u:14u)+(5u-appcontainer_scanout) &&
-          scanout_surfaces==(shell_on?5u:0u)+appcontainer_scanout);
+   assert(scanout_block_composed==(shell_on?12u:19u)+(5u-appcontainer_scanout) &&
+          scanout_surfaces==(shell_on?7u:0u)+appcontainer_scanout);
    std::printf("scan-out primaries %u (shell %s), trailer queries %u, desktop-route reads %u, mode-list reads %u\n",
                scanout_surfaces,shell_on?"on":"off",trailer_queries,desktop_reads,mode_reads);
   }
@@ -2749,6 +2860,8 @@ int main(){
   assert(idle.initialize()==S_OK && idle.order_internal_submission(order_context)==S_FALSE);
   assert(idle.close_after_engine_retirement()==S_OK && idle.discard_metadata()==0);
  }
+ std::printf("import calls=%u lookups=%u off=%d\n",import_calls,import_lookups,int(off));
+ assert(import_calls && !import_lookups);
  std::puts("PASS heap import: DEFAULT/UPLOAD/READBACK, coherent L0 policy and rejection, exact private import, borrowed map, a CPU lock the ICD left unlocked by the release (retried at close after a failure), ordered cleanup, own residency reference and one CPU wait before the VA leaves, evicted before unmap, linear primary as an LB7A surface under E26R (8-, 10-bit and FP16 storage, pitch by the table's bytes), "
   "released by its runtime resource inside that resource's DDI only, present-cached v2 CPU_READ record, present-noprimary ordinary allocation, "
   "release gate off reproducing adapter106 and on in all five shapes (depth, count cap, byte cap, age bound, device progress whose unproved teardown release goes through the OS: no evict, no VA free, deallocate flags 0, an ordinary mapping's range left to the destroy and a reservation kept and counted; after its deallocate fails, the teardown walk releases it with flags 0 again), "

@@ -631,17 +631,56 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
                  : NAGI_PHX_ERR_IO;
     } else if (nagi_phx_strcmp(case_name, "check_active_bo_wb_leaks") == 0) {
         uint32_t bos = 0u;
+        uint32_t rings = 0u;
         for (uint32_t i = 0u; i < NAGI_PHX_MAX_TRACKED_BOS; i++) {
             if (adapter->bos[i].in_use) {
                 bos++;
             }
         }
-        if (out_val) {
-            *out_val = bos + (uint32_t)hweight64(adapter->wb_used_mask) + adapter->active_allocs;
+        for (uint32_t i = 0u; i < AMDGPU_MAX_RINGS; i++) {
+            if (adapter->adev.rings[i] != NULL) {
+                rings++;
+            }
         }
-        rc = (bos == 0u && adapter->wb_used_mask == 0ULL && adapter->active_allocs == 0u)
+        if (out_val) {
+            *out_val = bos + (uint32_t)hweight64(adapter->wb_used_mask) + adapter->active_allocs +
+                       rings + adapter->adev.num_rings;
+        }
+        rc = (bos == 0u && adapter->wb_used_mask == 0ULL && adapter->active_allocs == 0u &&
+              rings == 0u && adapter->adev.num_rings == 0u)
                  ? NAGI_PHX_OK
                  : NAGI_PHX_ERR_BUSY;
+    } else if (nagi_phx_strcmp(case_name, "check_mes_sw_clean") == 0) {
+        uint32_t dirty = 0u;
+        for (size_t i = 0u; i < ARRAY_SIZE(adapter->adev.mes.eop_gpu_obj); i++) {
+            if (adapter->adev.mes.eop_gpu_obj[i] != NULL) {
+                dirty++;
+            }
+        }
+        for (size_t i = 0u; i < ARRAY_SIZE(adapter->adev.mes.mqd_backup); i++) {
+            if (adapter->adev.mes.mqd_backup[i] != NULL) {
+                dirty++;
+            }
+        }
+        for (size_t i = 0u; i < ARRAY_SIZE(adapter->adev.mes.resource_1); i++) {
+            if (adapter->adev.mes.resource_1[i] != NULL) {
+                dirty++;
+            }
+        }
+        if (adapter->adev.mes.ring[0].mqd_obj != NULL ||
+            adapter->adev.mes.ring[0].ring_obj != NULL ||
+            adapter->adev.mes.ring[0].adev != NULL) {
+            dirty++;
+        }
+        if (adapter->adev.gfx.kiq[0].ring.mqd_obj != NULL ||
+            adapter->adev.gfx.kiq[0].ring.ring_obj != NULL ||
+            adapter->adev.gfx.kiq[0].ring.adev != NULL) {
+            dirty++;
+        }
+        if (out_val) {
+            *out_val = dirty;
+        }
+        rc = (dirty == 0u) ? NAGI_PHX_OK : NAGI_PHX_ERR_BUSY;
     } else if (nagi_phx_strcmp(case_name, "get_quarantined_bos") == 0) {
         if (out_val) {
             *out_val = adapter->quarantined_bos;

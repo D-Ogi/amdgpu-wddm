@@ -766,6 +766,7 @@ public:
                          nullptr};
         context.device = &device;
         context.device4 = &device;
+        context.device8 = &device;
         context.device10 = &device;
         for (UINT& n : context.increments) n = 32;
         h.pDrvPrivate = &context;
@@ -1145,9 +1146,11 @@ int main() {
                 ++reservations; last = *d; *out = nullptr;
                 return E_OUTOFMEMORY; // Deliberate engine failure after observing the forwarded description.
             }
-            D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(
-                UINT, UINT count, const D3D12_RESOURCE_DESC* d) override {
-                ++calls; last = *d;
+            D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo2(
+                UINT, UINT count, const D3D12_RESOURCE_DESC1* d, D3D12_RESOURCE_ALLOCATION_INFO1*) override {
+                ++calls;
+                last = {d->Dimension, d->Alignment, d->Width, d->Height, d->DepthOrArraySize, d->MipLevels,
+                        d->Format, d->SampleDesc, d->Layout, d->Flags};
                 if (count != 1 || d->Alignment) return {UINT64_MAX, 0};
                 return {(d->Width + 255) & ~UINT64(255), 256};
             }

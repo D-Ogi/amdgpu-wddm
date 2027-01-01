@@ -51,6 +51,7 @@ cluster LINK_MODE.Hdr10 LINK_MODE.VrrEligible	the link writes its whole wire sta
 cluster LINK_MODE.Inherited LINK_MODE.Valid
 cluster LINK_MODE.Inherited LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster LINK_MODE.Valid LINK_MODE.VrrEligible	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
+cluster NagiPhxInventory.enable_m5_runtime NagiPhxInventory.require_m4_memory_proof	static bring-up policy flags initialized together once before hardware library init
 cluster _BC250_CONNECTOR.HdrMetaHasData _BC250_CONNECTOR.HdrMetaPrimed	the link writes its whole wire state in Apply and clears it in DisableOwned, inside one locked transaction, so these fields move together by design
 cluster _BC250_CPU_STATE.CoreConfirmed _BC250_CPU_STATE.CoreMark
 cluster _BC250_CPU_STATE.OnTrial _BC250_CPU_STATE.RevertOwed
@@ -58,6 +59,13 @@ cluster _BC250_CPU_STATE.OnTrial _BC250_CPU_STATE.Start
 cluster _BC250_CPU_STATE.RevertOwed _BC250_CPU_STATE.Start
 cluster _BC250_CU_MODE_STATE.Mark _BC250_CU_MODE_STATE.StockRecord	the mark is about the request of the user, the record is about the source of the stock mask; each mark occurs with and without a record
 cluster _BC250_CU_MODE_STATE.Mark _BC250_CU_MODE_STATE.Valid	Valid says that the hardware step has published its result; the mark is written before that step, and a confirmation needs both
+cluster _BC250_DEVICE.DcnBlanked _BC250_DEVICE.DcnDiverged	display visibility and divergence flags are updated inside the serialized display writer lock
+cluster _BC250_DEVICE.DcnBlanked _BC250_DEVICE.DcnWriteEnabled	DCN 3.1.4 start and stop update blank and write-enable ownership flags under one lifecycle transition
+cluster _BC250_DEVICE.DcnBlanked _BC250_DEVICE.VidPnFlipEnabled	display takeover and teardown update blank state and VidPN flip admission together under lock
+cluster _BC250_DEVICE.DcnBlanked _PHOENIX_DCN314_STATE.Blanked	device-level blank mirror stays synchronized with DCN 3.1.4 backend blank flag under one lock
+cluster _BC250_DEVICE.DcnBlanked _PHOENIX_DCN314_STATE.PwmWake	DCN 3.1.4 unblank and panel wake update blank flag and PWM wake state in the same power step
+cluster _BC250_DEVICE.DcnDiverged _BC250_DEVICE.VidPnFlipEnabled	divergence detection disables VidPN flips atomically in the same display error transition
+cluster _BC250_DEVICE.DcnWriteEnabled _BC250_DEVICE.VidPnFlipEnabled	display ownership enablement and flip admission transition together during DCN 3.1.4 start/stop
 cluster _BC250_DEVICE.GfxTlbBootstrap _BC250_GPUMEM.TlbDirty
 cluster _BC250_DEVICE.GpuStopUnconfirmed _BC250_DEVICE.IhQuiet
 cluster _BC250_DEVICE.IhQuiet _BC250_IH.Enabled
@@ -66,7 +74,6 @@ cluster _BC250_DEVICE.InheritedSignalValid _BC250_DEVICE.InheritedTmds
 cluster _BC250_DEVICE.InheritedSignalValid _BC250_MODESET.InheritedFixed
 cluster _BC250_DEVICE.InheritedTmds _BC250_MODESET.InheritedFixed
 cluster _BC250_DEVICE.ModeActive _BC250_DEVICE.SourceVisible
-cluster _BC250_DEVICE.ModeActive _BC250_MODESET.PipeChanged
 cluster _BC250_DEVICE.PowerWitnessArmed _BC250_PSP.PowerSuspended
 cluster _BC250_DEVICE.PowerWitnessArmed _BC250_WDDM.RetainedPowerPause
 cluster _BC250_DEVICE.PowerWitnessArmed _BC250_WDDM.Stopping
@@ -86,13 +93,9 @@ cluster _BC250_DEVICE.RetainedPowerPhase _BC250_WDDM.VSyncArmed
 cluster _BC250_DPM_SNAP.ComputeOn _BC250_DPM_SNAP.ComputeSet
 cluster _BC250_FAN_OWNER.PendingRenew _BC250_FAN_OWNER.PendingSet
 cluster _BC250_GART.Enabled _BC250_GART.PowerSuspended
-cluster _BC250_GFX.Failed _BC250_GFX.FencePage
-cluster _BC250_GFX.Failed _BC250_GFX.PagingReady
 cluster _BC250_GFX.Failed _BC250_GFX.PowerHaltFailed
 cluster _BC250_GFX.Failed _BC250_GFX.PowerLostWork
 cluster _BC250_GFX.Failed _BC250_GFX.PowerSuspended
-cluster _BC250_GFX.FencePage _BC250_GFX.PagingReady
-cluster _BC250_GFX.FencePage _BC250_GFX.PagingWindowReady
 cluster _BC250_GFX.PagingReady _BC250_GFX.PagingWindowReady
 cluster _BC250_GFX.PowerHaltFailed _BC250_GFX.PowerLostWork
 cluster _BC250_GFX.PowerHaltFailed _BC250_GFX.PowerSuspended
@@ -110,47 +113,58 @@ cluster _BC250_PSP.PowerSuspended _BC250_PSP.RingUp
 cluster _BC250_PSP.PowerSuspended _BC250_PSP.TmrUp
 cluster _BC250_PSP.RingUp _BC250_PSP.TmrUp
 cluster _BC250_SMU_METRICS.LoggedEnd bc250_smu_metrics_reader.state
-cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.PrimaryNeedsRestore
-cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.RetireOwed
-cluster _BC250_WDDM.DesiredOwed _BC250_WDDM.WriterDeposit
+cluster _BC250_SOURCE_SCANOUT.DesiredOwed _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore
+cluster _BC250_SOURCE_SCANOUT.DesiredOwed _BC250_SOURCE_SCANOUT.RetireOwed
+cluster _BC250_SOURCE_SCANOUT.DesiredOwed _BC250_SOURCE_SCANOUT.WriterDeposit
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_SOURCE_SCANOUT.WriterActive
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_SOURCE_SCANOUT.WriterDeposit
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_SOURCE_SCANOUT.WriterReady
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_SOURCE_SCANOUT.WriterResumed
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_WDDM.RetainedPowerPause	PrimaryNeedsRestore says that this source needs a full primary write; WddmRetainedPauseTail sets it, and each caller sets the pause flag one call above, which is why the two stand in one report line. The flip path sets the field in WddmWriterBeginLocked, WddmPrimaryInvalidate, WddmWriterEndLocked and WddmFlipRefuse and clears it in WddmWriterEndLocked, WddmFlipAdmit, WddmFlipRefresh and WddmFlipSoftware, all without a pause, and no function reads the two fields together.
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_WDDM.Stopping	PrimaryNeedsRestore says that this source needs a full primary write; Stopping closes the private work of wddm.c and each pause sets it before it turns the vertical interrupt off, one call above WddmRetainedPauseTail, which is why the two stand in one report line. The flip path sets and clears the field without Stopping (the functions of the line above), and no function reads the two fields together.
+cluster _BC250_SOURCE_SCANOUT.PrimaryNeedsRestore _BC250_WDDM.VSyncArmed	PrimaryNeedsRestore says that this source needs a full primary write; VSyncArmed is the state of the vsync timer, which WddmVSyncArm turns on and off outside any pause, and in the pause it is cleared one call above WddmRetainedPauseTail. The flip path sets and clears the field without VSyncArmed (the functions two lines above), and no function reads the two fields together.
+cluster _BC250_SOURCE_SCANOUT.WriterActive _BC250_SOURCE_SCANOUT.WriterDeposit
+cluster _BC250_SOURCE_SCANOUT.WriterActive _BC250_SOURCE_SCANOUT.WriterReady
+cluster _BC250_SOURCE_SCANOUT.WriterActive _BC250_SOURCE_SCANOUT.WriterResumed
+cluster _BC250_SOURCE_SCANOUT.WriterDeposit _BC250_SOURCE_SCANOUT.WriterReady
+cluster _BC250_SOURCE_SCANOUT.WriterDeposit _BC250_SOURCE_SCANOUT.WriterResumed
+cluster _BC250_SOURCE_SCANOUT.WriterReady _BC250_SOURCE_SCANOUT.WriterResumed
 cluster _BC250_WDDM.PagingDiagnosticTaken _BC250_WDDM.PagingHwPending
-cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterActive
-cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterDeposit
-cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterReady
-cluster _BC250_WDDM.PrimaryNeedsRestore _BC250_WDDM.WriterResumed
 cluster _BC250_WDDM.ReportActive _BC250_WDDM.ReportAgain
 cluster _BC250_WDDM.RetainedPowerPause _BC250_WDDM.Stopping
 cluster _BC250_WDDM.RetainedPowerPause _BC250_WDDM.VSyncArmed
 cluster _BC250_WDDM.Stopping _BC250_WDDM.VSyncArmed
-cluster _BC250_WDDM.WriterActive _BC250_WDDM.WriterDeposit
-cluster _BC250_WDDM.WriterActive _BC250_WDDM.WriterReady
-cluster _BC250_WDDM.WriterActive _BC250_WDDM.WriterResumed
-cluster _BC250_WDDM.WriterDeposit _BC250_WDDM.WriterReady
-cluster _BC250_WDDM.WriterDeposit _BC250_WDDM.WriterResumed
-cluster _BC250_WDDM.WriterReady _BC250_WDDM.WriterResumed
 cluster _DCN_CURSOR.ImageValid _DCN_CURSOR.Ready
+cluster _PHOENIX_DCN314_STATE.Admitted _PHOENIX_DCN314_STATE.Blanked	DCN 3.1.4 start sets admission and initial blank state together before enabling OS flips
+cluster _PHOENIX_DCN314_STATE.Admitted _PHOENIX_DCN314_STATE.HwAccessLost	hardware access loss clears admission in the same fault/teardown transition
+cluster _PHOENIX_DCN314_STATE.Admitted _PHOENIX_DCN314_STATE.Initialized	DCN 3.1.4 start and stop flip Initialized and Admitted together within one lifecycle sequence
+cluster _PHOENIX_DCN314_STATE.Admitted _PHOENIX_DCN314_STATE.OsVsyncWanted	DCN 3.1.4 teardown clears admission and OS VSync demand together when stopping the display
+cluster _PHOENIX_DCN314_STATE.Blanked _PHOENIX_DCN314_STATE.Initialized	DCN 3.1.4 start initializes both fields before exposing display callbacks and clears them on stop
+cluster _PHOENIX_DCN314_STATE.ExtD0RetryState _PHOENIX_DCN314_STATE.HwAccessLost	hardware access loss cancels pending external D0 retry state in the same power/error handler
+cluster _PHOENIX_DCN314_STATE.ExtD0RetryState _PHOENIX_DCN314_STATE.MonitorD0RetryState	D0 resume initializes or cancels internal and external retry work-item state machines together
+cluster _PHOENIX_WORK_SLOT.Done _PHOENIX_WORK_SLOT.InUse	work slot producer/consumer handshake clears Done on claim and InUse on release under lock
 cluster _vcs_dpi_display_pipe_dest_params_st.drr_display _vcs_dpi_display_pipe_dest_params_st.synchronize_timings
 dead BC250_DP_PCON_RESULT.AlreadyTrained	the negotiation answers through its return value, which the caller acts on; the record keeps this for a diagnostic reader
 dead BC250_DP_PCON_RESULT.ElapsedUs	the negotiation answers through its return value, which the caller acts on; the record keeps this for a diagnostic reader
 dead BC250_DP_PCON_RESULT.LinkMode	the negotiation answers through its return value, which the caller acts on; the record keeps this for a diagnostic reader
 dead BC250_DP_PCON_RESULT.Status	the negotiation answers through its return value, which the caller acts on; the record keeps this for a diagnostic reader
-dead BC250_GFX_COMPLETION.Epoch
-dead _BC250_AUX_SESSION.CleanupStatus
-dead _BC250_AUX_SESSION.LastReply
-dead _BC250_AUX_SESSION.LastResult
-dead _BC250_AUX_SESSION.LastStatus
+dead PHOENIX_HIP_RECOVERY.Epoch	recorded on recovery transitions for diagnostic dump inspection across resets
+dead PHX_PORT.Path	static connector topology descriptor populated at port registration for display routing tables
+dead PHX_PORT_STATUS.Aux	populated by external DP AUX probe for status snapshot reporting
 dead _BC250_CURSOR_PLACE.Left
 dead _BC250_CURSOR_PLACE.Top
-dead _BC250_DEVICE.CommittedVrrMinVTotal	the committed DRR range is recorded as a pair; the scan line query needs the maximum alone (dcn.c), and the minimum is there for the record
 dead _BC250_DEVICE.RetainedDownState
-dead _BC250_DEVICE.TargetSdrWhiteLevel	the colorimetry DDI must take and keep the level; the colour pipeline stays in unity bypass, so nothing programs it yet
 dead _BC250_RING_GAP.LongestQpc
-dead _BC250_WDDM.PrimarySegment
+dead _BC250_SOURCE_SCANOUT.PrimarySegment
 dead _BC250_WDDM_OBJECT.UmdHeap
+dead _PHOENIX_KMD_STATE.SmuLastGfxTempCentiC	cached SMU telemetry field populated alongside clocks for read-only escape telemetry
 dead dc_crtc_timing.flags
 int-state CONNECTOR_LINK.Phase
-int-state _BC250_DEVICE.FramebufferCacheProtect
 int-state _BC250_DEVICE.RetainedPowerPhase
+int-state _BC250_IP_BLOCK.Harvest	hardware harvest bitmask from AMD IP discovery table, not an enumerated state machine
+int-state _PHOENIX_DCN314_STATE.ExtD0RetryState	interlocked work-item lifecycle token (idle/queued/running) preventing duplicate queue or teardown race
+int-state _PHOENIX_DCN314_STATE.HpdWorkState	interlocked work-item lifecycle token (idle/queued/running) synchronizing HPD DPC with stop
+int-state _PHOENIX_DCN314_STATE.MonitorD0RetryState	interlocked work-item lifecycle token (idle/queued/running) preventing duplicate panel D0 retry
 int-state bc250_cu_decision.reason
 int-state bc250_dpm_decision.mode	the three values are BC250_DPM_MODE_FIXED, DPM and PASSIVE (bc250_board_envelope.h), and every writer uses those names; the field is plain C across the shim boundary
 int-state bc250_hwmon_identity.reason
@@ -160,7 +174,6 @@ sticky CONNECTOR_LINK.UsedHdr10	sticky by design (connector_link.c:124): the lin
 sticky _BC250_CPU_STATE.JointFault
 sticky _BC250_DEVICE.DcnFirmwareKnown
 sticky _BC250_DEVICE.DcnPipeConnector
-sticky _BC250_DEVICE.DcnPlaneFormats
 sticky _BC250_DEVICE.GartStopPrepared
 sticky _BC250_DEVICE.GfxAccessClosed
 sticky _BC250_DEVICE.GfxStopPrepared
@@ -177,8 +190,8 @@ sticky _BC250_START_HEALTH_STATE.Recovered
 sticky _BC250_WDDM_OBJECT.UmdAlloc
 sticky _BC250_WDDM_OBJECT.UmdContext
 sticky _DCN_CURSOR.EverReady
-sticky _DCN_CURSOR.ShapeValid
 sticky _DCN_CURSOR.Stopped
+sticky _PHOENIX_KMD_STATE.SmuWorkload3dUnsupported	latches SMU firmware non-support once to avoid repeating rejected SMU messages on every submit
 switch WddmSubmitDpcCheck BC250_SUBMIT_OBSERVATION
 switch bc250_fw_locate bc250_fw_id
 switch bc250_kiq_map_queues amdgpu_ring_type

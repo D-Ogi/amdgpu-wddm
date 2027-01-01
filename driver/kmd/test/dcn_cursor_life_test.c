@@ -58,6 +58,10 @@ typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 #include "dcn_scale.h"
 #include "dcn_cursor_shape.h"
 #include "display_start.h"
+#include "display_lifecycle.h"
+#ifndef BC250_OTG_COUNT
+#define BC250_OTG_COUNT 4u
+#endif
 #include "memory_limits.h"
 #include "display_backend.h"
 
@@ -70,6 +74,7 @@ typedef struct { ULONG VidPnSourceId; INT X, Y; DXGK_SETPOINTERPOSITIONFLAGS Fla
 typedef struct _BC250_DEVICE {
     void* Cursor;
     void* Mmio;
+    const BC250_DCN_CAPS* DcnCaps;
     BC250_DISPLAY_BACKEND DisplayBackend;
     unsigned long DisplayStart;
     BOOLEAN FullWddm, DcnWriteEnabled, VidPnFlipEnabled, DcnPlaneScaled;
@@ -79,6 +84,9 @@ typedef struct _BC250_DEVICE {
     volatile LONG DcnSurfaceSequence;
     BC250_SCALER_PLAN DcnPlaneShape;
     ULONG Rotation;
+    volatile LONG RetainedPowerPhase;
+    volatile LONG OtgActiveMask;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
     struct { BOOLEAN PipeChanged; BC250_SCALER_PLAN Plan; } Modeset;
     struct { void (*DxgkCbQueueDpc)(void*); void* DeviceHandle; } Dxgk;
 } BC250_DEVICE;
@@ -164,7 +172,17 @@ static BOOLEAN WddmFullTableSelected(void) { return (BOOLEAN)fullTable; }
 static BOOLEAN ConnectorIsEnabled(BC250_DEVICE* d) { (void)d; return (BOOLEAN)connectorEnabled; }
 
 void DcnCursorRelease(BC250_DEVICE* Device);
+/* Nonzero overrides source count to exercise multi-source cursor policy before inventory exposes > 1 source. */
+static unsigned testSourceCount;
+static BC250_DISPLAY_INVENTORY TestDisplayStartInventory(BC250_DISPLAY_BACKEND Backend, const BC250_DCN_CAPS* Caps)
+{
+    BC250_DISPLAY_INVENTORY inv = Bc250DisplayStartInventory(Backend, Caps);
+    if (testSourceCount != 0u && inv.Sources != 0u) inv.Sources = testSourceCount;
+    return inv;
+}
+#define Bc250DisplayStartInventory TestDisplayStartInventory
 #include "dcn_cursor_actual.inc"
+#undef Bc250DisplayStartInventory
 
 /* ---- the scenarios ------------------------------------------------------------------------------------------- */
 #define VRAM_BASE 0x8000000000ll
@@ -179,8 +197,10 @@ static void Fresh(ULONG setting)
     memset(&device, 0, sizeof(device));
     memset(regs, 0, sizeof(regs));
     memset(vram, 0xAA, sizeof(vram));
+    device.DcnCaps = &Bc250DcnCaps201;
     device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
     device.DisplayStart = BC250_DISPLAY_START_INHERITED;
+    testSourceCount = 0u;
     device.Mmio = &mmioToken; device.FullWddm = device.DcnWriteEnabled = device.VidPnFlipEnabled = 1;
     device.RuntimeFramebuffer = &mmioToken; device.DisplayReservationEnd = 0x01234567ull;
     device.VramLength = 8ull << 30; device.VramPhysical.QuadPart = VRAM_BASE; device.Rotation = BC250_VPPR_IDENTITY;
@@ -197,20 +217,30 @@ static BC250_CURSOR_PIPE Pipe(unsigned width, int ttu)
     return p;
 }
 static void Ready(void) { BC250_CURSOR_PIPE p = Pipe(256, 0); DcnCursorPipeReady(&device, &p); }
-static NTSTATUS SetShape(unsigned flags, unsigned w, unsigned h, unsigned xhot, unsigned yhot)
+static NTSTATUS SetShapeOnSource(ULONG sourceId, unsigned flags, unsigned w, unsigned h, unsigned xhot, unsigned yhot)
 {
     DXGKARG_SETPOINTERSHAPE a;
     memset(&a, 0, sizeof(a));
+    a.VidPnSourceId = sourceId;
     a.Flags.Value = flags; a.Width = w; a.Height = h; a.Pitch = flags == BC250_POINTER_MONOCHROME ? (w + 7) / 8 : w * 4;
     a.XHot = xhot; a.YHot = yhot; a.pPixels = pixels;
     return DcnCursorSetShape(&device, &a);
 }
-static void Move(int x, int y, int visible)
+static NTSTATUS SetShape(unsigned flags, unsigned w, unsigned h, unsigned xhot, unsigned yhot)
+{
+    return SetShapeOnSource(0u, flags, w, h, xhot, yhot);
+}
+static void MoveOnSource(ULONG sourceId, int x, int y, int visible)
 {
     DXGKARG_SETPOINTERPOSITION a;
     memset(&a, 0, sizeof(a));
+    a.VidPnSourceId = sourceId;
     a.X = x; a.Y = y; a.Flags.Visible = (UINT)visible;
     CHECK(DcnCursorSetPosition(&device, &a) == STATUS_SUCCESS);
+}
+static void Move(int x, int y, int visible)
+{
+    MoveOnSource(0u, x, y, visible);
 }
 static ULONG Enable(void)
 {
@@ -475,6 +505,56 @@ static void NoPostStop(void)
     device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
 }
 
+static void MultiSourcePolicy(void)
+{
+    BC250_CURSOR_PIPE p;
+    unsigned before;
+    Fresh(1); (void)DcnCursorPrepare(&device); Ready();
+    CHECK(SetShape(BC250_POINTER_COLOR, 32, 16, 0, 0) == STATUS_SUCCESS);
+    Move(100, 200, 1);
+    CHECK(Enable() == 1);
+
+    /* Single-source inventory: SourceId 1 is out of range (INVALID_PARAMETER on SetShape, 0 writes on SetPosition). */
+    before = writes;
+    CHECK(SetShapeOnSource(1u, BC250_POINTER_COLOR, 24, 24, 0, 0) == STATUS_INVALID_PARAMETER && writes == before);
+    MoveOnSource(1u, 10, 20, 0);
+    CHECK(writes == before && Enable() == 1);
+
+    /* Two-source inventory with pipe bound to source 0: source 2 is out of range, valid unbound source 1 returns
+     * STATUS_NOT_SUPPORTED (software cursor fallback) on SetShape and no-ops SetPosition with zero MMIO writes. */
+    testSourceCount = 2u;
+    before = writes;
+    CHECK(SetShapeOnSource(2u, BC250_POINTER_COLOR, 24, 24, 0, 0) == STATUS_INVALID_PARAMETER && writes == before);
+    CHECK(SetShapeOnSource(1u, BC250_POINTER_COLOR, 48, 48, 0, 0) == STATUS_NOT_SUPPORTED && writes == before);
+    CHECK(Get(BC250_REG_DMU_CURSOR0_0_CURSOR_SIZE, CURSOR0_0_CURSOR_SIZE__CURSOR_WIDTH_MASK) == 32);
+    MoveOnSource(1u, 15, 25, 0);
+    CHECK(writes == before && Enable() == 1);
+    CHECK(Get(BC250_REG_DMU_CURSOR0_0_CURSOR_POSITION, CURSOR0_0_CURSOR_POSITION__CURSOR_X_POSITION_MASK) == 100);
+
+    /* Rebind hardware cursor pipe to source 1: source 0's cached shape/position must not leak onto source 1;
+     * source 1 programs normally after its own shape/position calls, while source 0 is now unbound. */
+    Latch();
+    p = Pipe(256, 0); p.SourceId = 1u;
+    DcnCursorPipeReady(&device, &p);
+    CHECK(Enable() == 0);
+    Latch();
+    CHECK(SetShapeOnSource(1u, BC250_POINTER_COLOR, 40, 24, 0, 0) == STATUS_SUCCESS);
+    CHECK(Enable() == 0);
+    CHECK(Get(BC250_REG_DMU_CURSOR0_0_CURSOR_SIZE, CURSOR0_0_CURSOR_SIZE__CURSOR_WIDTH_MASK) == 40);
+    CHECK(Get(BC250_REG_DMU_CURSOR0_0_CURSOR_SIZE, CURSOR0_0_CURSOR_SIZE__CURSOR_HEIGHT_MASK) == 24);
+    MoveOnSource(1u, 222, 111, 1);
+    CHECK(Enable() == 1);
+    CHECK(Get(BC250_REG_DMU_CURSOR0_0_CURSOR_POSITION, CURSOR0_0_CURSOR_POSITION__CURSOR_X_POSITION_MASK) == 222);
+    CHECK(Get(BC250_REG_DMU_CURSOR0_0_CURSOR_POSITION, CURSOR0_0_CURSOR_POSITION__CURSOR_Y_POSITION_MASK) == 111);
+    before = writes;
+    CHECK(SetShapeOnSource(0u, BC250_POINTER_COLOR, 16, 16, 0, 0) == STATUS_NOT_SUPPORTED && writes == before);
+    MoveOnSource(0u, 5, 6, 0);
+    CHECK(writes == before && Enable() == 1);
+    CHECK(Get(BC250_REG_DMU_CURSOR0_0_CURSOR_POSITION, CURSOR0_0_CURSOR_POSITION__CURSOR_X_POSITION_MASK) == 222);
+    CHECK(SetShapeOnSource(2u, BC250_POINTER_COLOR, 16, 16, 0, 0) == STATUS_INVALID_PARAMETER && writes == before);
+    testSourceCount = 0u;
+}
+
 int main(void)
 {
     Prepare();
@@ -487,6 +567,7 @@ int main(void)
     FailedWrite();
     Stop();
     NoPostStop();
+    MultiSourcePolicy();
     if (device.Cursor) DcnCursorRelease(&device);
     printf("dcn cursor life: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

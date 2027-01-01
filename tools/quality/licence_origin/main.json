@@ -9,15 +9,114 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5859,
+  "ours": 6039,
   "mixed": 79,
   "foreign": 120
  },
  "files": {
-  "tools/quality/scratch-input-guard.ps1": {"state": "tracked", "class": "ours", "reason": "no sign of content of another author (reviewed by hand)"},
-  "tools/quality/test-scratch-input-guard.ps1": {"state": "tracked", "class": "ours", "reason": "no sign of content of another author (reviewed by hand)"},
-  "tools/efi/tpm/gen-libtpms-headers.ps1": {"state": "tracked", "class": "ours", "reason": "the script writes the libtpms header that the upstream configure step writes, from the template of libtpms; it holds the names of the three version tokens only (reviewed by hand)"},
-    "BENCHMARKS.md": {"class": "ours"},
+  "driver/umd/common/tests/test-canary-dll.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/common/tests/test-etw-dll.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/common/tests/test-mutex-dll.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/common/tests/umd-dll-entry-test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/common/umd-dll-entry.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/linear-algebra-ddi-test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/window-blt.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/present-test-kernel.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-radv-header-maps.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-umd-dll-entry.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_dp.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_dp.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_ext_link.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_dcn314_dp_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_dmub_smu_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dcn314_dp.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dmub_smu.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/scratch-input-guard.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author (reviewed by hand)"
+  },
+  "tools/quality/test-scratch-input-guard.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author (reviewed by hand)"
+  },
+  "tools/efi/tpm/gen-libtpms-headers.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "the script writes the libtpms header that the upstream configure step writes, from the template of libtpms; it holds the names of the three version tokens only (reviewed by hand)"
+  },
+  "BENCHMARKS.md": {
+   "class": "ours"
+  },
   ".editorconfig": {
    "state": "tracked",
    "class": "ours",
@@ -1271,6 +1370,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "docs/adr/0024-variable-refresh-follows-immediate-flips.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "docs/architecture.md": {
    "state": "tracked",
    "class": "ours",
@@ -1891,6 +1995,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "docs/research/gfx10-vrs-export-contraction.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "docs/research/compiler-hint-traps.md": {
    "state": "tracked",
    "class": "ours",
@@ -2301,6 +2410,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/contract/amdgpu_service_names.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/contract/amdgpu_wddm_surface_format.h": {
    "state": "tracked",
    "class": "ours",
@@ -2397,6 +2511,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/contract/nagi_telemetry.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/contract/record-pairs.json": {
    "state": "tracked",
    "class": "ours",
@@ -2432,6 +2551,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/contract/test/nagi_telemetry_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/contract/test/phoenix_umd_caps_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -2448,6 +2572,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/contract/test/run.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/contract/test/run_nagi_telemetry.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3100,7 +3229,22 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/display_lifecycle.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/display_modes.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/display_ops.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/display_ops.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3574,6 +3718,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/nagi_telemetry_bc250.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/nagi_telemetry_phoenix.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/notify_pairing.h": {
    "state": "tracked",
    "class": "ours",
@@ -3600,6 +3754,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/opm_policy.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/otg_vsync.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3754,7 +3913,27 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/phoenix_dcn314_counts.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_ext.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_ext.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/phoenix_dcn314_regs.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_routes.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3765,16 +3944,6 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/phoenix_dcn314_trial.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/kmd/phoenix_gfx_floor.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/kmd/phoenix_gfx_floor.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3824,7 +3993,22 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/phoenix_port_status.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_ports.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/phoenix_power_bridge.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_sensors.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3980,6 +4164,16 @@
    "reason": "the rows are the filter taps of AMD DCN, which the extractor reads from the Linux sources (reviewed by hand)",
    "licence": "MIT"
   },
+  "driver/kmd/sensor_cache.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/sensor_snapshot.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/sequence.c": {
    "state": "tracked",
    "class": "ours",
@@ -4011,6 +4205,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/smu_metrics.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/source_scanout.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -4111,6 +4310,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/surface_resource_private.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/telemetry.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -4436,6 +4640,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/display_commit_cases.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/display_lifecycle_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5236,6 +5445,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/phoenix_dcn314_ext_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/phoenix_dcn314_handover_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5577,6 +5791,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_display_timing.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_display_lifecycle.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5926,6 +6145,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_phoenix_dcn314_ext.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_phoenix_dcn314_m6a.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -6071,6 +6295,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_sensor_snapshot.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_set_timings.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -6097,6 +6326,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_submit_watchdog.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_synthetic_adapter.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_telemetry_escape.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -6226,6 +6465,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/sensor_cache_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/sensor_layout_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/set_timings_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -6257,6 +6506,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/submit_watchdog_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/synthetic_adapter_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/telemetry_escape_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -9006,7 +9265,22 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/state/dword_keys.generated.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/state/dword_keys_check.generated.inc": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/state/history/02c7eed429a46a20825918b23c7adc364f5748f57bacc97b342bfac60d961860.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/state/history/10a842d7bc8cc70f80a65bbb4583ea2dc60e72395444b997d1eae76e85688e3c.json": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -9126,6 +9400,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/state/service_names_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/state/service_resolve.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/state/service_root_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -9227,6 +9511,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/tpm/core/espstate.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/core/log_stream.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/core/log_stream.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -9362,6 +9656,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/tpm/test/espstate_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/tpm/test/log_stream_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -10185,6 +10484,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/d3d12/engine-ddi/tests/init-queue-test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/d3d12/engine-ddi/tests/markers-test.cpp": {
    "state": "tracked",
    "class": "ours",
@@ -10221,6 +10525,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/engine-ddi/tests/replay-test.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/shadow-primary-test.cpp": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -10540,6 +10849,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/d3d12/lookup-test.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/d3d12/memory-policy-test.cpp": {
    "state": "tracked",
    "class": "ours",
@@ -10616,6 +10930,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/present-copy.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/present-entry-test.cpp": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -10726,6 +11045,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/sm610-agility621.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/srw-lock.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -11126,6 +11450,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/dxvk/ddi-unexpected.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/dxvk/ddi-vblank-pacer-test.cpp": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -11632,16 +11961,6 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/mft-h264/src/h264_syntax.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/umd/mft-h264/src/h264_tables.cpp": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/umd/mft-h264/src/h264_tables.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -20666,6 +20985,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/build/d3d12-build.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/build/dxvk-configs.json": {
    "state": "tracked",
    "class": "ours",
@@ -20722,6 +21046,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/build/run-radv-meson-tests.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-d3d12-build.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -20842,6 +21171,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/build/test-umd-surface-allocation.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/build/test-umd-vblank-pacer.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22089,6 +22423,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/packagecheck/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/packagecheck/family_functions.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -23405,6 +23744,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/test-dryrun.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/test-efi-board.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -24750,6 +25094,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/test/EfiStageTests.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/test/FamilyFunctionTests.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -27735,12 +28084,37 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/d3d9probe/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/WpfWindow.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/d3d9probe/build.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
   },
   "tools/win/d3d9probe/d3d9probe.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/test_wpf62.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/va-pressure.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/d3d9probe/wpf62.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -30370,6 +30744,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/log_summary_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_log_summary.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/paging_submit_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -30386,6 +30770,536 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/test_host_suite_coverage.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "docs/design/h264-compute-decoder.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/dxvk/ddi-video-decode-caps.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/dxvk/ddi-video-decode-compute.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/dxvk/ddi-video-decode-compute.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/dxvk/ddi-video-decode.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/dxvk/ddi-video-decode.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/build.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/avx2_kernels.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/avx2_kernels.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/cpu_store.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/cpu_store.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/row_pipeline.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/row_pipeline.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/row_reconstructor.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/cpu/row_reconstructor.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/dxva/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/dxva/frame_decoder.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/dxva/frame_decoder.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/dxva/picture_params.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/dxva/picture_params.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/d3d11_executor.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/d3d11_executor.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/dec_constants.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/decoder.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/decoder.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/export_pass.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/export_pass.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/pass_runner.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/pass_runner.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/passes.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/passes.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/picture_store.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/picture_store.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/raw_buffer.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/cs_deblock.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/cs_export.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/cs_inter.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/cs_intra.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/cs_upload_export.hlsl": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/dec_constants.hlsli": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/gen/cs_deblock.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/gen/cs_export.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/gen/cs_inter.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/gen/cs_intra.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/shaders/gen/cs_upload_export.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/upload_export.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/gpu/upload_export.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/reference/reconstruct.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/reference/reconstruct.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/bitreader.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/bitreader.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/cabac_reader.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/cabac_reader.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/cavlc.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/cavlc.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/cavlc_reader.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/cavlc_reader.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/entropy.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/params.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/picture_decoder.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/picture_decoder.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/records.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/ref_lists.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/ref_lists.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/row_syntax.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/scaling.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/scaling.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/slice_header.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/syntax/slice_header.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/cpu_gate.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/decoder_bounds.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/dxva_frames.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/dxva_frames.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/fuzz_corrupt.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/gpu_gate.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/gpu_gate.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/h264dec_host.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/host_model.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/host_model.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/nv12_target.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/submit_gate.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/PROVENANCE.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/cabac_tables.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/cabac_tables.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/compute_schedule.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/h264_intra.hlsli": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/h264_norm.hlsli": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/h264_tables.cpp": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264/h264_tables.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_route_alloc.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_route_alloc_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_route_alloc.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/display_phoenix_multipath.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_dual.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_dual.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_dual_kmd.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_dual_pipe_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_dual_real_wiring_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dual_pipe.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dual_real_wiring.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_dual_kmd_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dual_kmd.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/h264-decode/tests/upload_export_gate.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

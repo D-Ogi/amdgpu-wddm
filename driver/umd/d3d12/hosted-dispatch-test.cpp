@@ -1309,6 +1309,283 @@ int main(){
    assert(hd.discard_metadata()==0);
   }
  }
+ // Private internal queue context (queue == nullptr, bit-31 token): SubmitCommand invokes hooks_.order
+ // strictly before pfnSubmitCommandCb and aborts without calling pfnSubmitCommandCb if hooks_.order fails.
+ {
+  struct IqState {
+   std::vector<int> events; // 1 = hooks_.order, 2 = pfnSubmitCommandCb
+   HANDLE created_ctx{};
+   HANDLE ordered_ctx{};
+   HANDLE submitted_ctx{};
+   HRESULT order_hr{S_OK};
+   UINT64 next_fence{41};
+  } st;
+  struct IqCb {
+   static HRESULT APIENTRY create_ctx(HANDLE h,D3DDDICB_CREATECONTEXTVIRTUAL* a){
+    auto* s=static_cast<IqState*>(h);
+    s->created_ctx=reinterpret_cast<HANDLE>(uintptr_t{0x7701});
+    a->hContext=s->created_ctx;
+    return S_OK;
+   }
+   static HRESULT APIENTRY destroy_ctx(HANDLE,const D3DDDICB_DESTROYCONTEXT*){return S_OK;}
+   static HRESULT APIENTRY submit_cmd(HANDLE h,const D3DDDICB_SUBMITCOMMAND* a){
+    auto* s=static_cast<IqState*>(h);
+    s->events.push_back(2);
+    s->submitted_ctx=a->BroadcastContext[0];
+    return S_OK;
+   }
+  };
+  D3DDDI_DEVICECALLBACKS iqkt{};
+  iqkt.pfnCreateContextVirtualCb=&IqCb::create_ctx;
+  iqkt.pfnDestroyContextCb=&IqCb::destroy_ctx;
+  iqkt.pfnSubmitCommandCb=&IqCb::submit_cmd;
+  native12::HostedDispatchHooks hooks{};
+  hooks.userdata=&st;
+  hooks.order=[](void* u,HANDLE ctx,UINT64* synced) noexcept -> HRESULT {
+   auto* s=static_cast<IqState*>(u);
+   s->events.push_back(1);
+   s->ordered_ctx=ctx;
+   if(SUCCEEDED(s->order_hr) && synced)*synced=++s->next_fence;
+   return s->order_hr;
+  };
+  D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 user{};
+  D3D12DDI_HRTDEVICE rt{&st};
+  bc250::umd::RuntimeDomain dom;
+  native12::HostedDispatch hd(dom,0,rt,user,iqkt,hooks);
+  auto iqhost=host_of(hd);
+  auto iqcall=[&](uint32_t op,void* a){return iqhost.dispatch(iqhost.userdata,op,a);};
+  {
+   bc250::umd::RuntimeDomain::Scope iqscope(dom);
+   D3DKMT_CREATECONTEXTVIRTUAL cc{};
+   bc250_host_queue_context create_wrap{nullptr,&cc};
+   assert(iqcall(BC250_HOST_CREATE_QUEUE_CONTEXT,&create_wrap)==0);
+   assert((cc.hContext & 0x80000000u)!=0u);
+   D3DKMT_SUBMITCOMMAND sb{};sb.BroadcastContextCount=1;sb.BroadcastContext[0]=cc.hContext;
+   assert(iqcall(BC250_HOST_SubmitCommand,&sb)==0);
+   assert(st.events.size()==2 && st.events[0]==1 && st.events[1]==2);
+   assert(st.ordered_ctx==st.created_ctx && st.submitted_ctx==st.created_ctx);
+   // Failing hooks_.order must abort before pfnSubmitCommandCb.
+   st.events.clear();
+   st.order_hr=E_OUTOFMEMORY;
+   assert(iqcall(BC250_HOST_SubmitCommand,&sb)<0);
+   assert(st.events.size()==1 && st.events[0]==1);
+   D3DKMT_DESTROYCONTEXT dc{};dc.hContext=cc.hContext;
+   bc250_host_queue_context destroy_wrap{nullptr,&dc};
+   assert(iqcall(BC250_HOST_DESTROY_QUEUE_CONTEXT,&destroy_wrap)==0);
+   assert(hd.discard_metadata()==0);
+  }
+ }
+ // Tagged allocation hash-bucket index: O(bucket) queries across 512+ untagged allocations, hash collisions,
+ // direct tag-to-tag retag, idempotency, in-flight busy/freeing exclusion, lost retry, and discard_metadata cleanup.
+ {
+  struct TagState {
+   std::atomic<uint32_t> next_handle{0x50000u};
+   std::atomic<UINT64> next_va{UINT64_C(0x40000000)};
+   std::atomic<bool> fail_dealloc{false};
+   std::atomic<bool> block_free{false};
+   std::atomic<bool> in_free{false};
+  } st;
+  struct TagCb {
+   static HRESULT APIENTRY alloc(D3D12DDI_HRTDEVICE rt,D3D12DDICB_ALLOCATE_0022* a){
+    auto* s=static_cast<TagState*>(rt.handle);
+    a->pAllocationInfo->hAllocation=s->next_handle.fetch_add(1u,std::memory_order_relaxed);
+    return S_OK;
+   }
+   static HRESULT APIENTRY dealloc(D3D12DDI_HRTDEVICE rt,const D3D12DDICB_DEALLOCATE_0022*){
+    auto* s=static_cast<TagState*>(rt.handle);
+    return s->fail_dealloc.load(std::memory_order_acquire)?E_FAIL:S_OK;
+   }
+   static HRESULT APIENTRY create_paging(HANDLE,D3DDDICB_CREATEPAGINGQUEUE* a){
+    a->hPagingQueue=0x6001u;a->hSyncObject=0x6002u;
+    static UINT64 pfence=0;a->FenceValueCPUVirtualAddress=&pfence;return S_OK;
+   }
+   static HRESULT APIENTRY destroy_paging(HANDLE,const D3DDDI_DESTROYPAGINGQUEUE*){return S_OK;}
+   static HRESULT APIENTRY map_va(HANDLE h,D3DDDI_MAPGPUVIRTUALADDRESS* a){
+    auto* s=static_cast<TagState*>(h);
+    const UINT64 bytes=a->SizeInPages*4096ULL;
+    a->VirtualAddress=s->next_va.fetch_add((bytes+65535ULL)&~65535ULL,std::memory_order_relaxed);
+    return S_OK;
+   }
+   static HRESULT APIENTRY free_va(HANDLE h,const D3DDDICB_FREEGPUVIRTUALADDRESS*){
+    auto* s=static_cast<TagState*>(h);
+    if(s->block_free.load(std::memory_order_acquire)){
+     s->in_free.store(true,std::memory_order_release);
+     while(s->block_free.load(std::memory_order_acquire))SwitchToThread();
+    }
+    return S_OK;
+   }
+  };
+  D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 user{};
+  user.pfnAllocateCb=&TagCb::alloc;
+  user.pfnDeallocateCb=&TagCb::dealloc;
+  D3DDDI_DEVICECALLBACKS tkt{};
+  tkt.pfnCreatePagingQueueCb=&TagCb::create_paging;
+  tkt.pfnDestroyPagingQueueCb=&TagCb::destroy_paging;
+  tkt.pfnMapGpuVirtualAddressCb=&TagCb::map_va;
+  tkt.pfnFreeGpuVirtualAddressCb=&TagCb::free_va;
+  D3D12DDI_HRTDEVICE rt{&st};
+  bc250::umd::RuntimeDomain dom;
+  native12::HostedDispatch hd(dom,0,rt,user,tkt);
+  auto thost=host_of(hd);
+  auto tcall=[&](uint32_t op,void* a){return thost.dispatch(thost.userdata,op,a);};
+  auto make_bo=[&](UINT64 pages,D3DKMT_HANDLE& h,UINT64& va){
+   D3DDDI_ALLOCATIONINFO2 ainfo{};
+   D3DKMT_CREATEALLOCATION ca{};ca.NumAllocations=1;ca.pAllocationInfo2=&ainfo;
+   assert(tcall(BC250_HOST_CreateAllocation2,&ca)==0 && ainfo.hAllocation!=0);
+   D3DDDI_MAPGPUVIRTUALADDRESS mv{};mv.hPagingQueue=0x6001u;mv.hAllocation=ainfo.hAllocation;mv.SizeInPages=pages;
+   assert(tcall(BC250_HOST_MapGpuVirtualAddress,&mv)==0 && mv.VirtualAddress!=0);
+   h=ainfo.hAllocation;va=mv.VirtualAddress;
+  };
+  auto free_bo=[&](D3DKMT_HANDLE h){
+   D3DKMT_DESTROYALLOCATION2 da{};da.AllocationCount=1;da.phAllocationList=&h;
+   assert(tcall(BC250_HOST_DestroyAllocation2,&da)==0);
+  };
+  {
+   bc250::umd::RuntimeDomain::Scope sc(dom);
+   bc250_host_paging pg{};
+   assert(tcall(BC250_HOST_CREATE_PAGING,&pg)==0);
+
+   // 512 untagged allocations + 32 unrelated tagged allocations + 3 target tag + 2 same-bucket colliding tags.
+   constexpr uint32_t kUntagged=512u;
+   std::vector<D3DKMT_HANDLE> untagged(kUntagged,0u);
+   for(uint32_t i=0;i<kUntagged;++i){UINT64 va=0;make_bo(1,untagged[i],va);}
+   std::vector<D3DKMT_HANDLE> other(32u,0u);
+   for(uint32_t i=0;i<32u;++i){
+    native12::HostedDispatch::AllocationTagScope ts(hd,i+1u);
+    UINT64 va=0;make_bo(1,other[i],va);
+   }
+   constexpr uint32_t kTarget=101u;
+   constexpr uint32_t kCollide1=0x00000164u;   // (0x64 ^ 0x01) & 0xFF == 101
+   constexpr uint32_t kCollide2=0x00010165u;   // (0x65 ^ 0x01 ^ 0x01) & 0xFF == 101
+   D3DKMT_HANDLE t_h[3]{};UINT64 t_va[3]{};
+   {
+    native12::HostedDispatch::AllocationTagScope ts(hd,kTarget);
+    for(int i=0;i<3;++i)make_bo(4,t_h[i],t_va[i]);
+   }
+   D3DKMT_HANDLE c1_h=0,c2_h=0;UINT64 c1_va=0,c2_va=0;
+   {native12::HostedDispatch::AllocationTagScope ts(hd,kCollide1);make_bo(2,c1_h,c1_va);}
+   {native12::HostedDispatch::AllocationTagScope ts(hd,kCollide2);make_bo(2,c2_h,c2_va);}
+
+   native12::HostedDispatch::CapturedAllocation out[8]{};
+   const uint32_t n_target=hd.query_tagged_allocations(kTarget,out,8);
+   const uint64_t visited_target=hd.last_tagged_query_visited();
+   std::printf("tagged-index probe: target_count=%u visited=%llu untagged=%u\n",
+               n_target,static_cast<unsigned long long>(visited_target),kUntagged);
+   std::fflush(stdout);
+   assert(n_target==3);
+   assert(visited_target<=8u); // O(bucket_size): 3 target + 2 colliding == 5; never scans 512 untagged.
+   assert(hd.query_tagged_allocations(kCollide1,out,8)==1 && out[0].handle==c1_h && hd.last_tagged_query_visited()<=8u);
+   assert(hd.query_tagged_allocations(kCollide2,out,8)==1 && out[0].handle==c2_h && hd.last_tagged_query_visited()<=8u);
+   assert(hd.query_tagged_allocations(999u,out,8)==0 && hd.last_tagged_query_visited()==0u);
+   assert(hd.query_tagged_allocations(0u,out,8)==0 && hd.last_tagged_query_visited()==0u);
+
+#ifdef BC250_HOST_RETAG_ALLOCATION
+   // Direct tag-to-tag RETAG_ACQUIRE (kTarget -> 555u), idempotent same-tag retag, and RETAG_RELEASE -> 0.
+   {
+    native12::HostedDispatch::AllocationTagScope ts(hd,555u);
+    bc250_host_retag req{BC250_HOST_RETAG_STYPE,sizeof(req),t_h[0],BC250_HOST_RETAG_ACQUIRE};
+    assert(tcall(BC250_HOST_RETAG_ALLOCATION,&req)==0);
+    assert(tcall(BC250_HOST_RETAG_ALLOCATION,&req)==0); // idempotent
+   }
+   assert(hd.query_tagged_allocations(kTarget,out,8)==2);
+   assert(hd.query_tagged_allocations(555u,out,8)==1 && out[0].handle==t_h[0] && hd.last_tagged_query_visited()==1u);
+   {
+    bc250_host_retag rel{BC250_HOST_RETAG_STYPE,sizeof(rel),t_h[0],BC250_HOST_RETAG_RELEASE};
+    assert(tcall(BC250_HOST_RETAG_ALLOCATION,&rel)==0);
+    assert(tcall(BC250_HOST_RETAG_ALLOCATION,&rel)==0); // idempotent on untagged
+   }
+   assert(hd.query_tagged_allocations(555u,out,8)==0 && hd.last_tagged_query_visited()==0u);
+   // Promote an untagged BO into kTarget via RETAG_ACQUIRE.
+   {
+    native12::HostedDispatch::AllocationTagScope ts(hd,kTarget);
+    bc250_host_retag acq{BC250_HOST_RETAG_STYPE,sizeof(acq),t_h[0],BC250_HOST_RETAG_ACQUIRE};
+    assert(tcall(BC250_HOST_RETAG_ALLOCATION,&acq)==0);
+   }
+   assert(hd.query_tagged_allocations(kTarget,out,8)==3);
+#endif
+
+   // Unlinking a colliding record must preserve the other records in the shared hash bucket.
+   free_bo(c1_h);c1_h=0;
+   assert(hd.query_tagged_allocations(kCollide1,out,8)==0);
+   assert(hd.query_tagged_allocations(kCollide2,out,8)==1 && out[0].handle==c2_h);
+   assert(hd.query_tagged_allocations(kTarget,out,8)==3);
+
+   // Refused DestroyAllocation2 sets lost=true -> excluded; retry succeeds and unlinks cleanly.
+   st.fail_dealloc.store(true,std::memory_order_release);
+   {
+    D3DKMT_DESTROYALLOCATION2 da{};da.AllocationCount=1;da.phAllocationList=&t_h[2];
+    assert(tcall(BC250_HOST_DestroyAllocation2,&da)<0);
+   }
+   st.fail_dealloc.store(false,std::memory_order_release);
+   assert(hd.query_tagged_allocations(kTarget,out,8)==2);
+   free_bo(t_h[2]);t_h[2]=0;
+   assert(hd.query_tagged_allocations(kTarget,out,8)==2);
+
+   // In-flight FreeGpuVirtualAddress sets busy=freeing=true -> excluded while callback runs, restored afterwards.
+   st.block_free.store(true,std::memory_order_release);
+   std::thread freezer([&]{
+    bc250::umd::RuntimeDomain::Scope ws(dom);
+    D3DKMT_FREEGPUVIRTUALADDRESS fg{};fg.BaseAddress=t_va[1];fg.Size=4*4096ULL;
+    assert(tcall(BC250_HOST_FreeGpuVirtualAddress,&fg)==0);
+   });
+   while(!st.in_free.load(std::memory_order_acquire))SwitchToThread();
+   assert(hd.query_tagged_allocations(kTarget,out,8)==1 && out[0].handle==t_h[0]);
+   st.block_free.store(false,std::memory_order_release);
+   freezer.join();
+   assert(hd.query_tagged_allocations(kTarget,out,8)==2);
+
+   // Concurrent SrwShared readers alongside a create/retag/destroy writer on the same tag bucket.
+   {
+    std::atomic<bool> stop{false};
+    auto reader=[&]{
+     native12::HostedDispatch::CapturedAllocation rbuf[8]{};
+     while(!stop.load(std::memory_order_acquire)){
+      const uint32_t c=hd.query_tagged_allocations(kTarget,rbuf,8);
+      assert(c>=2u && c<=4u);
+     }
+    };
+    std::thread r1(reader),r2(reader);
+    for(int iter=0;iter<200;++iter){
+     D3DKMT_HANDLE th=0;UINT64 tva=0;
+     {native12::HostedDispatch::AllocationTagScope ts(hd,kTarget);make_bo(1,th,tva);}
+#ifdef BC250_HOST_RETAG_ALLOCATION
+     bc250_host_retag rel{BC250_HOST_RETAG_STYPE,sizeof(rel),th,BC250_HOST_RETAG_RELEASE};
+     assert(tcall(BC250_HOST_RETAG_ALLOCATION,&rel)==0);
+     {
+      native12::HostedDispatch::AllocationTagScope ts(hd,kTarget);
+      bc250_host_retag acq{BC250_HOST_RETAG_STYPE,sizeof(acq),th,BC250_HOST_RETAG_ACQUIRE};
+      assert(tcall(BC250_HOST_RETAG_ALLOCATION,&acq)==0);
+     }
+#endif
+     free_bo(th);
+    }
+    stop.store(true,std::memory_order_release);
+    r1.join();r2.join();
+    assert(hd.query_tagged_allocations(kTarget,out,8)==2);
+   }
+
+   free_bo(t_h[0]);free_bo(t_h[1]);free_bo(c2_h);
+   for(auto h:other)free_bo(h);
+   for(auto h:untagged)free_bo(h);
+   assert(hd.query_tagged_allocations(kTarget,out,8)==0 && hd.last_tagged_query_visited()==0u);
+   assert(tcall(BC250_HOST_DESTROY_PAGING,&pg)==0);
+   assert(hd.discard_metadata()==0);
+  }
+  // discard_metadata zeroes tag_buckets_ even when tagged allocations remain unresolved.
+  {
+   native12::HostedDispatch hd2(dom,0,rt,user,tkt);
+   auto host2=host_of(hd2);
+   bc250::umd::RuntimeDomain::Scope sc(dom);
+   native12::HostedDispatch::AllocationTagScope ts(hd2,777u);
+   D3DDDI_ALLOCATIONINFO2 ainfo2{};
+   D3DKMT_CREATEALLOCATION ca{};ca.NumAllocations=1;ca.pAllocationInfo2=&ainfo2;
+   assert(host2.dispatch(host2.userdata,BC250_HOST_CreateAllocation2,&ca)==0);
+   native12::HostedDispatch::CapturedAllocation out[2]{};
+   assert(hd2.query_tagged_allocations(777u,out,2)==1);
+   assert(hd2.discard_metadata()==1);
+   assert(hd2.query_tagged_allocations(777u,out,2)==0 && hd2.last_tagged_query_visited()==0u);
+  }
+ }
  std::puts("PASS hosted dispatch: BD-179 adapter check, native allocation/paging/VA/lock, pending residency, internal full-width context token, "
            "cleanup retries, destroy of a mapped allocation with its retry and the lost range of a refused one, scope, "
            "loss, a fence at UINT64_MAX that proves no retirement, address reuse inside a free and inside a destroy, "

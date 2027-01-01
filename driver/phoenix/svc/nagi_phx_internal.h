@@ -30,6 +30,7 @@
 #include "vcn_v4_0.h"
 #include "vcn_v2_0.h"
 #include "amdgpu_smu.h"
+#include "dmub_srv.h"
 
 #define NAGI_PHX_ADAPTER_MAGIC 0x4E504858u /* "NPHX" */
 #define NAGI_PHX_MAX_TRACKED_BOS 64u
@@ -185,7 +186,8 @@ struct NagiPhxAdapter {
     uint32_t               cg_pg_substage_mask;
     uint32_t               smu_metrics_log_count;
     uint32_t               smu_dpm_clocks_logged;
-    uint32_t               gfx_floor_min, gfx_floor_max;
+    uint64_t               smu_raw_dump_last_ns;
+    uint32_t               smu_raw_dump_seq;
 
     /* Per-adapter counters and pools (zero cross-adapter globals). */
     uint32_t               active_allocs;
@@ -310,6 +312,22 @@ struct NagiPhxAdapter {
     /* Wrapped MMHUB ops enforcing pre-hub GART recovery refusal without modifying gmc_v11_0.c. */
     struct amdgpu_mmhub_funcs        mmhub_funcs_wrapped;
     const struct amdgpu_mmhub_funcs *mmhub_funcs_orig;
+
+    /* Per-adapter DCN 3.1.4 DMUB service state (off-stack, zero globals). */
+    struct dmub_srv                  dmub_srv;
+    struct dmub_srv_region_info      dmub_region_info;
+    struct dmub_srv_fb_info          dmub_fb_info;
+    const struct firmware           *dmub_fw;
+    struct amdgpu_bo                *dmub_bo;
+    uint64_t                         dmub_bo_mc_addr;
+    void                            *dmub_bo_cpu_va;
+    uint32_t                         dmub_bo_size;
+    uint32_t                         dmub_vbios_bytes;
+    uint32_t                         dmub_fw_version;
+    bool                             dmub_srv_sw_init;
+    bool                             dmub_hw_started;
+    bool                             dmub_bo_quarantined;
+    uint8_t                          dmub_pad[1];
 
     /* Per-adapter scratch for emit_fence sequence-flicker verification (zero globals, zero stack). */
     struct amdgpu_ring_funcs         c346_ring_funcs;
@@ -535,6 +553,8 @@ int  nagi_phx_mes_reg_write_reg_wait(struct amdgpu_device *adev,
                                      uint32_t ref, uint32_t mask,
                                      uint32_t xcc_id);
 void nagi_phx_gfx_rlc_fini(struct amdgpu_device *adev);
+int  nagi_phx_dmub_hw_fini(NagiPhxAdapter *a, bool hw_access_lost);
+void nagi_phx_dmub_destroy(NagiPhxAdapter *a);
 
 /* Internal string/format helpers (freestanding, zero CRT dependency). */
 size_t nagi_phx_strlen(const char *s);

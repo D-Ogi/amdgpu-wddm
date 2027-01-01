@@ -1,7 +1,7 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory=$true)][string]$Root, [Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('', 'layer-order', 'chroma-bytes', 'skip-layout', 'skip-color', 'skip-dml', 'describe-ready', 'describe-nv12-storage', 'describe-rgb-span', 'caps-nv12', 'caps-nv12-scale', 'caps-pipes', 'caps-src-width', 'filter-swapped', 'plan-overlap', 'timing-overlap', 'all')][string]$Mutation='')
+      [ValidateSet('', 'layer-order', 'chroma-bytes', 'skip-layout', 'skip-color', 'skip-dml', 'describe-ready', 'describe-nv12-storage', 'describe-rgb-span', 'caps-nv12', 'caps-nv12-scale', 'caps-pipes', 'caps-src-width', 'filter-swapped', 'plan-overlap', 'timing-overlap', 'source-zero-only', 'source-exceeds-tg', 'all')][string]$Mutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot\..\..\..").Path
 $cc=Join-Path $Root 'toolchain\llvm-23.1.4-win64\bin\clang-cl.exe'
@@ -29,6 +29,8 @@ $mutations=@{
  'plan-overlap'=@('        Overlaps(Plan,sizeof(*Plan),in.Plane,2u * sizeof(*in.Plane)) ||', '')
  'timing-overlap'=@('        Overlaps(Plan,sizeof(*Plan),in.Timing,sizeof(*in.Timing)) ||', '')
  'skip-dml'=@('if (Bc250Dml201PlanGroup(in.Timing,dml,2,Workspace,WorkspaceBytes,&Plan->Dml) != BC250_DML201_OK) goto refused;', '(void)Bc250Dml201PlanGroup(in.Timing,dml,2,Workspace,WorkspaceBytes,&Plan->Dml);')
+ 'source-zero-only'=@('unsigned limit = SourceCount ? SourceCount : 1u;', 'unsigned limit = ((void)SourceCount, 1u);')
+ 'source-exceeds-tg'=@('if (limit > Caps->TimingGenerators) limit = Caps->TimingGenerators;', '(void)Caps;')
 }
 $names=if($Mutation -eq 'all'){@($mutations.Keys)}elseif($Mutation){@($Mutation)}else{@('tree')}
 foreach($name in $names){

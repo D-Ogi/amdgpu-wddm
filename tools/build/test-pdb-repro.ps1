@@ -64,7 +64,7 @@ try {
 
 # The recipes use the helper with relative paths.
 $dxvk = [IO.File]::ReadAllText("$repo\tools\build\build-umd-dxvk.ps1")
-Assert ($dxvk.Contains('$repro=Get-Bc250ReproducibleFlags $Compiler') -and $dxvk.Contains('@($repro.Compile) @flavourDefine @includes /LD /Foobj\ /Fe:amdgpu_wddm_d3d11.dll') -and
+Assert ($dxvk.Contains('$repro=Get-Bc250ReproducibleFlags $Compiler') -and $dxvk.Contains('@($repro.Compile) @flavourDefine @includes @($h264Decode.Includes) /LD /Foobj\ /Fe:amdgpu_wddm_d3d11.dll') -and
         $dxvk.Contains("@(`$repro.Link) '/PDBALTPATH:%_PDB%' '/DEF:obj\amdgpu_wddm_d3d11.def'")) 'build-umd-dxvk.ps1 uses the helper, obj\ and a relative .def'
 $control = [IO.File]::ReadAllText("$repo\tools\win\amdgpu_wddm_control\build.ps1")
 Assert ($control.Contains("(Get-Bc250ReproducibleFlags 'clang-cl').Compile") -and $control.Contains('$clangLink = @((Get-Bc250ReproducibleFlags $Compiler).Link)') -and

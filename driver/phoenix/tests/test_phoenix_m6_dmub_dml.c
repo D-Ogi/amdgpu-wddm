@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "nagi_phoenix_api.h"
 #include "nagi_phx_dcn314_api.h"
 
 #define TEST_DMUB_FW_META_MAGIC 0x444D5542u
@@ -312,6 +313,70 @@ static void test_dmub_state_classifier(void)
           "DMUB_STATE_BUS_FAULT_ALL_ONES_UNINIT");
 }
 
+static void test_dmub_vbios_encoders(void)
+{
+    uint8_t cmd[NAGI_PHX_DMUB_RB_CMD_SIZE];
+    NagiPhxDmubDigxEncoderCmd digx;
+    NagiPhxDmubDig1TransmitterCmd tx;
+    NagiPhxDmubSetPixelClockCmd pclk;
+
+    memset(&digx, 0, sizeof(digx));
+    digx.dig_id = 1u;
+    digx.action = 0x0Fu;
+    digx.lane_num = 4u;
+    digx.pclk_10khz = 14850u;
+    CHECK(nagi_phx_dmub_encode_digx_encoder(&digx, cmd) == 0 &&
+          cmd[0] == NAGI_PHX_DMUB_CMD_VBIOS &&
+          cmd[1] == NAGI_PHX_DMUB_VBIOS_DIGX_ENCODER_CONTROL &&
+          cmd[4] == 1u && cmd[7] == 4u,
+          "DMUB_VBIOS_ENCODE_DIGX_PASS");
+
+    memset(&tx, 0, sizeof(tx));
+    tx.phy_id = 1u;
+    tx.action = 1u;
+    tx.lane_num = 4u;
+    CHECK(nagi_phx_dmub_encode_dig1_transmitter(&tx, cmd) == 0 &&
+          cmd[0] == NAGI_PHX_DMUB_CMD_VBIOS &&
+          cmd[1] == NAGI_PHX_DMUB_VBIOS_DIG1_TRANSMITTER_CONTROL &&
+          cmd[4] == 1u && cmd[7] == 4u,
+          "DMUB_VBIOS_ENCODE_DIG1_TX_PASS");
+
+    memset(&pclk, 0, sizeof(pclk));
+    pclk.pixclk_100hz = 1485000u;
+    pclk.crtc_id = 1u;
+    CHECK(nagi_phx_dmub_encode_set_pixel_clock(&pclk, cmd) == 0 &&
+          cmd[0] == NAGI_PHX_DMUB_CMD_VBIOS &&
+          cmd[1] == NAGI_PHX_DMUB_VBIOS_SET_PIXEL_CLOCK &&
+          cmd[12] == 1u,
+          "DMUB_VBIOS_ENCODE_SET_PCLK_PASS");
+
+    CHECK(nagi_phx_dmub_encode_query_dp_alt(2u, cmd) == 0 &&
+          cmd[0] == NAGI_PHX_DMUB_CMD_VBIOS &&
+          cmd[1] == NAGI_PHX_DMUB_VBIOS_TRANSMITTER_QUERY_DP_ALT &&
+          cmd[4] == 2u,
+          "DMUB_VBIOS_ENCODE_QUERY_DP_ALT_PASS");
+
+    {
+        NagiPhxDmubNotifyClocksCmd nclk;
+        NagiPhxDmubInbox1 r;
+        memset(&nclk, 0, sizeof(nclk));
+        nclk.dispclk_khz = 720000u;
+        nclk.dppclk_khz = 709000u;
+        nclk.dcfclk_khz = 400000u;
+        CHECK(nagi_phx_dmub_encode_clk_mgr_notify_clocks(&nclk, cmd) == 0 &&
+              cmd[0] == NAGI_PHX_DMUB_CMD_CLK_MGR &&
+              cmd[1] == NAGI_PHX_DMUB_CLK_MGR_NOTIFY_CLOCKS,
+              "DMUB_CLK_MGR_ENCODE_NOTIFY_CLOCKS_PASS");
+
+        memset(&r, 0, sizeof(r));
+        r.dmcub_inbox1_base = 0x64000000u;
+        r.cw4_base_29 = 0x04000000u;
+        r.initialized = 1u;
+        CHECK(nagi_phx_dmub_inbox1_mc_addr(0xF400000000ULL, &r) == 0xF400000000ULL,
+              "DMUB_INBOX1_MC_ADDR_EXACT_PASS");
+    }
+}
+
 static void test_rx_reject(void *ws, size_t size, const NagiPhxDmlModeIn *mode)
 {
     NagiPhxDmlModeOut out, empty;
@@ -363,8 +428,10 @@ static void test_rx_panel(void *ws, size_t size, uint32_t vtotal, uint32_t vstar
     mode.rotation_deg = 90u;
     mode.pitch_pixels = 2560u;
     rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &out, &regs);
+    printf("  INFO: rx_90 (vtotal=%u): disp=%u dcf=%u dpp=%u\n",
+           vtotal, out.dispclk_khz, out.dcfclk_khz, out.dppclk_khz);
     CHECK(rc == 0 && out.supported && regs.min_ttu_vblank, "DML314_RX_90");
-    CHECK(out.dispclk_khz == 715600u && out.dppclk_khz == 708515u &&
+    CHECK(out.dispclk_khz == 738462u && out.dppclk_khz == 709502u &&
           out.dcfclk_khz == 400000u, "DML314_RX_CLOCKS");
     rc = nagi_phx_dml314_model_rotated_rx(ws, size, &mode, 24000u, &check, NULL);
     CHECK(rc == 0 && !memcmp(&out, &check, sizeof(out)), "DML314_RX_VALIDATE");
@@ -459,6 +526,11 @@ static void test_dml314_modes_and_isolation(void)
     printf("  INFO: 144Hz (1820x2690@704990kHz): sup=%u vl=%u disp=%u dcf=%u dpp=%u margin=%uus\n",
            out_144.supported, out_144.voltage_level, out_144.dispclk_khz,
            out_144.dcfclk_khz, out_144.dppclk_khz, out_144.vactive_margin_us);
+    /* DFS-rounded calculated clocks for 704990 kHz at VCO 2400 MHz:
+     * DISPCLK_calculated = 9600 / floor(9600 / (704.99 * 1.005 * 1.01)) = 738462 kHz,
+     * DPPCLK_calculated  = 738461.538 * ceil(708.51495 * 255 / 738.461538) / 255 = 709502 kHz. */
+    CHECK(out_144.dispclk_khz >= 738462u && out_144.dppclk_khz >= 709502u,
+          "DML314_1PIPE_144HZ_EXPORTS_CALC_CLOCKS");
 
     /* L1 Regression: zero blank_start/blank_end triggers OTG fallback and matches explicit OTG mode. */
     m_144_fallback = m_144;
@@ -490,6 +562,10 @@ static void test_dml314_modes_and_isolation(void)
     printf("  INFO:  60Hz (1968x2850@336530kHz): sup=%u vl=%u disp=%u dcf=%u dpp=%u margin=%uus\n",
            out_60_edid.supported, out_60_edid.voltage_level, out_60_edid.dispclk_khz,
            out_60_edid.dcfclk_khz, out_60_edid.dppclk_khz, out_60_edid.vactive_margin_us);
+    /* DFS-rounded calculated clocks for 336530 kHz at VCO 2400 MHz:
+     * DISPCLK_calculated = 9600 / 28 = 342857 kHz, DPPCLK_calculated = 338824 kHz. */
+    CHECK(out_60_edid.dispclk_khz >= 342857u && out_60_edid.dppclk_khz >= 338824u,
+          "DML314_1PIPE_60HZ_EDID_EXPORTS_CALC_CLOCKS");
 
     /* Negative: undersized pitch (< h_active). */
     m_bad = m_144;
@@ -703,10 +779,448 @@ static void test_dml314_modes_and_isolation(void)
                                                   &out_mode_bad, &regs_bad) < 0,
                   "DML314_VBLANK_START_GT_VTOTAL_REJECTED");
         }
+
+        /* 2-pipe DCN 3.1.4 validation & RQ/DLG/TTU: Legion Go eDP + 2560x1440@60 external DP
+         * across fixed DET0 = 3 (192 KiB), DET0 = 5 (320 KiB), and DET0 = 6 (384 KiB). */
+        {
+            static const uint32_t det_cases[3] = { 192u, 320u, 384u };
+            NagiPhxDmlModeIn ext_2560 = {0};
+            NagiPhxDmlPipesIn pin;
+            NagiPhxDmlPipesOut pout, pout_val, pout_bad;
+            NagiPhxDmlRqDlgTtu regs2[NAGI_PHX_DML_MAX_PIPES];
+            uint32_t k;
+
+            ext_2560.h_active = 2560u;
+            ext_2560.v_active = 1440u;
+            ext_2560.h_total = 2720u;
+            ext_2560.v_total = 1481u;
+            ext_2560.h_blank_end = 112u;
+            ext_2560.h_blank_start = 2672u;
+            ext_2560.v_blank_end = 38u;
+            ext_2560.v_blank_start = 1478u;
+            ext_2560.h_sync_width = 32u;
+            ext_2560.v_sync_width = 5u;
+            ext_2560.pixel_clock_khz = 241500u;
+            ext_2560.pitch_pixels = 2560u;
+            ext_2560.bpp = 32u;
+            ext_2560.rotation_deg = 0u;
+            ext_2560.dram_channels = 4u;
+            ext_2560.dram_width_bits = 32u;
+            ext_2560.output_type = NAGI_PHX_DML_OUT_DP;
+
+            /* 1-pipe pipes API: exported DISPCLK/DPPCLK match DFS-rounded calculated clocks. */
+            memset(&pin, 0, sizeof(pin));
+            pin.modes[0] = m_144;
+            pin.modes[0].output_type = NAGI_PHX_DML_OUT_EDP;
+            pin.pipe_count = 1u;
+            pin.det_size_kb = 192u;
+            rc = nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout);
+            printf("  INFO: 1-pipe 144Hz DET=192KiB: sup=%u vl=%u disp=%u dcf=%u dpp=%u(p0=%u) phy=%u\n",
+                   pout.supported, pout.voltage_level, pout.dispclk_khz, pout.dcfclk_khz,
+                   pout.dppclk_khz, pout.pipe_dppclk_khz[0], pout.phyclk_khz);
+            CHECK(rc == 0 && pout.supported == 1u &&
+                  pout.dispclk_khz >= 738462u &&
+                  pout.dppclk_khz >= pout.pipe_dppclk_khz[0] &&
+                  pout.pipe_dppclk_khz[0] >= 709502u,
+                  "DML314_1PIPE_PIPES_API_EXPORTS_CALC_CLOCKS");
+
+            /* Pair A: 1600x2560@144 eDP + 2560x1440@60 DP at DET0 = 192, 320, 384 KiB. */
+            for (k = 0u; k < 3u; k++) {
+                uint32_t det_kb = det_cases[k];
+                memset(&pin, 0, sizeof(pin));
+                pin.modes[0] = m_144;
+                pin.modes[0].output_type = NAGI_PHX_DML_OUT_EDP;
+                pin.modes[1] = ext_2560;
+                pin.pipe_count = 2u;
+                pin.det_size_kb = det_kb;
+
+                rc = nagi_phx_dml314_calc_rq_dlg_ttu_pipes(ws_a, ws_size, &pin, 24000u, &pout, regs2);
+                printf("  INFO: 2-pipe 144Hz+1440p60 DET=%uKiB: sup=%u vl=%u disp=%u dcf=%u dpp=%u(p0=%u,p1=%u) phy=%u det=(%u+%u) compbuf=%u unb=%u margin=%uus\n",
+                       det_kb, pout.supported, pout.voltage_level, pout.dispclk_khz, pout.dcfclk_khz,
+                       pout.dppclk_khz, pout.pipe_dppclk_khz[0], pout.pipe_dppclk_khz[1],
+                       pout.phyclk_khz, pout.det_size_kb[0], pout.det_size_kb[1],
+                       pout.compbuf_size_kb, pout.unbounded_req_mode, pout.vactive_margin_us);
+                CHECK(rc == 0 && pout.supported == 1u && pout.pipe_count == 2u &&
+                      pout.unbounded_req_mode == 0u &&
+                      pout.det_size_kb[0] == det_kb && pout.det_size_kb[1] == det_kb &&
+                      pout.compbuf_size_kb >= NAGI_PHX_DML_MIN_COMPBUF_KB &&
+                      (pout.det_size_kb[0] + pout.det_size_kb[1] + pout.compbuf_size_kb) <= NAGI_PHX_DML_CRB_TOTAL_KB &&
+                      pout.pipe_dppclk_khz[0] > 650000u &&
+                      pout.pipe_dppclk_khz[1] > 200000u && pout.pipe_dppclk_khz[1] < 350000u &&
+                      pout.pipe_dppclk_khz[1] < pout.pipe_dppclk_khz[0] &&
+                      regs2[0].ref_freq_to_pix_freq > 0u && regs2[0].min_ttu_vblank > 0u &&
+                      regs2[1].ref_freq_to_pix_freq > 0u && regs2[1].min_ttu_vblank > 0u &&
+                      regs2[0].ref_freq_to_pix_freq != regs2[1].ref_freq_to_pix_freq,
+                      "DML314_2PIPE_144HZ_1440P60_FIXED_DET_PASS");
+                CHECK(pout.dispclk_khz >= 738462u &&
+                      pout.dppclk_khz >= pout.pipe_dppclk_khz[0] &&
+                      pout.dppclk_khz >= pout.pipe_dppclk_khz[1] &&
+                      pout.pipe_dppclk_khz[0] >= 709502u &&
+                      pout.pipe_dppclk_khz[1] >= 243258u,
+                      "DML314_2PIPE_144HZ_1440P60_EXPORTS_CALC_CLOCKS");
+
+                rc = nagi_phx_dml314_validate_pipes(ws_b, ws_size, &pin, &pout_val);
+                CHECK(rc == 0 && memcmp(&pout_val, &pout, sizeof(pout)) == 0,
+                      "DML314_2PIPE_VALIDATE_MATCHES_CALC");
+            }
+
+            /* Default det_size_kb == 0 uses 384 KiB (DCN3_14_DEFAULT_DET_SIZE). */
+            memset(&pin, 0, sizeof(pin));
+            pin.modes[0] = m_60_edid;
+            pin.modes[0].output_type = NAGI_PHX_DML_OUT_EDP;
+            pin.modes[1] = ext_2560;
+            pin.pipe_count = 2u;
+            pin.det_size_kb = 0u;
+            rc = nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout);
+            printf("  INFO: 2-pipe 60Hz+1440p60 DET=384KiB: sup=%u vl=%u disp=%u dcf=%u dpp=%u(p0=%u,p1=%u) phy=%u\n",
+                   pout.supported, pout.voltage_level, pout.dispclk_khz, pout.dcfclk_khz,
+                   pout.dppclk_khz, pout.pipe_dppclk_khz[0], pout.pipe_dppclk_khz[1], pout.phyclk_khz);
+            CHECK(rc == 0 && pout.supported == 1u &&
+                  pout.det_size_kb[0] == 384u && pout.det_size_kb[1] == 384u &&
+                  pout.unbounded_req_mode == 0u,
+                  "DML314_2PIPE_DEFAULT_DET_384KB");
+            CHECK(pout.dispclk_khz >= 342857u &&
+                  pout.dppclk_khz >= pout.pipe_dppclk_khz[0] &&
+                  pout.dppclk_khz >= pout.pipe_dppclk_khz[1] &&
+                  pout.pipe_dppclk_khz[0] >= 338824u,
+                  "DML314_2PIPE_60HZ_1440P60_EXPORTS_CALC_CLOCKS");
+
+            /* Negative controls: bad pipe_count, NULL regs, invalid det_size_kb, invalid output_type. */
+            pin.pipe_count = 0u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_COUNT_ZERO_REJECTED");
+            pin.pipe_count = 3u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_COUNT_GT2_REJECTED");
+            pin.pipe_count = 2u;
+            CHECK(nagi_phx_dml314_calc_rq_dlg_ttu_pipes(ws_a, ws_size, &pin, 24000u, &pout_bad, NULL) < 0,
+                  "DML314_2PIPE_NULL_REGS_REJECTED");
+
+            pin.det_size_kb = 63u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_DET_63_REJECTED");
+            pin.det_size_kb = 448u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_DET_448_REJECTED");
+            pin.det_size_kb = 512u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_DET_512_REJECTED");
+            pin.det_size_kb = 192u;
+
+            pin.modes[1].output_type = 99u;
+            CHECK(nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad) < 0,
+                  "DML314_2PIPE_BAD_OUTPUT_TYPE_REJECTED");
+
+            /* Multi-DPP / ODM combine external mode (5120x2160@120, 1408 MHz) rejected cleanly. */
+            memset(&pin, 0, sizeof(pin));
+            pin.modes[0] = m_60_edid;
+            pin.modes[1] = ext_2560;
+            pin.modes[1].h_active = 5120u;
+            pin.modes[1].v_active = 2160u;
+            pin.modes[1].h_total = 5280u;
+            pin.modes[1].v_total = 2222u;
+            pin.modes[1].h_blank_end = 112u;
+            pin.modes[1].h_blank_start = 5232u;
+            pin.modes[1].v_blank_end = 40u;
+            pin.modes[1].v_blank_start = 2200u;
+            pin.modes[1].pixel_clock_khz = 1408000u;
+            pin.modes[1].pitch_pixels = 5120u;
+            pin.pipe_count = 2u;
+            pin.det_size_kb = 192u;
+            rc = nagi_phx_dml314_validate_pipes(ws_a, ws_size, &pin, &pout_bad);
+            CHECK(rc == 0 && pout_bad.supported == 0u, "DML314_2PIPE_MULTI_DPP_ODM_REJECTED");
+        }
     }
 
     free(ws_a);
     free(ws_b);
+}
+
+/* ============================================================================
+ * DMUB Foreign Halt & Exact Seg2 MMIO Allow-List Tests
+ * ========================================================================== */
+
+#define DMUB_TEST_BAR5_DWORDS   0x20000u
+#define DMUB_TEST_SEG2_BASE     0x034C0u
+#define DMUB_TEST_SEG2_ALT_BASE 0x05000u
+
+typedef struct DmubHaltHost {
+    uint32_t bar5[DMUB_TEST_BAR5_DWORDS];
+    uint32_t dmu_seg2_base;
+    uint32_t irql;
+    uint64_t mono_ns;
+    uint32_t mmio_reads;
+    uint32_t mmio_writes;
+    uint32_t trap_count;
+    int      last_trap_rc;
+    int      sticky_dmcub_enable;
+    int      ack_stop_fw;
+    int      preserve_soft_reset_bits_ok;
+} DmubHaltHost;
+
+static void *dmub_host_alloc(void *ctx, size_t n) { (void)ctx; return calloc(1u, n); }
+static void dmub_host_free(void *ctx, void *p) { (void)ctx; free(p); }
+static uint32_t dmub_host_irql(void *ctx) { return ((DmubHaltHost *)ctx)->irql; }
+static uint64_t dmub_host_lock_acq(void *ctx, uint32_t *w, bool irq) { (void)ctx; (void)irq; *w = 1u; return 0ULL; }
+static void dmub_host_lock_rel(void *ctx, uint32_t *w, uint64_t t, bool irq) { (void)ctx; (void)t; (void)irq; *w = 0u; }
+static uint64_t dmub_host_tid(void) { return 0x4242ULL; }
+static void dmub_host_stall(void *ctx, uint32_t us) { ((DmubHaltHost *)ctx)->mono_ns += (uint64_t)us * 1000ULL; }
+static uint64_t dmub_host_mono(void *ctx) { return ((DmubHaltHost *)ctx)->mono_ns; }
+static void dmub_host_trap(void *ctx, const char *sym, uint32_t irql, int rc)
+{
+    DmubHaltHost *h = (DmubHaltHost *)ctx;
+    (void)sym;
+    (void)irql;
+    h->trap_count++;
+    h->last_trap_rc = rc;
+}
+
+static uint32_t dmub_host_rreg32(void *ctx, uint32_t off, uint32_t flags)
+{
+    DmubHaltHost *h = (DmubHaltHost *)ctx;
+    (void)flags;
+    h->mmio_reads++;
+    if (off >= DMUB_TEST_BAR5_DWORDS) {
+        return 0xFFFFFFFFu;
+    }
+    return h->bar5[off];
+}
+
+static void dmub_host_wreg32(void *ctx, uint32_t off, uint32_t val, uint32_t flags)
+{
+    DmubHaltHost *h = (DmubHaltHost *)ctx;
+    (void)flags;
+    h->mmio_writes++;
+    if (off >= DMUB_TEST_BAR5_DWORDS) {
+        return;
+    }
+    if (off == h->dmu_seg2_base + 0x0342u) {
+        if (((val ^ h->bar5[off]) & ~0x00000100u) != 0u) {
+            h->preserve_soft_reset_bits_ok = 0;
+        }
+    }
+    if (off == h->dmu_seg2_base + 0x01F6u && h->sticky_dmcub_enable) {
+        val |= NAGI_PHX_DMCUB_CNTL_ENABLE_MASK;
+    }
+    h->bar5[off] = val;
+    /* Simulate responsive DAL firmware acknowledging STOP_FW GPINT immediately. */
+    if (h->ack_stop_fw && off == h->dmu_seg2_base + 0x01F8u && (val & 0x00000001u) != 0u) {
+        h->bar5[off] = val & ~0x00000001u;
+        h->bar5[h->dmu_seg2_base + 0x01EAu] = 0x600DC0DEu; /* DMUB_GPINT__STOP_FW_RESPONSE */
+        h->bar5[h->dmu_seg2_base + 0x01F6u] |= (1u << 19); /* DMCUB_PWAIT_MODE_STATUS */
+    }
+}
+
+static void add_dmub_test_row(NagiPhxInventory *inv, uint16_t hw_id, uint32_t ver,
+                              uint8_t base_count, const uint32_t *bases)
+{
+    NagiPhxIpRow *r = &inv->ip_rows[inv->ip_row_count++];
+    uint8_t i;
+    memset(r, 0, sizeof(*r));
+    r->hw_id = hw_id;
+    r->instance = 0u;
+    r->harvest = (uint8_t)NAGI_PHX_HARVEST_PRESENT;
+    r->version = ver;
+    r->base_count = base_count;
+    for (i = 0u; i < base_count && i < NAGI_PHX_MAX_BASES; i++) {
+        r->bases[i] = bases[i];
+    }
+}
+
+static void init_dmub_halt_inv(NagiPhxInventory *inv, uint32_t dmu_seg2_base)
+{
+    static const uint32_t k_gc_b[3]   = { 0x00001260u, 0x0000A000u, 0x0000C000u };
+    static const uint32_t k_mm_b[3]   = { 0x00002400u, 0x00002800u, 0x00002C00u };
+    static const uint32_t k_hdp_b[2]  = { 0x00000F20u, 0x00000F60u };
+    static const uint32_t k_nbio_b[6] = { 0x00000000u, 0x00000014u, 0x00000D20u,
+                                          0x00010400u, 0x00024180u, 0x04040000u };
+    static const uint32_t k_sdma_b[3] = { 0x00004980u, 0x00005180u, 0x00005980u };
+    static const uint32_t k_mp0_b[6]  = { 0x00016000u, 0x00DC0000u, 0x00E00000u,
+                                          0x00E40000u, 0x00E80000u, 0x00EC0000u };
+    static const uint32_t k_mp1_b[6]  = { 0x00016800u, 0x00F00000u, 0x00F40000u,
+                                          0x00F80000u, 0x00FC0000u, 0x01000000u };
+    static const uint32_t k_oss_b[2]  = { 0x000010A0u, 0x000010E0u };
+    uint32_t dmu_b[5];
+
+    dmu_b[0] = 0x00000012u;
+    dmu_b[1] = 0x000000C0u;
+    dmu_b[2] = dmu_seg2_base;
+    dmu_b[3] = 0x00009000u;
+    dmu_b[4] = 0x0002403Cu;
+
+    memset(inv, 0, sizeof(*inv));
+    inv->vendor_id = NAGI_PHX_PCI_VENDOR_AMD;
+    inv->device_id = NAGI_PHX_PCI_DEVICE_PHOENIX;
+    inv->subsys_vendor_id = NAGI_PHX_PCI_SUBSYS_VENDOR;
+    inv->subsys_device_id = NAGI_PHX_PCI_SUBSYS_DEVICE;
+    inv->revision_id = NAGI_PHX_PCI_REVISION_LEGION;
+    add_dmub_test_row(inv, NAGI_PHX_HWID_GC,     NAGI_PHX_IP_VER(11, 0, 1), 3u, k_gc_b);
+    add_dmub_test_row(inv, NAGI_PHX_HWID_MMHUB,  NAGI_PHX_IP_VER(3, 0, 1),  3u, k_mm_b);
+    add_dmub_test_row(inv, NAGI_PHX_HWID_HDP,    NAGI_PHX_IP_VER(5, 2, 1),  2u, k_hdp_b);
+    add_dmub_test_row(inv, NAGI_PHX_HWID_NBIF,   NAGI_PHX_IP_VER(7, 7, 0),  6u, k_nbio_b);
+    add_dmub_test_row(inv, NAGI_PHX_HWID_OSSSYS, NAGI_PHX_IP_VER(6, 0, 1),  2u, k_oss_b);
+    add_dmub_test_row(inv, NAGI_PHX_HWID_SDMA0,  NAGI_PHX_IP_VER(6, 0, 1),  3u, k_sdma_b);
+    add_dmub_test_row(inv, NAGI_PHX_HWID_MP0,    NAGI_PHX_IP_VER(13, 0, 4), 6u, k_mp0_b);
+    add_dmub_test_row(inv, NAGI_PHX_HWID_MP1,    NAGI_PHX_IP_VER(13, 0, 4), 6u, k_mp1_b);
+    add_dmub_test_row(inv, NAGI_PHX_HWID_DMU,    NAGI_PHX_IP_VER(3, 1, 4),  5u, dmu_b);
+
+    inv->bar0_fb_start = 0x100000000ULL;
+    inv->bar0_fb_len = 0x10000000ULL;
+    inv->bar2_doorbell_start = 0x110000000ULL;
+    inv->bar2_doorbell_len = 0x00200000ULL;
+    inv->bar5_mmio_start = 0x120000000ULL;
+    inv->bar5_mmio_len = (uint64_t)DMUB_TEST_BAR5_DWORDS * 4ULL;
+    inv->msi_count_state = NAGI_PHX_MSI_COUNT_VERIFIED;
+    inv->msi_message_count = 1u;
+    inv->is_apu = true;
+    inv->has_dc_support = true;
+    inv->vram_start = 0x0000008000000000ULL;
+    inv->vram_size = 0x00000000C0000000ULL;
+    inv->vram_base_offset = 0x00000003E0000000ULL;
+    inv->gart_start = 0x0000008100000000ULL;
+    inv->gart_size = 0x0000000020000000ULL;
+    inv->rmmio_remap_offset = 0x4000ULL;
+    inv->dummy_page_pa = 0x0000000234567000ULL;
+    inv->mem_scratch_gpu_addr = inv->vram_start + 0x00200000ULL;
+    inv->gart_pd_addr = 0x0000000800400000ULL;
+    inv->vm_num_level = 3u;
+    inv->vm_block_size = 9u;
+    inv->vm_max_pfn = (1ULL << 36);
+}
+
+static void test_dmub_seg2_allowlist_and_halt(void)
+{
+    static const uint32_t k_rw[] = {
+        0x0198u, 0x0199u, 0x01A2u,
+        0x01A8u, 0x01A9u, 0x01AAu, 0x01ABu,
+        0x01B0u, 0x01B1u, 0x01B2u, 0x01B3u,
+        0x01BBu, 0x01BCu, 0x01BDu, 0x01BEu, 0x01BFu, 0x01C0u, 0x01C1u, 0x01C2u,
+        0x01D4u, 0x01D5u, 0x01D6u, 0x01D7u, 0x01D8u, 0x01D9u,
+        0x01DAu, 0x01DBu, 0x01DCu, 0x01DDu, 0x01DEu, 0x01DFu,
+        0x01E3u, 0x01EAu, 0x01F1u, 0x01F2u,
+        0x01F6u, 0x01F8u, 0x0200u, 0x0342u
+    };
+    static const uint32_t k_ro[] = {
+        0x00CAu, 0x01E4u, 0x01F9u, 0x01CEu,
+        0x01A5u, 0x01A6u, 0x01A7u,
+        0x01ADu, 0x01AEu, 0x01AFu,
+        0x01B5u, 0x01B6u, 0x01B7u, 0x01B8u, 0x01B9u, 0x01BAu
+    };
+    static const uint32_t k_deny_wr[] = {
+        0x0000u, 0x00CAu, 0x017Au,
+        0x017Fu, 0x0180u, 0x0181u, 0x0182u, 0x0183u, 0x0184u, 0x0185u,
+        0x01A5u, 0x01A6u, 0x01A7u, 0x01ACu,
+        0x01ADu, 0x01AEu, 0x01AFu, 0x01B4u,
+        0x01B5u, 0x01B6u, 0x01B7u, 0x01B8u, 0x01B9u, 0x01BAu,
+        0x01CEu, 0x01E4u, 0x01F7u, 0x01F9u,
+        0x0475u, 0x0476u, 0x0477u, 0x2F15u, 0x2F19u, 0x2F1Bu
+    };
+    size_t i;
+    int all_rw = 1, all_ro = 1, all_deny = 1;
+    DmubHaltHost *host;
+    NagiPhxInventory inv;
+    NagiPhxHostOps ops;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxDmubHaltInfo hi;
+    int rc;
+
+    for (i = 0u; i < sizeof(k_rw) / sizeof(k_rw[0]); i++) {
+        if (!nagi_phx_dmub_seg2_reg_allowed(k_rw[i], false) ||
+            !nagi_phx_dmub_seg2_reg_allowed(k_rw[i], true)) {
+            all_rw = 0;
+        }
+    }
+    for (i = 0u; i < sizeof(k_ro) / sizeof(k_ro[0]); i++) {
+        if (!nagi_phx_dmub_seg2_reg_allowed(k_ro[i], false) ||
+            nagi_phx_dmub_seg2_reg_allowed(k_ro[i], true)) {
+            all_ro = 0;
+        }
+    }
+    for (i = 0u; i < sizeof(k_deny_wr) / sizeof(k_deny_wr[0]); i++) {
+        if (nagi_phx_dmub_seg2_reg_allowed(k_deny_wr[i], true)) {
+            all_deny = 0;
+        }
+    }
+    CHECK(all_rw && all_ro && all_deny, "DMUB_SEG2_EXACT_ALLOWLIST_RW_RO_DENY");
+
+    host = (DmubHaltHost *)calloc(1u, sizeof(*host));
+    CHECK(host != NULL, "DMUB_HALT_HOST_ALLOC");
+    if (!host) {
+        return;
+    }
+
+    /* 1. Happy path on custom DMU seg2 base (proves 0x34C0 -> DmuSeg2Dw translation),
+     *    active foreign DMCUB (ENABLE=1, SCRATCH0=0x3, SCRATCH14=0xE2C0) cleanly halted
+     *    while preserving non-bit-8 bits of MMHUBBUB_SOFT_RESET (0x0342). */
+    host->dmu_seg2_base = DMUB_TEST_SEG2_ALT_BASE;
+    host->ack_stop_fw = 1;
+    host->preserve_soft_reset_bits_ok = 1;
+    host->mono_ns = 1000000ULL;
+    host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x00CAu] = (1u << 16); /* CC_DC_PIPE_DIS.DC_DMCUB_ENABLE */
+    host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x01F6u] = 0x001900C6u; /* DMCUB_CNTL ENABLE=1 */
+    host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x01E3u] = 0x00000003u; /* SCRATCH0 */
+    host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x01F1u] = 0x0000E2C0u; /* SCRATCH14 */
+    host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x0200u] = 0x00000000u; /* DMCUB_CNTL2 SOFT_RESET=0 */
+    host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x0342u] = 0x00000005u; /* non-bit-8 bits set */
+
+    init_dmub_halt_inv(&inv, DMUB_TEST_SEG2_ALT_BASE);
+    memset(&ops, 0, sizeof(ops));
+    ops.ctx = host;
+    ops.alloc_zero = dmub_host_alloc;
+    ops.free_mem = dmub_host_free;
+    ops.rreg32 = dmub_host_rreg32;
+    ops.wreg32 = dmub_host_wreg32;
+    ops.current_irql = dmub_host_irql;
+    ops.lock_acquire = dmub_host_lock_acq;
+    ops.lock_release = dmub_host_lock_rel;
+    ops.current_thread_id = dmub_host_tid;
+    ops.stall_us = dmub_host_stall;
+    ops.monotonic_ns = dmub_host_mono;
+    ops.on_trap = dmub_host_trap;
+
+    rc = nagi_phx_adapter_create(&inv, &ops, &a);
+    CHECK(rc == NAGI_PHX_OK && a != NULL, "DMUB_HALT_ADAPTER_CREATE");
+    CHECK(nagi_phx_dmub_is_ready(NULL) == 0, "DMUB_IS_READY_NULL_ZERO");
+    if (a) {
+        CHECK(nagi_phx_dmub_is_ready(a) == 0, "DMUB_IS_READY_BEFORE_BOOT_ZERO");
+        rc = nagi_phx_dmub_halt_foreign(a, &hi);
+        CHECK(rc == NAGI_PHX_OK &&
+              nagi_phx_dmub_is_ready(a) == 0 &&
+              hi.hw_supported == 1u &&
+              hi.pre_cntl == 0x001900C6u &&
+              hi.pre_scratch0 == 0x3u &&
+              hi.pre_scratch14 == 0xE2C0u &&
+              (hi.post_cntl & NAGI_PHX_DMCUB_CNTL_ENABLE_MASK) == 0u &&
+              hi.post_scratch0 == 0u &&
+              host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x0200u] == 1u &&
+              host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x0342u] == 0x00000105u &&
+              host->preserve_soft_reset_bits_ok == 1 &&
+              host->trap_count == 0u,
+              "DMUB_HALT_FOREIGN_SUCCESS_AND_SEG2_TRANSLATED");
+
+        /* 2. Negative: sticky DMCUB_ENABLE stays 1 -> hard fail closed! */
+        host->sticky_dmcub_enable = 1;
+        host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x01F6u] = 0x001900C6u;
+        host->bar5[DMUB_TEST_SEG2_ALT_BASE + 0x0200u] = 0u;
+        rc = nagi_phx_dmub_halt_foreign(a, &hi);
+        CHECK(rc < 0 && (hi.post_cntl & NAGI_PHX_DMCUB_CNTL_ENABLE_MASK) != 0u,
+              "DMUB_HALT_FOREIGN_STICKY_ENABLE_FAILS_CLOSED");
+
+        /* 3. Negative: hw_access_lost (D3) -> refuses with zero MMIO! */
+        host->sticky_dmcub_enable = 0;
+        {
+            uint32_t r0 = host->mmio_reads;
+            uint32_t w0 = host->mmio_writes;
+            CHECK(nagi_phx_gfx_set_power_state(a, NAGI_PHX_GFX_POWER_D3) == NAGI_PHX_OK,
+                  "DMUB_HALT_SET_D3");
+            rc = nagi_phx_dmub_halt_foreign(a, &hi);
+            CHECK(rc == NAGI_PHX_ERR_NOT_READY &&
+                  host->mmio_reads == r0 && host->mmio_writes == w0,
+                  "DMUB_HALT_FOREIGN_D3_FAILS_CLOSED_ZERO_MMIO");
+        }
+        nagi_phx_adapter_destroy(a);
+    }
+    free(host);
 }
 
 int main(int argc, char **argv)
@@ -722,7 +1236,9 @@ int main(int argc, char **argv)
     printf("=== Phoenix M6b Pillar 1 DMUB + DML314 Host Test Suite ===\n");
     test_dmub_window(opt_fw_path);
     test_dmub_state_classifier();
+    test_dmub_vbios_encoders();
     test_dml314_modes_and_isolation();
+    test_dmub_seg2_allowlist_and_halt();
     printf("M6_DMUB_DML_SUMMARY: pass=%d fail=%d\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

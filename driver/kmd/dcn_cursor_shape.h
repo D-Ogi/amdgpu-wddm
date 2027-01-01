@@ -61,6 +61,7 @@ typedef struct _BC250_CURSOR_PIPE {
     unsigned int RefClockKhz, PixelClockKhz, CursorWidth;
     int WriteTtu;
     unsigned int Delivery, DeliveryPre, QosLevelFixed, QosRampDisable;
+    unsigned int SourceId;
 } BC250_CURSOR_PIPE;
 
 // Why a shape is refused. A log line carries the number, so this is a vocabulary: append, never renumber.

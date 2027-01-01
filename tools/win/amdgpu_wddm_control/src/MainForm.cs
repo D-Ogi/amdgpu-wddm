@@ -626,6 +626,13 @@ namespace AmdgpuWddmControl
         void Apply(WindowReading r)
         {
             BoardCapabilities.Replace(r.Board);
+            if (!EfiStageControl.CanRead(r.Board))
+            {
+                _efiStage = null;
+                _bootOrderDraft = null;
+                _efiSelectedDisk = -1;
+                ++_efiReadEpoch; // Invalidate even a pending read of the default disk.
+            }
             _inv = r.Inventory;
             _snap = r.Snapshot;
             _vram = r.Vram;
@@ -747,7 +754,8 @@ namespace AmdgpuWddmControl
             _status = HomeStatus.Compute(new StatusInputs
             {
                 Snapshot = _snap, Driver = _drv, Owner = _inv.Owner, Work = _work, UpgradeDone = _upgradeDone, UpdateAvailable = _inv.Owner.AllowsChange && UpdateCheck.IsCandidateNewer(_upd, UpdateInstalled),
-                CuConfirmFailed = _cuConfirmFailed, LaterRestart = _laterRestart, EfiStage = _efiStage ?? (_snap != null ? _snap.EfiStage : null),
+                CuConfirmFailed = _cuConfirmFailed, LaterRestart = _laterRestart,
+                EfiStage = EfiStageControl.CanRead(BoardCapabilities.Current) ? _efiStage ?? (_snap != null ? _snap.EfiStage : null) : null,
             });
         }
 

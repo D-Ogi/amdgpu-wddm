@@ -32,9 +32,9 @@
 #include "vm_flush_elide.h"
 #include "umd_blob.h"
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 
-/* Implemented in driver/kmd/vidmm.c under AMDGPU_WDDM_LAB_FLAVOUR && AMDGPU_WDDM_PHOENIX_KMD. */
+/* Implemented in driver/kmd/vidmm.c under AMDGPU_WDDM_PHOENIX_KMD. */
 ULONGLONG VidMmLookupContextRoot(_In_ const BC250_DEVICE *Device, _In_opt_ HANDLE Context);
 BOOLEAN VidMmTableMcToOffset(_In_ const BC250_DEVICE *Device,
                              ULONGLONG McAddress,
@@ -663,26 +663,6 @@ PhoenixKmdNodeBusy(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
     }
     return busy;
-}
-
-BOOLEAN
-PhoenixKmdNodeUnreported(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
-{
-    PHOENIX_KMD_STATE *state;
-    KIRQL oldIrql;
-    BOOLEAN pending = FALSE;
-
-    if (Device == NULL || NodeOrdinal >= BC250_PHX_IRQ_QUEUE_COUNT) {
-        return FALSE;
-    }
-    state = PhoenixPagingKmdState(Device);
-    if (state == NULL) {
-        return FALSE;
-    }
-    KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
-    pending = (state->UnreportedCompletions[NodeOrdinal] != 0u) ? TRUE : FALSE;
-    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
-    return pending;
 }
 
 /* Atomically verify UnreportedCompletions[NodeOrdinal] == 0 and latch BridgeResetFrozen[NodeOrdinal]
@@ -1559,7 +1539,6 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
             jobStatus = STATUS_INVALID_DEVICE_STATE;
         } else {
             immediateComplete = (immediate != 0) ? TRUE : FALSE;
-            osFenceAttached = TRUE;
         }
     } else {
         uint32_t off = 0u;
@@ -3386,6 +3365,10 @@ PhoenixWddmBuildPagingBuffer(_Inout_ BC250_DEVICE *Device,
         case DXGK_OPERATION_DISCARD_CONTENT:
         case DXGK_OPERATION_INIT_CONTEXT_RESOURCE:
         case DXGK_OPERATION_UPDATE_CONTEXT_ALLOCATION:
+        case DXGK_OPERATION_READ_PHYSICAL:
+        case DXGK_OPERATION_WRITE_PHYSICAL:
+        case DXGK_OPERATION_SPECIAL_LOCK_TRANSFER:
+        case DXGK_OPERATION_NOTIFY_FENCE_RESIDENCY:
             return STATUS_SUCCESS;
 
         case DXGK_OPERATION_MAP_APERTURE_SEGMENT2:
@@ -3471,6 +3454,10 @@ PhoenixWddmBuildPagingBuffer(_Inout_ BC250_DEVICE *Device,
     case DXGK_OPERATION_DISCARD_CONTENT:
     case DXGK_OPERATION_INIT_CONTEXT_RESOURCE:
     case DXGK_OPERATION_UPDATE_CONTEXT_ALLOCATION:
+    case DXGK_OPERATION_READ_PHYSICAL:
+    case DXGK_OPERATION_WRITE_PHYSICAL:
+    case DXGK_OPERATION_SPECIAL_LOCK_TRANSFER:
+    case DXGK_OPERATION_NOTIFY_FENCE_RESIDENCY:
         return STATUS_SUCCESS;
 
     default:
@@ -3991,7 +3978,10 @@ publish:
         if (!PhoenixHipPublished(&state->HipRecovery[NodeOrdinal], &ticket, published, vmid)) {
             /* Retain the bit until the paging pool is replaced after a confirmed halt.
              * The allocator reads it under a different lock. Do not nest the locks. */
-            InterlockedOr(&pg->QuarantinedVmids, (LONG)(1u << vmid));
+            if (vmid < 31u) {
+                const LONG vmidBit = (LONG)(1UL << vmid);
+                InterlockedOr(&pg->QuarantinedVmids, vmidBit);
+            }
             state->BridgeResetFrozen[NodeOrdinal] = TRUE;
             status = STATUS_DEVICE_DATA_ERROR;
         }
@@ -4021,7 +4011,6 @@ publish:
                  NodeOrdinal, ticket.Seq, hwSeq, (int)published);
         return status;
     }
-    if (NodeOrdinal == BC250_PHX_NODE_GFX) PhoenixFloorSubmit(state);
     PhoenixKmdQueueSmuSampleAsync(state);
     return STATUS_SUCCESS;
 
@@ -4050,6 +4039,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
     UINT nodeOrdinal;
     uint32_t queueType = 0u;
     uint32_t preResetComp = 0u;
+    uint64_t sensorToken;
     uint32_t postComp = 0u;
     uint32_t postSub = 0u;
     uint32_t resetVmid = 0u;
@@ -4118,6 +4108,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
         return STATUS_NOT_SUPPORTED;
     }
 
+    sensorToken = PhoenixKmdSensorsPause(state);
     submitMutex = PhoenixNodeSubmitMutex(state, nodeOrdinal);
 
     (void)KeWaitForSingleObject(submitMutex, Executive, KernelMode, FALSE, NULL);
@@ -4266,6 +4257,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
             PhoenixHipResolve(&state->HipRecovery[nodeOrdinal],
                               (BOOLEAN)(hasResub && abortedFence == firstResubFence));
             PhoenixKmdUnfreezeReset(Device, nodeOrdinal);
+            PhoenixKmdSensorsResume(state, sensorToken);
         }
         if (!committed) {
             ULONG i;
@@ -4391,4 +4383,4 @@ PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
     return TRUE;
 }
 
-#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+#endif /* defined(AMDGPU_WDDM_PHOENIX_KMD) */

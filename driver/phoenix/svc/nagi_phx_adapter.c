@@ -64,9 +64,13 @@ static const struct amdgpu_ip_block_version g_phx_sdma_ip_ver = {
     .funcs = &sdma_v6_0_ip_funcs,
 };
 
-/* Anchors all 20 compiled Phoenix AMD block files in the library so link.exe /WHOLEARCHIVE
+/* Anchors all compiled Phoenix AMD block files in the library so link.exe /WHOLEARCHIVE
  * and the M2 KMD link gate always inspect every single AMD block for stack, PE, and SIMD/FPU. */
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+const void *const nagi_phx_int_block_registry[18] = {
+#else
 const void *const nagi_phx_int_block_registry[20] = {
+#endif
     (const void *)&gfxhub_v3_0_funcs,
     (const void *)&mmhub_v3_0_1_funcs,
     (const void *)&hdp_v5_2_funcs,
@@ -82,8 +86,10 @@ const void *const nagi_phx_int_block_registry[20] = {
     (const void *)athub_v3_0_get_clockgating,
     (const void *)&lsdma_v6_0_funcs,
     (const void *)&smuio_v13_0_6_funcs,
+#if !defined(NAGI_PHX_RELEASE_NO_VCN)
     (const void *)&vcn_v4_0_ip_block,
     (const void *)amdgpu_vcn_unified_ring_test_ib,
+#endif
     (const void *)smu_v13_0_4_set_ppt_funcs,
     (const void *)smu_v13_0_baco_enter,
     (const void *)smu_cmn_check_fw_version
@@ -1145,10 +1151,12 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     adev->vcn.harvest_config = (a->vcn_state == NAGI_PHX_HARVEST_PRESENT) ? 0u : 1u;
     adev->vcn.inst[0].cur_state = AMD_PG_STATE_GATE;
     mutex_init(&adev->vcn.workload_profile_mutex);
+#if !defined(NAGI_PHX_RELEASE_NO_VCN)
     if (inv->enable_vcn && a->vcn_state == NAGI_PHX_HARVEST_PRESENT) {
         adev->cg_flags |= AMD_CG_SUPPORT_VCN_MGCG;
         adev->pg_flags |= AMD_PG_SUPPORT_VCN | AMD_PG_SUPPORT_VCN_DPG;
     }
+#endif
     a->chip_family = 148u; /* AMDGPU_FAMILY_PHX (GC 11.0.1) */
     a->external_rev_id = 0u; /* Populated from live NBIO 7.7 strap in STEP_NBIO */
     adev->gfx.config.gb_addr_config_fields.num_pipes = 4u;
@@ -1319,7 +1327,7 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
 
     /* Populate adapter IP block registry so amdgpu_device_ip_get_ip_block(MES/VCN) succeeds. */
     {
-        static const struct amdgpu_ip_block_version *const ip_vers[9] = {
+        static const struct amdgpu_ip_block_version *const ip_vers[] = {
             &soc21_common_ip_block,
             &g_phx_gmc_ip_ver,
             &ih_v6_0_ip_block,
@@ -1328,16 +1336,19 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
             &gfx_v11_0_ip_block,
             &mes_v11_0_ip_block,
             &g_phx_sdma_ip_ver,
+#if !defined(NAGI_PHX_RELEASE_NO_VCN)
             &vcn_v4_0_ip_block,
+#endif
         };
-        for (int i = 0; i < 9; i++) {
+        const int ip_count = (int)(sizeof(ip_vers) / sizeof(ip_vers[0]));
+        for (int i = 0; i < ip_count; i++) {
             adev->ip_blocks[i].adev = adev;
             adev->ip_blocks[i].version = ip_vers[i];
             adev->ip_blocks[i].status.valid = true;
             adev->ip_blocks[i].status.sw = false;
             adev->ip_blocks[i].status.hw = false;
         }
-        adev->num_ip_blocks = 9;
+        adev->num_ip_blocks = ip_count;
     }
 
     /* Wire PSP 13.0.4 function table (zero MMIO on create). */
@@ -1417,6 +1428,7 @@ void nagi_phx_adapter_destroy(NagiPhxAdapter *adapter)
         amdgpu_ucode_release(&adapter->adev.vcn.inst[0].fw);
     }
     /* Release any remaining GFX/RLC/MES/cleaner/MQD BOs and heap buffers cleanly. */
+    nagi_phx_dmub_destroy(adapter);
     nagi_phx_gfx_rlc_fini(&adapter->adev);
     amdgpu_gfx_cleaner_shader_sw_fini(&adapter->adev);
     amdgpu_gfx_mqd_sw_fini(&adapter->adev, 0);

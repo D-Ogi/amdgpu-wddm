@@ -13,6 +13,7 @@
 *.cmd  text eol=crlf
 # Generated state files have byte-checked output, independent of core.autocrlf.
 driver/state/defaults.generated.inf text eol=lf
+driver/state/dword_keys_check.generated.inc text eol=lf
 driver/shim/generated/dc_scaler_geometry.inc text eol=lf
 driver/shim/generated/dc_scaler_buffer.inc text eol=lf
 driver/shim/generated/dc_scaler_filters.inc text eol=lf

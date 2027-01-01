@@ -35,7 +35,7 @@ constexpr uint32_t kSpinMicroseconds = 20;      // the worker spins this long fo
 // the wake cost of a burst that follows within the window and gives back most of that processor time.
 constexpr uint32_t kYieldMicroseconds = 100;
 constexpr DWORD kSleepMilliseconds = 100;       // a sleeping worker looks again at least this often
-constexpr uint32_t kWakeKilobytes = 2;          // mid-list pending entries that wake a sleeping worker (about 20 calls)
+constexpr uint32_t kWakeKilobytes = 2;          // KiB published between checks for a sleeping worker
 // Defer SetThreadPriority until a drain genuinely stalls past this threshold. The first CV wait slice is 1 ms, which
 // rounds up to the active Windows timer tick (up to ~15.6 ms when the process has not raised timer resolution).
 constexpr uint32_t kBoostDelayMilliseconds = 1;
@@ -1029,7 +1029,7 @@ HRESULT set_replay_policy(DeviceContext* c, const ReplayPolicy* policy) noexcept
     rp->tsc0 = __rdtsc();
     c->replay = rp;
     replay_log(rp, "replay policy: on, up to %u rings of %u KiB, worker spin %u us, yield %u us (%s), wake on list "
-               "start or %u KiB pending, adaptive inline %u ops, workers at their owner's level and lifted after >= %u ms "
+               "start or each new %u KiB, adaptive inline %u ops, workers at their owner's level and lifted after >= %u ms "
                "stall (rounded up to OS timer tick), long waits from %u ms, summaries every %u s (qpc %llu, qpf %llu)",
                policy->rings, policy->ring_bytes >> 10, spin_us, yield_us, windows, kWakeKilobytes,
                rp->inline_threshold, kBoostDelayMilliseconds, kLongWaitMilliseconds, kSummarySeconds,

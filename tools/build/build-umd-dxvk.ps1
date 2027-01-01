@@ -18,6 +18,9 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\umd-compiler.ps1"
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+# The compute H.264 decoder is in the lab flavour only (ddi-video-decode-compute.cpp), so the release shell does not
+# contain the code that claims the profile.
+$h264Decode=Get-Bc250H264DecodeSources $repo -Lab:$Lab
 $root=Get-Bc250Root $repo
 $DxvkSource=[IO.Path]::GetFullPath($DxvkSource)
 if (-not $OutputDir) { $OutputDir=Join-Path $root 'scratch\build\umd-dxvk' }
@@ -46,16 +49,16 @@ if ($LASTEXITCODE -ne 0) { throw 'DDI table version gate failed' }
 & "$PSScriptRoot\test-umd-engine-session.ps1" -DxvkSource $DxvkSource -OutputDir (Join-Path $OutputDir 'quality\engine-session') -VsInstall $VsInstall -Arch $Arch
 # Device-table ABI and capability behavior are promotion gates, not optional
 # manual checks. Run before producing a deployable shell DLL.
-& "$PSScriptRoot\test-umd-ddi-draw.ps1" -DxvkSource $DxvkSource -OutputDir (Join-Path $OutputDir 'quality\ddi-table') -VsInstall $VsInstall -Arch $Arch
+& "$PSScriptRoot\test-umd-ddi-draw.ps1" -DxvkSource $DxvkSource -OutputDir (Join-Path $OutputDir 'quality\ddi-table') -VsInstall $VsInstall -Arch $Arch -Flavour $Flavour
 # The host tests of the shell's parts against the DXVK source of this build (G1, 2026-11-25: no gate ran them). They
 # take the build's own -DxvkSource, the pinned engine row: an older checkout does not have the engine ABI of the
-# shell (test-umd-device-owner needs IBc250DxvkDevice5). Two of them take -Arch and build for both architectures;
+# shell (test-umd-device-owner needs IBc250DxvkDevice5). Three of them take -Arch and build for both architectures;
 # the other six compile x64 flags only (Get-Bc250HostTestFlags ... 'x64'), so they run once, with the x64 build.
 # A runner reports a failure by a throw, which stops this build; it never exits with a code, so there is no
 # $LASTEXITCODE to read here - the exit code after one of these calls is that of the last compiler or test the
 # runner ran, and the runner already checked it.
 # The arguments go through a hashtable splat, which carries the parameter names. An array splat passes its elements
-# positionally, so @('-Arch',$Arch) bound the string '-Arch' to the first free positional parameter: for the two
+# positionally, so @('-Arch',$Arch) bound the string '-Arch' to the first free positional parameter: for the
 # runners that take -Arch that is -Arch itself, and its ValidateSet refused the call before the test ran.
 # Every row states its arch flag. common.ps1 sets Set-StrictMode -Version 3.0, under which a row that left the flag
 # out threw "the property arch cannot be found" instead of reading as false.
@@ -63,7 +66,8 @@ $dxvkHostTests=@(
     @{n='test-umd-engine-modules';arch=$true},        @{n='test-umd-engine-resource';arch=$true},
     @{n='test-umd-adapter-caps';arch=$false},         @{n='test-umd-image-memory';arch=$false},
     @{n='test-umd-surface-allocation';arch=$false},   @{n='test-umd-device-owner';arch=$false},
-    @{n='test-umd-input-layout';arch=$false},         @{n='test-umd-hosted-instance';arch=$false})
+    @{n='test-umd-input-layout';arch=$false},         @{n='test-umd-hosted-instance';arch=$false},
+    @{n='test-umd-vblank-pacer';arch=$true})
 foreach ($t in $dxvkHostTests) {
     if (-not $t.arch -and $Arch -ne 'x64') { continue }
     $arguments=@{DxvkSource=$DxvkSource; OutputDir=(Join-Path $OutputDir "quality\$($t.n)"); VsInstall=$VsInstall}
@@ -108,7 +112,8 @@ try {
         # /O flag, so cl.exe compiled every DDI handler of the shell at /Od (tester.31rc4: 3.15 home-space spills of
         # the first argument per KiB of code, the D3D12 shell 0.09). The D3D12 shell had the same gap until
         # 2026-09-30, when trial 164 put 4.3 ms per frame on its scope bookkeeping alone.
-        Invoke-Bc250UmdCompiler $compilerExe @dllFlags @($repro.Compile) @flavourDefine @includes /LD /Foobj\ /Fe:amdgpu_wddm_d3d11.dll "$repo\driver\umd\dxvk\engine-session.cpp" "$repo\driver\umd\dxvk\engine-memory-log.cpp" "$repo\driver\umd\dxvk\engine-modules.cpp" "$repo\driver\umd\dxvk\ddi-adapter.cpp" "$repo\driver\umd\dxvk\hosted-instance.cpp" "$repo\driver\umd\dxvk\runtime-bridge.cpp" "$repo\driver\umd\dxvk\device-owner.cpp" "$repo\driver\umd\dxvk\runtime-surface.cpp" "$repo\driver\umd\dxvk\runtime-engine-resource.cpp" "$repo\driver\umd\dxvk\runtime-surface-allocation.cpp" "$repo\driver\umd\dxvk\runtime-texture.cpp" "$repo\driver\umd\dxvk\runtime-image-memory.cpp" "/Tp$repo\driver\kmd\dcn_translate.c" "$repo\driver\umd\dxvk\ddi-draw.cpp" "$repo\driver\umd\dxvk\ddi-raster.cpp" "$repo\driver\umd\dxvk\ddi-shader.cpp" "$repo\driver\umd\dxvk\ddi-sampler.cpp" "$repo\driver\umd\dxvk\ddi-fixed-state.cpp" "$repo\driver\umd\dxvk\ddi-blend.cpp" "$repo\driver\umd\dxvk\ddi-resource.cpp" "$repo\driver\umd\dxvk\ddi-buffer-binding.cpp" "$repo\driver\umd\dxvk\ddi-transfer.cpp" "$repo\driver\umd\dxvk\ddi-map.cpp" "$repo\driver\umd\dxvk\ddi-rtv.cpp" "$repo\driver\umd\dxvk\ddi-dsv.cpp" "$repo\driver\umd\dxvk\ddi-uav.cpp" "$repo\driver\umd\dxvk\ddi-output.cpp" "$repo\driver\umd\dxvk\ddi-srv.cpp" "$repo\driver\umd\dxvk\ddi-flush.cpp" "$repo\driver\umd\dxvk\ddi-table.cpp" "$repo\driver\umd\dxvk\ddi-wddm2.cpp" "$repo\driver\umd\dxvk\ddi-wddm22.cpp" "$repo\driver\umd\dxvk\ddi-wddm26.cpp" "$repo\driver\umd\dxvk\ddi-present.cpp" "$repo\driver\umd\dxvk\ddi-dxgi-resources.cpp" "$repo\driver\umd\dxvk\ddi-blt.cpp" "$repo\driver\umd\dxvk\ddi-clear-view.cpp" "$repo\driver\umd\dxvk\ddi-video.cpp" "$repo\driver\umd\dxvk\ddi-device-create.cpp" "$repo\driver\umd\dxvk\ddi-query.cpp" "$repo\driver\umd\dxvk\ddi-lifecycle.cpp" "$repo\driver\umd\dxvk\ddi-format.cpp" "$repo\driver\umd\dxvk\ddi-resource-status.cpp" "$repo\driver\umd\dxvk\ddi-input-layout.cpp" "$repo\driver\umd\dxvk\input-layout.cpp" "$repo\driver\umd\dxvk\engine-input-layout.cpp" "$repo\driver\umd\dxvk\umd-etw.cpp" "$repo\driver\umd\dxvk\umd-entry.cpp" /link /Brepro /DEBUG /OPT:REF /OPT:ICF @ltoLink @($repro.Link) '/PDBALTPATH:%_PDB%' '/DEF:obj\amdgpu_wddm_d3d11.def'
+        $dllEntry=if($Arch -eq 'x86'){'Bc250UmdDllEntry@12'}else{'Bc250UmdDllEntry'}
+        Invoke-Bc250UmdCompiler $compilerExe @dllFlags @($repro.Compile) @flavourDefine @includes @($h264Decode.Includes) /LD /Foobj\ /Fe:amdgpu_wddm_d3d11.dll "$repo\driver\umd\dxvk\engine-session.cpp" "$repo\driver\umd\dxvk\engine-memory-log.cpp" "$repo\driver\umd\dxvk\engine-modules.cpp" "$repo\driver\umd\dxvk\ddi-adapter.cpp" "$repo\driver\umd\dxvk\hosted-instance.cpp" "$repo\driver\umd\dxvk\runtime-bridge.cpp" "$repo\driver\umd\dxvk\device-owner.cpp" "$repo\driver\umd\dxvk\runtime-surface.cpp" "$repo\driver\umd\dxvk\runtime-engine-resource.cpp" "$repo\driver\umd\dxvk\runtime-surface-allocation.cpp" "$repo\driver\umd\dxvk\runtime-texture.cpp" "$repo\driver\umd\dxvk\runtime-image-memory.cpp" "/Tp$repo\driver\kmd\dcn_translate.c" "$repo\driver\umd\dxvk\ddi-draw.cpp" "$repo\driver\umd\dxvk\ddi-raster.cpp" "$repo\driver\umd\dxvk\ddi-shader.cpp" "$repo\driver\umd\dxvk\ddi-sampler.cpp" "$repo\driver\umd\dxvk\ddi-fixed-state.cpp" "$repo\driver\umd\dxvk\ddi-blend.cpp" "$repo\driver\umd\dxvk\ddi-resource.cpp" "$repo\driver\umd\dxvk\ddi-buffer-binding.cpp" "$repo\driver\umd\dxvk\ddi-transfer.cpp" "$repo\driver\umd\dxvk\ddi-map.cpp" "$repo\driver\umd\dxvk\ddi-rtv.cpp" "$repo\driver\umd\dxvk\ddi-dsv.cpp" "$repo\driver\umd\dxvk\ddi-uav.cpp" "$repo\driver\umd\dxvk\ddi-output.cpp" "$repo\driver\umd\dxvk\ddi-srv.cpp" "$repo\driver\umd\dxvk\ddi-flush.cpp" "$repo\driver\umd\dxvk\ddi-table.cpp" "$repo\driver\umd\dxvk\ddi-wddm2.cpp" "$repo\driver\umd\dxvk\ddi-wddm22.cpp" "$repo\driver\umd\dxvk\ddi-wddm26.cpp" "$repo\driver\umd\dxvk\ddi-present.cpp" "$repo\driver\umd\dxvk\ddi-dxgi-resources.cpp" "$repo\driver\umd\dxvk\ddi-blt.cpp" "$repo\driver\umd\dxvk\ddi-clear-view.cpp" "$repo\driver\umd\dxvk\ddi-video.cpp" "$repo\driver\umd\dxvk\ddi-video-decode.cpp" "$repo\driver\umd\dxvk\ddi-video-decode-compute.cpp" "$repo\driver\umd\dxvk\ddi-device-create.cpp" "$repo\driver\umd\dxvk\ddi-query.cpp" "$repo\driver\umd\dxvk\ddi-lifecycle.cpp" "$repo\driver\umd\dxvk\ddi-format.cpp" "$repo\driver\umd\dxvk\ddi-resource-status.cpp" "$repo\driver\umd\dxvk\ddi-input-layout.cpp" "$repo\driver\umd\dxvk\input-layout.cpp" "$repo\driver\umd\dxvk\engine-input-layout.cpp" "$repo\driver\umd\dxvk\umd-etw.cpp" "$repo\driver\umd\dxvk\umd-entry.cpp" "$repo\driver\umd\common\umd-dll-entry.cpp" @($h264Decode.Sources) /link /Brepro /DEBUG /OPT:REF /OPT:ICF @ltoLink @($repro.Link) '/PDBALTPATH:%_PDB%' '/DEF:obj\amdgpu_wddm_d3d11.def' "/ENTRY:$dllEntry"
         if ($LASTEXITCODE -ne 0) { throw 'UMD compilation failed' }
         & dumpbin.exe /nologo /exports .\amdgpu_wddm_d3d11.dll
         if ($LASTEXITCODE -ne 0) { throw 'UMD export inspection failed' }
@@ -130,6 +135,8 @@ Set-Bc250VersionStamp -Repo $repo -Files @((Join-Path $OutputDir 'amdgpu_wddm_d3
 # the version stamp, so it reads the bytes this build ships, not an intermediate file.
 & "$PSScriptRoot\test-umd-entry.ps1" -DxvkSource $DxvkSource -UmdPath (Join-Path $OutputDir 'amdgpu_wddm_d3d11.dll') `
     -OutputDir (Join-Path $OutputDir 'quality\umd-entry') -VsInstall $VsInstall -Arch $Arch
+& "$PSScriptRoot\test-umd-dll-entry.ps1" -UmdPath (Join-Path $OutputDir 'amdgpu_wddm_d3d11.dll') -ExportName 'OpenAdapter10_2' `
+    -OutputDir (Join-Path $OutputDir 'quality\umd-dll-entry') -VsInstall $VsInstall -Arch $Arch -Compiler $Compiler -MsvcReason $MsvcReason
 '{0}  amdgpu_wddm_d3d11.dll' -f (Get-FileHash -LiteralPath (Join-Path $OutputDir 'amdgpu_wddm_d3d11.dll')).Hash
 
 

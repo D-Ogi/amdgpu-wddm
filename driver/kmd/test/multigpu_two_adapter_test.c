@@ -162,6 +162,7 @@ static void WRITE_REGISTER_ULONG(volatile ULONG* Reg, ULONG Value) { *Reg = Valu
 #include "gpu_capabilities.h"
 #include "amd_identity_policy.h"
 #include "bc250kmd_escape.h"
+#include "bc250_cpu.h"
 #include "smu_metrics.h"
 #include "adapter_owner.h"
 #include "amd_identity.h"
@@ -237,6 +238,13 @@ static void GuardLog(const char* Format, ...)
 
 static ULONGLONG g_MockNow100Ns = 10000000ull; /* 1 s */
 static ULONGLONG KeQueryInterruptTime(void) { return g_MockNow100Ns; }
+
+#define ALL_PROCESSOR_GROUPS 0xFFFFu
+static ULONG KeQueryActiveProcessorCountEx(USHORT GroupNumber)
+{
+    (void)GroupNumber;
+    return 12u;
+}
 
 static ULONG g_MockSmuMetricsEnable = 1;
 static ULONG g_MockSmuMetricsLayout = 0;

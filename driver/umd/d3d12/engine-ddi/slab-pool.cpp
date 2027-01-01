@@ -914,14 +914,99 @@ HRESULT set_slab_pool_policy(DeviceContext* context, const SlabPoolPolicy* polic
     return S_OK;
 }
 
+void backing_init_pin_release(BackingInitPin* pin) noexcept {
+    if (!pin) return;
+    if (pin->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        delete pin->gpu_node;
+        delete pin;
+    }
+}
+
+void backing_init_unpin_retired(void* ctx) noexcept {
+    auto* pin = static_cast<BackingInitPin*>(ctx);
+    if (!pin) return;
+    DeviceContext* c = pin->context;
+    if (c) {
+        ResidencyEvictHook evict_fn = c->residency_evict;
+        void* evict_cookie = c->residency_evict_cookie;
+        if (!evict_fn && c->slab_pool && c->slab_pool->evict_slab) {
+            evict_fn = c->slab_pool->evict_slab;
+            evict_cookie = c->slab_pool->evict_cookie;
+        }
+        bool woke = false;
+        AcquireSRWLockExclusive(&c->residency_pin_lock);
+        while (pin->residency_in_flight != 0) {
+            uint32_t epoch = c->residency_pin_epoch;
+            ReleaseSRWLockExclusive(&c->residency_pin_lock);
+            WaitOnAddress(&c->residency_pin_epoch, &epoch, sizeof(epoch), INFINITE);
+            AcquireSRWLockExclusive(&c->residency_pin_lock);
+        }
+        pin->init_active = false;
+        const uint32_t to_evict = pin->deferred_evicts;
+        pin->deferred_evicts = 0;
+        const D3DKMT_HANDLE alloc = pin->allocation;
+        if (pin->backing_alive && to_evict > 0 && alloc && evict_fn) {
+            pin->residency_in_flight = 1;
+            ReleaseSRWLockExclusive(&c->residency_pin_lock);
+            uint32_t succeeded = 0;
+            for (uint32_t i = 0; i < to_evict; ++i) {
+                if (evict_fn(evict_cookie, alloc, 1) == S_OK)
+                    ++succeeded;
+                else
+                    break;
+            }
+            AcquireSRWLockExclusive(&c->residency_pin_lock);
+            const uint32_t remaining = to_evict - succeeded;
+            if (pin->backing_alive && remaining > 0) pin->deferred_evicts += remaining;
+            pin->residency_in_flight = 0;
+            ++c->residency_pin_epoch;
+            woke = true;
+        }
+        const bool keep_active = pin->backing_alive && (pin->init_active || pin->deferred_evicts > 0);
+        pin->active_or_deferred.store(keep_active, std::memory_order_release);
+        ReleaseSRWLockExclusive(&c->residency_pin_lock);
+        if (woke) WakeByAddressAll(&c->residency_pin_epoch);
+    }
+    backing_init_pin_release(pin);
+}
+
+void backing_release_init_gpu_pin(DeviceContext* c, BackingInitPin* pin, PendingRelease* node,
+                                  bool submitted) noexcept {
+    if (!pin) {
+        delete node;
+        return;
+    }
+    if (!submitted || !c || !node) {
+        delete node;
+        backing_init_unpin_retired(pin);
+        return;
+    }
+    ReleasePayload payload{{nullptr, nullptr}, false, {}, c->next_id.fetch_add(1), false, false};
+    payload.two_phase_retire = true;
+    payload.on_retired = &backing_init_unpin_retired;
+    payload.on_retired_ctx = pin;
+    node->payload = payload;
+    c->release(node);
+}
+
 struct ResidencyTx {
     struct Item {
         SlabSuballoc* sa;
         bool changed_child;
         bool active;                            // false: an Evict of a child that was not resident
     };
+    struct PinItem {
+        BackingInitPin* pin;
+        bool elided;                            // Evict: incremented deferred_evicts; Make: decremented deferred_evicts
+    };
     struct ExtraEvict {
         Slab* slab;
+        D3DKMT_HANDLE alloc;
+        uint32_t count;
+        uint32_t dropped;
+    };
+    struct PinExtraEvict {
+        BackingInitPin* pin;
         D3DKMT_HANDLE alloc;
         uint32_t count;
         uint32_t dropped;
@@ -932,6 +1017,8 @@ struct ResidencyTx {
     std::vector<Slab*> locked_slabs;            // ALL touched slabs locked for mixed-batch rollback safety
     std::vector<Slab*> kernel_slabs;            // subset forwarded to kernel MakeResidentCb / EvictCb
     std::vector<ExtraEvict> extra_evicts;       // pre-reserved for extra cross-queue E_PENDING refs on 1->0 Evict
+    std::vector<PinItem> pins;                  // dedicated committed RT/DS pins still active_or_deferred
+    std::vector<PinExtraEvict> pin_extra_evicts; // pre-reserved for retrying preserved deferred_evicts on Evict
 };
 
 namespace {
@@ -942,13 +1029,18 @@ constexpr size_t kResidencyTxKeep = 256;
 
 // The pool keeps the last transaction with the room its lists grew to, so a warm call takes no heap block. Two calls
 // at once are no problem: the second makes its own transaction, and the pool keeps whichever is given back last.
+// When pool is null (32-bit or private-slab-off), allocates directly for active dedicated RT init pins only.
 ResidencyTx* take_residency_tx(SlabPool* pool) noexcept {
-    if (ResidencyTx* tx = pool->residency_tx.exchange(nullptr, std::memory_order_acquire)) {
-        tx->items.clear();
-        tx->locked_slabs.clear();
-        tx->kernel_slabs.clear();
-        tx->extra_evicts.clear();
-        return tx;
+    if (pool) {
+        if (ResidencyTx* tx = pool->residency_tx.exchange(nullptr, std::memory_order_acquire)) {
+            tx->items.clear();
+            tx->locked_slabs.clear();
+            tx->kernel_slabs.clear();
+            tx->extra_evicts.clear();
+            tx->pins.clear();
+            tx->pin_extra_evicts.clear();
+            return tx;
+        }
     }
     return new (std::nothrow) ResidencyTx();
 }
@@ -959,7 +1051,8 @@ void free_residency_tx(SlabPool* pool) noexcept {
 
 void give_residency_tx(SlabPool* pool, ResidencyTx* tx) noexcept {
     if (!tx) return;
-    if (!pool || tx->items.capacity() > kResidencyTxKeep || tx->locked_slabs.capacity() > kResidencyTxKeep) {
+    if (!pool || tx->items.capacity() > kResidencyTxKeep || tx->locked_slabs.capacity() > kResidencyTxKeep ||
+        tx->pins.capacity() > kResidencyTxKeep) {
         delete tx;
         return;
     }
@@ -990,10 +1083,48 @@ void wait_slabs_idle_locked(SlabPool* pool, const std::vector<Slab*>& slabs) noe
     }
 }
 
+void wait_pins_idle_locked(DeviceContext* c, const std::vector<ResidencyTx::PinItem>& pins) noexcept {
+    for (;;) {
+        bool any_busy = false;
+        for (const auto& item : pins) {
+            if (item.pin->residency_in_flight != 0) {
+                any_busy = true;
+                break;
+            }
+        }
+        if (!any_busy) break;
+        uint32_t epoch = c->residency_pin_epoch;
+        ReleaseSRWLockExclusive(&c->residency_pin_lock);
+        WaitOnAddress(&c->residency_pin_epoch, &epoch, sizeof(epoch), INFINITE);
+        AcquireSRWLockExclusive(&c->residency_pin_lock);
+    }
+}
+
+// Lock-free fast-check for an active dedicated committed RT/DS init residency pin.
+// Returns null with zero locks or allocations for all steady-state and non-RT objects.
+BackingInitPin* backing_init_pin_of(DeviceContext* c, D3D12DDI_HANDLE_AND_TYPE object) noexcept {
+    if (!c || !object.Handle) return nullptr;
+    const Backing* b = nullptr;
+    switch (object.Type) {
+    case D3D12DDI_HT_HEAP:
+        if (auto* h = record_of<HeapRecord>(object.Handle, Tag::Heap, c)) b = h->backing;
+        break;
+    case D3D12DDI_HT_0012_RESOURCE:
+        if (auto* r = record_of<ResourceRecord>(object.Handle, Tag::Resource, c)) b = r->backing;
+        break;
+    default:
+        return nullptr;
+    }
+    if (!b || !b->init_pin || !b->imported || !b->memory.allocation) return nullptr;
+    if (!b->init_pin->active_or_deferred.load(std::memory_order_acquire)) return nullptr;
+    return b->init_pin;
+}
+
 // The part of a transaction that MakeResident and Evict share. It takes no lock and changes no residency state, so
 // every refusal is here, before there is anything to roll back. It writes the kernel allocation of each object with
-// one of its own to out_allocations (publish_residency_plan removes the duplicates), and it gathers the slab children
-// and their slabs in *out_tx. *out_tx stays null for a batch without slab children, which needs no transaction at all.
+// one of its own to out_allocations (publish_residency_plan removes the duplicates), and it gathers slab children
+// and active dedicated RT init pins in *out_tx. *out_tx stays null for steady-state batches without slabs or active
+// init pins, which need no transaction at all.
 HRESULT resolve_residency_batch(DeviceContext* c, UINT count, const D3D12DDI_HANDLE_AND_TYPE* objects,
                                 D3DKMT_HANDLE* out_allocations, UINT out_capacity, uint32_t* out_n,
                                 ResidencyTxPtr* out_tx) noexcept {
@@ -1011,6 +1142,14 @@ HRESULT resolve_residency_batch(DeviceContext* c, UINT count, const D3D12DDI_HAN
                 tx->items.push_back({sa, false, true});
                 continue;
             }
+            if (BackingInitPin* pin = backing_init_pin_of(c, objects[i])) {
+                if (!tx) {
+                    tx.reset(take_residency_tx(c->slab_pool));
+                    if (!tx) return E_OUTOFMEMORY;
+                }
+                tx->pins.push_back({pin, false});
+                continue;
+            }
             D3DKMT_HANDLE alloc = 0;
             const HRESULT hr = object_allocation(c, objects[i], &alloc);
             if (hr == S_FALSE && !alloc) continue;
@@ -1018,25 +1157,39 @@ HRESULT resolve_residency_batch(DeviceContext* c, UINT count, const D3D12DDI_HAN
             out_allocations[n++] = alloc;
         }
         if (tx) {
-            auto& items = tx->items;
-            std::sort(items.begin(), items.end(), [](const ResidencyTx::Item& a, const ResidencyTx::Item& b) {
-                return std::less<>{}(a.sa, b.sa);
-            });
-            items.erase(std::unique(items.begin(), items.end(),
-                                    [](const ResidencyTx::Item& a, const ResidencyTx::Item& b) {
-                                        return a.sa == b.sa;
-                                    }),
-                        items.end());
-            auto& slabs = tx->locked_slabs;
-            slabs.reserve(items.size());
-            for (const auto& item : items) {
-                Slab* s = item.sa->slab;
-                if (!s->backing || !s->backing->memory.allocation) return E_UNEXPECTED;
-                slabs.push_back(s);
+            if (!tx->items.empty()) {
+                auto& items = tx->items;
+                std::sort(items.begin(), items.end(), [](const ResidencyTx::Item& a, const ResidencyTx::Item& b) {
+                    return std::less<>{}(a.sa, b.sa);
+                });
+                items.erase(std::unique(items.begin(), items.end(),
+                                        [](const ResidencyTx::Item& a, const ResidencyTx::Item& b) {
+                                            return a.sa == b.sa;
+                                        }),
+                            items.end());
+                auto& slabs = tx->locked_slabs;
+                slabs.reserve(items.size());
+                for (const auto& item : items) {
+                    Slab* s = item.sa->slab;
+                    if (!s->backing || !s->backing->memory.allocation) return E_UNEXPECTED;
+                    slabs.push_back(s);
+                }
+                std::sort(slabs.begin(), slabs.end(), std::less<>{});
+                slabs.erase(std::unique(slabs.begin(), slabs.end()), slabs.end());
+                tx->kernel_slabs.reserve(slabs.size());
             }
-            std::sort(slabs.begin(), slabs.end(), std::less<>{});
-            slabs.erase(std::unique(slabs.begin(), slabs.end()), slabs.end());
-            tx->kernel_slabs.reserve(slabs.size());
+            if (!tx->pins.empty()) {
+                auto& pins = tx->pins;
+                std::sort(pins.begin(), pins.end(),
+                          [](const ResidencyTx::PinItem& a, const ResidencyTx::PinItem& b) {
+                              return std::less<>{}(a.pin, b.pin);
+                          });
+                pins.erase(std::unique(pins.begin(), pins.end(),
+                                       [](const ResidencyTx::PinItem& a, const ResidencyTx::PinItem& b) {
+                                           return a.pin == b.pin;
+                                       }),
+                           pins.end());
+            }
         }
     } catch (...) {
         return E_OUTOFMEMORY;
@@ -1070,33 +1223,69 @@ HRESULT prepare_residency_make(DeviceContext* c, UINT count, const D3D12DDI_HAND
     if (hr != S_OK) return hr;
     if (tx) {
         SlabPool* pool = c->slab_pool;
-        AcquireSRWLockExclusive(&pool->residency_lock);
-        wait_slabs_idle_locked(pool, tx->locked_slabs);
+        bool slabs_pinned = false;
+        // Strict non-nested lock order: pool->residency_lock (release) -> c->residency_pin_lock (release).
+        if (pool && !tx->locked_slabs.empty()) {
+            AcquireSRWLockExclusive(&pool->residency_lock);
+            wait_slabs_idle_locked(pool, tx->locked_slabs);
 
-        // Determine which slabs must go to kernel MakeResidentCb BEFORE mutating any child/slab state:
-        //   - kernel_residency_refs == 0 (first runtime MakeResident or previously evicted), OR
-        //   - pending_sync == true (prior MakeResident returned E_PENDING and no S_OK has confirmed completion yet,
-        //     so every subsequent MakeResident on any paging queue gets a valid fence on its own paging queue).
-        for (Slab* s : tx->locked_slabs) {
-            if (s->kernel_residency_refs == 0 || s->pending_sync) {
-                out_allocations[n++] = s->backing->memory.allocation;
-                tx->kernel_slabs.push_back(s);
+            // Determine which slabs must go to kernel MakeResidentCb BEFORE mutating any child/slab state:
+            //   - kernel_residency_refs == 0 (first runtime MakeResident or previously evicted), OR
+            //   - pending_sync == true (prior MakeResident returned E_PENDING and no S_OK has confirmed completion yet,
+            //     so every subsequent MakeResident on any paging queue gets a valid fence on its own paging queue).
+            for (Slab* s : tx->locked_slabs) {
+                if (s->kernel_residency_refs == 0 || s->pending_sync) {
+                    out_allocations[n++] = s->backing->memory.allocation;
+                    tx->kernel_slabs.push_back(s);
+                } else {
+                    pool->make_resident_elided.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            for (auto& item : tx->items) {
+                ++item.sa->residency_count;
+                if (item.sa->residency_count == 1) {
+                    item.changed_child = true;
+                    ++item.sa->slab->resident_children;
+                }
+            }
+            // Hold slabs in-flight while a kernel call is pending or while pins below may still add a kernel call.
+            if (n || !tx->pins.empty()) {
+                for (Slab* s : tx->locked_slabs) s->residency_in_flight = 1;
+                slabs_pinned = true;
+            }
+            ReleaseSRWLockExclusive(&pool->residency_lock);
+        }
+        if (!tx->pins.empty()) {
+            AcquireSRWLockExclusive(&c->residency_pin_lock);
+            wait_pins_idle_locked(c, tx->pins);
+            for (auto& item : tx->pins) {
+                if (item.pin->deferred_evicts > 0) {
+                    --item.pin->deferred_evicts;
+                    item.elided = true;
+                } else {
+                    item.elided = false;
+                    out_allocations[n++] = item.pin->allocation;
+                }
+            }
+            if (n) {
+                for (auto& item : tx->pins) item.pin->residency_in_flight = 1;
             } else {
-                pool->make_resident_elided.fetch_add(1, std::memory_order_relaxed);
+                // Batch completes immediately without a kernel call: clear active_or_deferred on pins now idle.
+                for (auto& item : tx->pins) {
+                    const bool keep =
+                        item.pin->backing_alive && (item.pin->init_active || item.pin->deferred_evicts > 0);
+                    item.pin->active_or_deferred.store(keep, std::memory_order_release);
+                }
             }
+            ReleaseSRWLockExclusive(&c->residency_pin_lock);
         }
-        for (auto& item : tx->items) {
-            ++item.sa->residency_count;
-            if (item.sa->residency_count == 1) {
-                item.changed_child = true;
-                ++item.sa->slab->resident_children;
-            }
+        if (slabs_pinned && !n) {
+            AcquireSRWLockExclusive(&pool->residency_lock);
+            for (Slab* s : tx->locked_slabs) s->residency_in_flight = 0;
+            ++pool->residency_epoch;
+            ReleaseSRWLockExclusive(&pool->residency_lock);
+            WakeByAddressAll(&pool->residency_epoch);
         }
-        // With a kernel call, ALL touched slabs (including elided ones) stay locked until finish_residency_make, so a
-        // kernel failure on any other allocation rolls back every item without racing concurrent calls.
-        if (n)
-            for (Slab* s : tx->locked_slabs) s->residency_in_flight = 1;
-        ReleaseSRWLockExclusive(&pool->residency_lock);
     }
     publish_residency_plan(out_allocations, n, std::move(tx), out_plan);
     return S_OK;
@@ -1109,8 +1298,8 @@ void finish_residency_make(DeviceContext* c, void* token, HRESULT hr,
     auto* tx = static_cast<ResidencyTx*>(token);
     if (!tx) return;
     SlabPool* pool = c ? c->slab_pool : nullptr;
-    if (pool) {
-        const bool accepted = (hr == S_OK || hr == E_PENDING);
+    const bool accepted = (hr == S_OK || hr == E_PENDING);
+    if (pool && !tx->locked_slabs.empty()) {
         AcquireSRWLockExclusive(&pool->residency_lock);
         if (accepted) {
             for (Slab* s : tx->kernel_slabs) {
@@ -1130,6 +1319,22 @@ void finish_residency_make(DeviceContext* c, void* token, HRESULT hr,
         ReleaseSRWLockExclusive(&pool->residency_lock);
         WakeByAddressAll(&pool->residency_epoch);
     }
+    if (c && !tx->pins.empty()) {
+        AcquireSRWLockExclusive(&c->residency_pin_lock);
+        if (!accepted) {
+            for (auto& item : tx->pins) {
+                if (item.elided) ++item.pin->deferred_evicts;
+            }
+        }
+        for (auto& item : tx->pins) {
+            item.pin->residency_in_flight = 0;
+            const bool keep = item.pin->backing_alive && (item.pin->init_active || item.pin->deferred_evicts > 0);
+            item.pin->active_or_deferred.store(keep, std::memory_order_release);
+        }
+        ++c->residency_pin_epoch;
+        ReleaseSRWLockExclusive(&c->residency_pin_lock);
+        WakeByAddressAll(&c->residency_pin_epoch);
+    }
     give_residency_tx(pool, tx);
 }
 
@@ -1145,39 +1350,77 @@ HRESULT prepare_residency_evict(DeviceContext* c, UINT count, const D3D12DDI_HAN
     if (tx) {
         // The last room this transaction needs, before the lock: no step after the first change of the residency state
         // may fail. On a warm pool the list already holds it.
-        try {
-            tx->extra_evicts.reserve(tx->locked_slabs.size());
-        } catch (...) {
-            return E_OUTOFMEMORY;
+        if (!tx->locked_slabs.empty()) {
+            try {
+                tx->extra_evicts.reserve(tx->locked_slabs.size());
+            } catch (...) {
+                return E_OUTOFMEMORY;
+            }
+        }
+        if (!tx->pins.empty()) {
+            try {
+                tx->pin_extra_evicts.reserve(tx->pins.size());
+            } catch (...) {
+                return E_OUTOFMEMORY;
+            }
         }
         SlabPool* pool = c->slab_pool;
-        AcquireSRWLockExclusive(&pool->residency_lock);
-        wait_slabs_idle_locked(pool, tx->locked_slabs);
+        bool slabs_pinned = false;
+        // Strict non-nested lock order: pool->residency_lock (release) -> c->residency_pin_lock (release).
+        if (pool && !tx->locked_slabs.empty()) {
+            AcquireSRWLockExclusive(&pool->residency_lock);
+            wait_slabs_idle_locked(pool, tx->locked_slabs);
 
-        for (auto& item : tx->items) {
-            if (item.sa->residency_count > 0) {
-                --item.sa->residency_count;
-                if (item.sa->residency_count == 0) {
-                    item.changed_child = true;
-                    if (item.sa->slab->resident_children > 0) --item.sa->slab->resident_children;
+            for (auto& item : tx->items) {
+                if (item.sa->residency_count > 0) {
+                    --item.sa->residency_count;
+                    if (item.sa->residency_count == 0) {
+                        item.changed_child = true;
+                        if (item.sa->slab->resident_children > 0) --item.sa->slab->resident_children;
+                    }
+                } else {
+                    item.active = false;
                 }
-            } else {
-                item.active = false;
             }
-        }
-        for (Slab* s : tx->locked_slabs) {
-            if (s->resident_children == 0 && s->pending_init_children == 0 && s->kernel_residency_refs > 0) {
-                out_allocations[n++] = s->backing->memory.allocation;
-                tx->kernel_slabs.push_back(s);
-                s->acquire_ready.store(0, std::memory_order_release);
-            } else {
-                pool->evict_elided.fetch_add(1, std::memory_order_relaxed);
+            for (Slab* s : tx->locked_slabs) {
+                if (s->resident_children == 0 && s->pending_init_children == 0 && s->kernel_residency_refs > 0) {
+                    out_allocations[n++] = s->backing->memory.allocation;
+                    tx->kernel_slabs.push_back(s);
+                    s->acquire_ready.store(0, std::memory_order_release);
+                } else {
+                    pool->evict_elided.fetch_add(1, std::memory_order_relaxed);
+                }
             }
+            if (n || !tx->pins.empty()) {
+                for (Slab* s : tx->locked_slabs) s->residency_in_flight = 1;
+                slabs_pinned = true;
+            }
+            ReleaseSRWLockExclusive(&pool->residency_lock);
         }
-        // As in prepare_residency_make: with a kernel call, every touched slab stays locked until finish_residency_evict.
-        if (n)
-            for (Slab* s : tx->locked_slabs) s->residency_in_flight = 1;
-        ReleaseSRWLockExclusive(&pool->residency_lock);
+        if (!tx->pins.empty()) {
+            AcquireSRWLockExclusive(&c->residency_pin_lock);
+            wait_pins_idle_locked(c, tx->pins);
+            for (auto& item : tx->pins) {
+                if (item.pin->init_active) {
+                    ++item.pin->deferred_evicts;
+                    item.elided = true;
+                } else {
+                    item.elided = false;
+                    out_allocations[n++] = item.pin->allocation;
+                }
+            }
+            if (n) {
+                for (auto& item : tx->pins) item.pin->residency_in_flight = 1;
+            }
+            ReleaseSRWLockExclusive(&c->residency_pin_lock);
+        }
+        if (slabs_pinned && !n) {
+            AcquireSRWLockExclusive(&pool->residency_lock);
+            for (Slab* s : tx->locked_slabs) s->residency_in_flight = 0;
+            ++pool->residency_epoch;
+            ReleaseSRWLockExclusive(&pool->residency_lock);
+            WakeByAddressAll(&pool->residency_epoch);
+        }
     }
     publish_residency_plan(out_allocations, n, std::move(tx), out_plan);
     return S_OK;
@@ -1187,7 +1430,7 @@ void finish_residency_evict(DeviceContext* c, void* token, HRESULT hr) noexcept 
     auto* tx = static_cast<ResidencyTx*>(token);
     if (!tx) return;
     SlabPool* pool = c ? c->slab_pool : nullptr;
-    if (pool) {
+    if (pool && !tx->locked_slabs.empty()) {
         AcquireSRWLockExclusive(&pool->residency_lock);
         if (hr == S_OK) {
             for (Slab* s : tx->kernel_slabs) {
@@ -1240,6 +1483,55 @@ void finish_residency_evict(DeviceContext* c, void* token, HRESULT hr) noexcept 
         ++pool->residency_epoch;
         ReleaseSRWLockExclusive(&pool->residency_lock);
         WakeByAddressAll(&pool->residency_epoch);
+    }
+    if (c && !tx->pins.empty()) {
+        ResidencyEvictHook evict_fn = c->residency_evict;
+        void* evict_cookie = c->residency_evict_cookie;
+        if (!evict_fn && pool && pool->evict_slab) {
+            evict_fn = pool->evict_slab;
+            evict_cookie = pool->evict_cookie;
+        }
+        AcquireSRWLockExclusive(&c->residency_pin_lock);
+        if (hr == S_OK) {
+            if (evict_fn) {
+                for (auto& item : tx->pins) {
+                    BackingInitPin* pin = item.pin;
+                    if (!pin->init_active && pin->backing_alive && pin->deferred_evicts > 0 && pin->allocation) {
+                        tx->pin_extra_evicts.push_back({pin, pin->allocation, pin->deferred_evicts, 0});
+                        pin->deferred_evicts = 0;
+                    }
+                }
+            }
+            if (!tx->pin_extra_evicts.empty()) {
+                // All tx->pins keep residency_in_flight == 1 while retrying preserved deferred_evicts outside the lock.
+                ReleaseSRWLockExclusive(&c->residency_pin_lock);
+                for (auto& ex : tx->pin_extra_evicts) {
+                    for (uint32_t i = 0; i < ex.count; ++i) {
+                        if (evict_fn(evict_cookie, ex.alloc, 1) == S_OK)
+                            ++ex.dropped;
+                        else
+                            break;
+                    }
+                }
+                AcquireSRWLockExclusive(&c->residency_pin_lock);
+                for (const auto& ex : tx->pin_extra_evicts) {
+                    const uint32_t remaining = ex.count - ex.dropped;
+                    if (ex.pin->backing_alive && remaining > 0) ex.pin->deferred_evicts += remaining;
+                }
+            }
+        } else {
+            for (auto& item : tx->pins) {
+                if (item.elided && item.pin->deferred_evicts > 0) --item.pin->deferred_evicts;
+            }
+        }
+        for (auto& item : tx->pins) {
+            item.pin->residency_in_flight = 0;
+            const bool keep = item.pin->backing_alive && (item.pin->init_active || item.pin->deferred_evicts > 0);
+            item.pin->active_or_deferred.store(keep, std::memory_order_release);
+        }
+        ++c->residency_pin_epoch;
+        ReleaseSRWLockExclusive(&c->residency_pin_lock);
+        WakeByAddressAll(&c->residency_pin_epoch);
     }
     give_residency_tx(pool, tx);
 }

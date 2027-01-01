@@ -20,6 +20,14 @@
 
 static int checks, failures;
 
+/* The driver always knows the active core count, so it decodes with bc250_smu_metrics_parse_ex. The cases below
+ * read a table on its own, where an unknown count (0, fail-closed on stock core temperatures) is what they mean. */
+static enum bc250_smu_metrics_parse bc250_smu_metrics_parse(const unsigned char *raw, unsigned int length,
+							    unsigned int layout, struct bc250_smu_metrics *out)
+{
+	return bc250_smu_metrics_parse_ex(raw, length, layout, 0u, out);
+}
+
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
 #define STOCK BC250_SMU_METRICS_LAYOUT_STOCK
@@ -61,14 +69,24 @@ struct table {
 struct layout_checks {
 	SAME(half_size, sizeof(struct half) == BC250_SMU_METRICS_HALF);
 	SAME(table_size, sizeof(struct table) == BC250_SMU_METRICS_BYTES);
+	SAME(core_clk, offsetof(struct half, core_mhz) == BC250_SMU_METRICS_OFF_CORE_CLK);
+	SAME(core_power, offsetof(struct half, core_mw) == BC250_SMU_METRICS_OFF_CORE_POWER);
+	SAME(core_temp, offsetof(struct half, core_cc) == BC250_SMU_METRICS_OFF_CORE_TEMP);
+	SAME(l3_clk, offsetof(struct half, l3_mhz) == BC250_SMU_METRICS_OFF_L3_CLK);
+	SAME(l3_temp, offsetof(struct half, l3_cc) == BC250_SMU_METRICS_OFF_L3_TEMP);
 	SAME(c0, offsetof(struct half, c0_residency) == BC250_SMU_METRICS_OFF_C0);
 	SAME(gfxclk, offsetof(struct half, gfx_mhz) == BC250_SMU_METRICS_OFF_GFXCLK);
 	SAME(gfx_temp, offsetof(struct half, gfx_cc) == BC250_SMU_METRICS_OFF_GFX_TEMP);
+	SAME(socclk, offsetof(struct half, soc_mhz) == BC250_SMU_METRICS_OFF_SOCCLK);
+	SAME(vclk, offsetof(struct half, vclk_mhz) == BC250_SMU_METRICS_OFF_VCLK);
+	SAME(dclk, offsetof(struct half, dclk_mhz) == BC250_SMU_METRICS_OFF_DCLK);
+	SAME(memclk, offsetof(struct half, mem_mhz) == BC250_SMU_METRICS_OFF_MEMCLK);
 	SAME(voltage, offsetof(struct half, mv) == BC250_SMU_METRICS_OFF_VOLTAGE);
 	SAME(current, offsetof(struct half, ma) == BC250_SMU_METRICS_OFF_CURRENT);
 	SAME(power, offsetof(struct half, mw) == BC250_SMU_METRICS_OFF_POWER);
 	SAME(socket, offsetof(struct half, socket_mw) == BC250_SMU_METRICS_OFF_SOCKET);
 	SAME(soc_temp, offsetof(struct half, soc_cc) == BC250_SMU_METRICS_OFF_SOC_TEMP);
+	SAME(edge_temp, offsetof(struct half, edge_cc) == BC250_SMU_METRICS_OFF_EDGE_TEMP);
 	SAME(throttler, offsetof(struct half, throttler) == BC250_SMU_METRICS_OFF_THROTTLER);
 	SAME(spare, offsetof(struct half, spare) == BC250_SMU_METRICS_OFF_SPARE);
 	SAME(core_overflow, offsetof(struct half, c0_residency) + 6 * sizeof(unsigned short) == BC250_SMU_METRICS_OFF_GFXCLK);
@@ -121,14 +139,24 @@ struct layout8_checks {
 	/* The driver's constants against the declaration. */
 	SAME(half8_size, sizeof(struct half8) == BC250_SMU_METRICS_8C_HALF);
 	SAME(table8_size, sizeof(struct table8) == BC250_SMU_METRICS_8C_BYTES);
+	SAME(core_clk8, offsetof(struct half8, core_mhz) == BC250_SMU_METRICS_8C_OFF_CORE_CLK);
+	SAME(core_power8, offsetof(struct half8, core_mw) == BC250_SMU_METRICS_8C_OFF_CORE_POWER);
+	SAME(core_temp8, offsetof(struct half8, core_cc) == BC250_SMU_METRICS_8C_OFF_CORE_TEMP);
+	SAME(l3_clk8, offsetof(struct half8, l3_mhz) == BC250_SMU_METRICS_8C_OFF_L3_CLK);
+	SAME(l3_temp8, offsetof(struct half8, l3_cc) == BC250_SMU_METRICS_8C_OFF_L3_TEMP);
 	SAME(c0_8, offsetof(struct half8, c0_residency) == BC250_SMU_METRICS_8C_OFF_C0);
 	SAME(gfxclk8, offsetof(struct half8, gfx_mhz) == BC250_SMU_METRICS_8C_OFF_GFXCLK);
 	SAME(gfx_temp8, offsetof(struct half8, gfx_cc) == BC250_SMU_METRICS_8C_OFF_GFX_TEMP);
+	SAME(socclk8, offsetof(struct half8, soc_mhz) == BC250_SMU_METRICS_8C_OFF_SOCCLK);
+	SAME(vclk8, offsetof(struct half8, vclk_mhz) == BC250_SMU_METRICS_8C_OFF_VCLK);
+	SAME(dclk8, offsetof(struct half8, dclk_mhz) == BC250_SMU_METRICS_8C_OFF_DCLK);
+	SAME(memclk8, offsetof(struct half8, mem_mhz) == BC250_SMU_METRICS_8C_OFF_MEMCLK);
 	SAME(voltage8, offsetof(struct half8, mv) == BC250_SMU_METRICS_8C_OFF_VOLTAGE);
 	SAME(current8, offsetof(struct half8, ma) == BC250_SMU_METRICS_8C_OFF_CURRENT);
 	SAME(power8, offsetof(struct half8, mw) == BC250_SMU_METRICS_8C_OFF_POWER);
 	SAME(socket8, offsetof(struct half8, socket_mw) == BC250_SMU_METRICS_8C_OFF_SOCKET);
 	SAME(soc_temp8, offsetof(struct half8, soc_cc) == BC250_SMU_METRICS_8C_OFF_SOC_TEMP);
+	SAME(edge_temp8, offsetof(struct half8, edge_cc) == BC250_SMU_METRICS_8C_OFF_EDGE_TEMP);
 	SAME(throttler8, offsetof(struct half8, throttler) == BC250_SMU_METRICS_8C_OFF_THROTTLER);
 	SAME(spare8, offsetof(struct half8, spare) == BC250_SMU_METRICS_8C_OFF_SPARE);
 	SAME(core_overflow8, offsetof(struct half8, c0_residency) + 8 * sizeof(unsigned short) ==
@@ -522,14 +550,14 @@ static void eight_core(void)
 		CHECK(m.gfx_mhz == 1234 && m.gfx_cc == 4321 && m.soc_mv == 1001 && m.gfx_mv == 902);
 		CHECK(m.soc_mw == 11111 && m.gfx_mw == 22222 && m.socket_mw == 99999 && m.socket_avg_mw == 88888);
 		CHECK(m.soc_cc == 5151 && m.throttler == 0xBEEF);
-		/* A change in a field the driver does not publish (the CPU arrays, Current[], the other clocks, edge, the
-		 * counters, the average half except its socket power) changes nothing it publishes. */
+		/* A change in an unpublished byte (Spare, Average except Average.CurrentSocketPower, SampleStartTime,
+		 * SampleStopTime) changes nothing the parser publishes. */
 		for (k = 0; k < sizeof(raw); k++) {
 			struct bc250_smu_metrics n;
-			int published = (k >= BC250_SMU_METRICS_8C_OFF_C0 && k < BC250_SMU_METRICS_8C_OFF_C0 + 16u);
-			for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++)
-				if (k >= offsets[i] && k < offsets[i] + widths[i])
-					published = 1;
+			int published = (k < BC250_SMU_METRICS_8C_OFF_SPARE) ||
+				(k >= BC250_SMU_METRICS_8C_HALF + BC250_SMU_METRICS_8C_OFF_SOCKET &&
+				 k < BC250_SMU_METRICS_8C_HALF + BC250_SMU_METRICS_8C_OFF_SOCKET + 4u) ||
+				(k >= BC250_SMU_METRICS_8C_OFF_ACCNT && k < BC250_SMU_METRICS_8C_OFF_ACCNT + 4u);
 			if (published)
 				continue;
 			eight_copy(raw, &t);
@@ -1053,6 +1081,584 @@ static void report(void)
 	CHECK(bc250_smu_metrics_marker(many, sizeof(many), EIGHT) == 0xFu);
 }
 
+/* ---- extended fields, deterministic 8-core stock guard, and real captures ------------------------------ */
+
+static void extended_fields(void)
+{
+	struct table s;
+	struct table8 t8;
+	struct bc250_smu_metrics m;
+	struct bc250_smu_metrics_reader r;
+	unsigned char raw[COPY];
+	unsigned int i;
+
+	/* 1. Stock 6-core with active_cores == 6: all 6 cores, L3[0..1], and extra scalars are trusted. */
+	good_table(&s);
+	for (i = 0; i < 6u; i++) {
+		s.current.core_mhz[i] = (unsigned short)(1500u + i * 400u);
+		s.current.core_mw[i] = 1000u + i * 250u;
+		s.current.core_cc[i] = (unsigned short)(5500u + i * 100u);
+		s.current.c0_residency[i] = (unsigned short)(10u + i * 10u);
+	}
+	s.current.l3_mhz[0] = 3400; s.current.l3_mhz[1] = 3500;
+	s.current.l3_cc[0] = 6900; s.current.l3_cc[1] = 6850; /* intentionally hotter than Core[5] (6000) */
+	s.current.soc_mhz = 1254; s.current.vclk_mhz = 0; s.current.dclk_mhz = 1111; s.current.mem_mhz = 450;
+	s.current.ma[0] = 12345; s.current.ma[1] = 45678;
+	s.current.edge_cc = 6125;
+	s.accnt = 98765u;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 6u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_count == 6u);
+	CHECK(m.core_clk_valid_mask == 0x3Fu && m.core_power_valid_mask == 0x3Fu);
+	CHECK(m.core_temp_valid_mask == 0x3Fu && m.core_c0_valid_mask == 0x3Fu);
+	CHECK(m.l3_clk_valid_mask == 0x3u && m.l3_temp_valid_mask == 0x3u);
+	/* CPU_TEMP = max(valid CoreTemperature[], valid L3Temperature[0..1]): L3[0] (6900) > Core[5] (6000). */
+	CHECK(m.cpu_temp_valid == 1u && m.cpu_cc == 6900u && (m.scalar_valid_mask & BC250_SMU_VALID_CPU_CC));
+	CHECK(m.cpu_clk_valid == 1u && m.cpu_mhz == 3500u && (m.scalar_valid_mask & BC250_SMU_VALID_CPU_MHZ));
+	CHECK(m.l3_mhz[0] == 3400u && m.l3_mhz[1] == 3500u && m.l3_cc[0] == 6900u && m.l3_cc[1] == 6850u);
+	CHECK(m.socclk_mhz == 1254u && m.vclk_mhz == 0u && m.dclk_mhz == 1111u && m.memclk_mhz == 450u);
+	CHECK(m.soc_ma == 12345u && m.gfx_ma == 45678u && m.edge_cc == 6125u && m.accnt == 98765u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_SOCCLK_MHZ) && (m.scalar_valid_mask & BC250_SMU_VALID_VCLK_MHZ));
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_DCLK_MHZ) && (m.scalar_valid_mask & BC250_SMU_VALID_MEMCLK_MHZ));
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_SOC_MA) && (m.scalar_valid_mask & BC250_SMU_VALID_GFX_MA));
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_EDGE_CC) && (m.scalar_valid_mask & BC250_SMU_VALID_ACCNT));
+	CHECK(m.core_mhz[6] == 0u && m.core_mhz[7] == 0u && m.core_cc[6] == 0u && m.core_cc[7] == 0u);
+	/* When CoreTemperature[] is hotter than L3Temperature[], cpu_cc takes CoreTemperature[]. */
+	s.current.core_cc[2] = 7200u;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 6u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.cpu_temp_valid == 1u && m.cpu_cc == 7200u);
+
+	/* 2. Patched 8-core layout: all 8 cores and L3[0..1] trusted regardless of active_cores. */
+	good_table8(&t8);
+	t8.current.core_cc[7] = 6150;
+	t8.current.l3_cc[0] = 6500; /* hotter than Core[7] */
+	t8.current.core_mhz[6] = 3650;
+	t8.current.vclk_mhz = 800;
+	t8.current.dclk_mhz = 1111;
+	eight_copy(raw, &t8);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), EIGHT, 0u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_count == 8u && m.core_clk_valid_mask == 0xFFu && m.core_power_valid_mask == 0xFFu);
+	CHECK(m.core_temp_valid_mask == 0xFFu && m.core_c0_valid_mask == 0xFFu);
+	CHECK(m.l3_clk_valid_mask == 0x3u && m.l3_temp_valid_mask == 0x3u);
+	CHECK(m.cpu_temp_valid == 1u && m.cpu_cc == 6500u && m.l3_cc[0] == 6500u && m.core_cc[7] == 6150u);
+	CHECK(m.cpu_clk_valid == 1u && m.cpu_mhz == 3650u);
+	CHECK(m.vclk_mhz == 800u && m.dclk_mhz == 1111u && m.soc_ma == 20000u && m.gfx_ma == 60000u && m.accnt == 777u);
+
+	/* 3. Real Unit A 8-core stock capture (evidence/windows/2026-11-12-core-unlock/05-metrics-table-raw-8-cores.txt):
+	 *    Silicon-proven 8-core stock map: core_count=8, CoreFrequency[0..7], CorePower[1..7], CoreTemp[4..5],
+	 *    L3Freq[0..1], L3Temp[0..1], C0[0..6], Gfxclk lost, cpu_cc = max(Core[4..5], L3[0..1]) == 5850. */
+	{
+		static const unsigned int captured[61] = {
+			0x05780578, 0x05780578, 0x05780578, 0x05780578, 0x00000125, 0x00000197, 0x00000066, 0x00000068,
+			0x00000068, 0x00000068, 0x000000E3, 0x162B16C1, 0x05780578, 0x165D16DA, 0x004D002B, 0x00240045,
+			0x00240024, 0x181F0025, 0x000004E6, 0x01C20457, 0x00000326, 0x00000338, 0x0000108B, 0x0000522F,
+			0x00000D56, 0x000043CD, 0x0000B675, 0x1644168F, 0x00000000, 0x05780578, 0x05780578, 0x05780578,
+			0x0035C480, 0x00000004, 0x00000004, 0x00000004, 0x00000004, 0x00000004, 0x0007615F, 0x00122CEF,
+			0x15F91676, 0x0C820C7A, 0x163116BF, 0x00020004, 0x00020002, 0x00020002, 0x0AD30002, 0x000004E6,
+			0x01C20457, 0x00000326, 0x00000332, 0x000004D9, 0x00004FA7, 0x00000470, 0x00004113, 0x0000AB2C,
+			0x15F8166C, 0x00000000, 0x1C6FD2FC, 0x1DEFF7A2, 0x000003EF };
+		unsigned char cap[COPY];
+		memset(cap, BC250_SMU_METRICS_POISON, sizeof(cap));
+		for (i = 0; i < 61u; i++) {
+			unsigned int j;
+			for (j = 0; j < 4u; j++) cap[4u * i + j] = (unsigned char)(captured[i] >> (8u * j));
+		}
+		CHECK(bc250_smu_metrics_parse_ex(cap, sizeof(cap), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+		CHECK(m.core_count == 8u);
+		CHECK(m.clock_lost == 1u && m.gfx_mhz == 0u && (m.scalar_valid_mask & BC250_SMU_VALID_GFX_MHZ) == 0u);
+		CHECK((m.scalar_valid_mask & BC250_SMU_VALID_GFX_CC) != 0u && m.gfx_cc == 6175u);
+		CHECK(m.core_clk_valid_mask == 0xFFu && m.cpu_clk_valid == 1u && m.cpu_mhz == 1400u);
+		CHECK(m.core_mhz[6] == 1400u && m.core_mhz[7] == 1400u);
+		CHECK(m.core_power_valid_mask == 0xFEu && m.core_mw[0] == 0u && m.core_mw[1] == 293u && m.core_mw[2] == 407u);
+		CHECK(m.core_mw[3] == 102u && m.core_mw[4] == 104u && m.core_mw[5] == 104u);
+		CHECK(m.core_mw[6] == 104u && m.core_mw[7] == 227u);
+		CHECK(m.core_temp_valid_mask == 0x30u);
+		CHECK(m.core_cc[0] == 0u && m.core_cc[1] == 0u && m.core_cc[2] == 0u && m.core_cc[3] == 0u);
+		CHECK(m.core_cc[4] == 5825u && m.core_cc[5] == 5675u && m.core_cc[6] == 0u && m.core_cc[7] == 0u);
+		CHECK(m.l3_clk_valid_mask == 0x3u && m.l3_mhz[0] == 1400u && m.l3_mhz[1] == 1400u);
+		CHECK(m.l3_temp_valid_mask == 0x3u && m.l3_cc[0] == 5850u && m.l3_cc[1] == 5725u);
+		CHECK(m.cpu_temp_valid == 1u && m.cpu_cc == 5850u);
+		CHECK(m.core_c0_valid_mask == 0x7Fu && m.core_c0[0] == 43u && m.core_c0[1] == 77u);
+		CHECK(m.core_c0[6] == 37u && m.core_c0[7] == 0u);
+		CHECK(m.socclk_mhz == 1254u && m.vclk_mhz == 0u && m.dclk_mhz == 1111u && m.memclk_mhz == 450u);
+		CHECK(m.soc_ma == 4235u && m.gfx_ma == 21039u && m.edge_cc == 5700u && m.accnt == 1007u);
+
+		/* Reader carries active_cores into bc250_smu_metrics_record. */
+		bc250_smu_metrics_reader_init(&r, 1, 1, 0, STOCK);
+		bc250_smu_metrics_reader_set_cores(&r, 8u);
+		CHECK(r.active_cores == 8u);
+		CHECK(bc250_smu_metrics_record(&r, 1000, 0, cap, sizeof(cap)) == 0);
+		CHECK(r.last.cpu_temp_valid == 1u && r.last.cpu_cc == 5850u && r.last.core_cc[4] == 5825u);
+
+		/* Unknown topology (active_cores == 0) on stock fails closed on CoreTemperature[] and CPU_TEMP. */
+		CHECK(bc250_smu_metrics_parse_ex(cap, sizeof(cap), STOCK, 0u, &m) == BC250_SMU_METRICS_PARSE_OK);
+		CHECK(m.core_count == 6u && m.core_temp_valid_mask == 0u && m.cpu_temp_valid == 0u && m.cpu_cc == 0u);
+		CHECK((m.scalar_valid_mask & BC250_SMU_VALID_CPU_CC) == 0u);
+		CHECK(m.core_power_valid_mask == 0x3Eu && m.l3_clk_valid_mask == 0u && m.l3_temp_valid_mask == 0x3u);
+	}
+
+	/* 4. Adversarial plausible-power overwrite trap: CorePower[6..7] = 8500 / 9200 land at @36..@43
+	 *    (CoreTemp[0..3] slots) looking like 85 C and 92 C. Deterministic 8-core stock guard reads them as
+	 *    core_mw[6..7], keeps CoreTemp[0..3] invalidated, and never leaks them into cpu_cc. */
+	good_table(&s);
+	s.current.core_mw[0] = 500u; /* synthetic small value at @12..@15 (CoreFrequency[6..7]) */
+	s.current.core_cc[0] = 8500u; s.current.core_cc[1] = 0u; /* @36..@39 = CorePower[6] = 8500 mW */
+	s.current.core_cc[2] = 9200u; s.current.core_cc[3] = 0u; /* @40..@43 = CorePower[7] = 9200 mW */
+	s.current.core_cc[4] = 5800u; s.current.core_cc[5] = 5700u;
+	s.current.l3_mhz[0] = 3400u; s.current.l3_mhz[1] = 3500u;
+	s.current.l3_cc[0] = 5900u; s.current.l3_cc[1] = 5850u;
+	s.current.gfx_mhz = 0u; /* idle 8-core stock: C0[6] == 0 at @68..@69 */
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_count == 8u);
+	CHECK(m.clock_lost == 1u && m.gfx_mhz == 0u && (m.scalar_valid_mask & BC250_SMU_VALID_GFX_MHZ) == 0u);
+	CHECK(m.core_power_valid_mask == 0xFEu && m.core_mw[0] == 0u);
+	CHECK(m.core_mw[6] == 8500u && m.core_mw[7] == 9200u);
+	CHECK(m.core_temp_valid_mask == 0x30u);
+	CHECK(m.core_cc[0] == 0u && m.core_cc[1] == 0u && m.core_cc[2] == 0u && m.core_cc[3] == 0u);
+	CHECK(m.cpu_temp_valid == 1u && m.cpu_cc == 5900u);
+	CHECK(m.l3_clk_valid_mask == 0x3u && m.l3_mhz[0] == 3400u && m.l3_mhz[1] == 3500u);
+	CHECK(m.l3_temp_valid_mask == 0x3u && m.l3_cc[0] == 5900u);
+	CHECK(m.core_c0_valid_mask == 0x7Fu && m.core_c0[6] == 0u && m.core_c0[7] == 0u);
+
+	/* 5. Idle 8-core stock with C0[6] == 0, caught by CorePower[0] > MAX_MW even if caller passed active_cores == 6. */
+	s.current.core_mw[0] = 0x05780578u; /* CoreFrequency[6..7] = {1400, 1400} > 300000 mW */
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 6u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_count == 8u && m.clock_lost == 1u && (m.scalar_valid_mask & BC250_SMU_VALID_GFX_MHZ) == 0u);
+	CHECK(m.core_power_valid_mask == 0xFEu && m.core_mw[0] == 0u && m.core_mw[6] == 8500u && m.core_mw[7] == 9200u);
+	CHECK(m.core_temp_valid_mask == 0x30u && m.cpu_temp_valid == 1u && m.cpu_cc == 5900u);
+	CHECK(m.l3_clk_valid_mask == 0x3u && m.core_c0_valid_mask == 0x7Fu);
+
+	/* 6. Unknown active_cores (0 or non-6/8) on clean stock table fails closed on CoreTemperature[], CorePower[0],
+	 *    L3Frequency[], derived CPU_TEMP, derived CPU_CLK, and ambiguous GfxclkFrequency == 0. */
+	good_table(&s);
+	for (i = 0; i < 6u; i++) {
+		s.current.core_mhz[i] = 3200u;
+		s.current.core_mw[i] = 1000u;
+		s.current.core_cc[i] = 5500u;
+	}
+	s.current.l3_mhz[0] = 3400u; s.current.l3_mhz[1] = 3400u;
+	s.current.l3_cc[0] = 5600u; s.current.l3_cc[1] = 5600u;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 0u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_temp_valid_mask == 0u && m.cpu_temp_valid == 0u && m.cpu_cc == 0u);
+	CHECK(m.core_clk_valid_mask == 0x3Fu && m.cpu_clk_valid == 0u && m.cpu_mhz == 0u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_CPU_MHZ) == 0u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_GFX_MHZ) != 0u && m.gfx_mhz == 1500u);
+	CHECK(m.core_power_valid_mask == 0x3Eu && m.core_mw[0] == 0u);
+	CHECK(m.l3_clk_valid_mask == 0u && m.l3_mhz[0] == 0u && m.l3_mhz[1] == 0u);
+	CHECK(m.l3_temp_valid_mask == 0x3u && m.l3_cc[0] == 5600u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 12u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_temp_valid_mask == 0u && m.cpu_temp_valid == 0u && m.cpu_cc == 0u);
+	CHECK(m.cpu_clk_valid == 0u && m.cpu_mhz == 0u && (m.scalar_valid_mask & BC250_SMU_VALID_CPU_MHZ) == 0u);
+	/* Unknown active_cores with gfx_mhz == 0: ambiguous idle-8c C0[6]==0 vs gated-6c clock -> GFX_MHZ invalid. */
+	s.current.gfx_mhz = 0u;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 0u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.clock_lost == 0u && m.gfx_mhz == 0u && (m.scalar_valid_mask & BC250_SMU_VALID_GFX_MHZ) == 0u);
+	/* Unknown active_cores with idle-8c overrun signature (gfx_mhz == 0 + CoreFrequency[6..7] in @12..@15):
+	 * marks clock_lost == 1 and keeps GFX_MHZ invalid. */
+	s.current.core_mw[0] = 0x05780578u;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 0u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.clock_lost == 1u && m.gfx_mhz == 0u && (m.scalar_valid_mask & BC250_SMU_VALID_GFX_MHZ) == 0u);
+
+	/* 6b. Genuine 6-core stock table with poisoned/OOB CorePower[0] while GfxclkFrequency is a real clock
+	 *     MUST NOT false-positive as 8-core overrun (only CorePower[0] clears, core_count stays 6). */
+	{
+		static const unsigned int bad_cp0[3] = {
+			0xFFFFFFFFu,
+			BC250_SMU_METRICS_MAX_MW + 1u,
+			0x05780578u /* looks like two 1400 MHz clocks, but gfx_mhz == 1500 proves no C0[6] overrun */
+		};
+		unsigned int k;
+		for (k = 0; k < 3u; k++) {
+			good_table(&s);
+			for (i = 0; i < 6u; i++) {
+				s.current.core_mw[i] = 1200u;
+				s.current.core_cc[i] = 5800u;
+			}
+			s.current.core_mw[0] = bad_cp0[k];
+			stock_copy(raw, &s);
+			CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 6u, &m) == BC250_SMU_METRICS_PARSE_OK);
+			CHECK(m.core_count == 6u && m.clock_lost == 0u && m.gfx_mhz == 1500u);
+			CHECK((m.scalar_valid_mask & BC250_SMU_VALID_GFX_MHZ) != 0u);
+			CHECK(m.core_power_valid_mask == 0x3Eu && m.core_mw[0] == 0u);
+			CHECK(m.core_temp_valid_mask == 0x3Fu && m.cpu_temp_valid == 1u && m.cpu_cc == 5800u);
+		}
+		/* Even with gfx_mhz == 0, poisoned 0xFFFFFFFF or OOB MAX_MW+1 at @12..@15 is NOT two valid clocks. */
+		for (k = 0; k < 2u; k++) {
+			good_table(&s);
+			for (i = 0; i < 6u; i++) {
+				s.current.core_mw[i] = 1200u;
+				s.current.core_cc[i] = 5800u;
+			}
+			s.current.gfx_mhz = 0u;
+			s.current.core_mw[0] = bad_cp0[k];
+			stock_copy(raw, &s);
+			CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 6u, &m) == BC250_SMU_METRICS_PARSE_OK);
+			CHECK(m.core_count == 6u && m.clock_lost == 0u && m.core_power_valid_mask == 0x3Eu);
+			CHECK(m.core_temp_valid_mask == 0x3Fu);
+		}
+	}
+
+	/* 6c. All CoreTemperature[] AND L3Temperature[0..1] invalid on known topologies (STOCK+6, STOCK+8, 8CORE):
+	 *     derived CPU_TEMP stays invalid and zero. */
+	good_table(&s);
+	for (i = 0; i < 6u; i++)
+		s.current.core_cc[i] = (i % 3u == 0u) ? 0u : (i % 3u == 1u ? 0xFFFFu : (BC250_SMU_METRICS_MAX_CC + 1u));
+	s.current.l3_cc[0] = 0u; s.current.l3_cc[1] = 0xFFFFu;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 6u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_temp_valid_mask == 0u && m.l3_temp_valid_mask == 0u);
+	CHECK(m.cpu_temp_valid == 0u && m.cpu_cc == 0u && (m.scalar_valid_mask & BC250_SMU_VALID_CPU_CC) == 0u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_temp_valid_mask == 0u && m.l3_temp_valid_mask == 0u);
+	CHECK(m.cpu_temp_valid == 0u && m.cpu_cc == 0u && (m.scalar_valid_mask & BC250_SMU_VALID_CPU_CC) == 0u);
+	good_table8(&t8);
+	for (i = 0; i < 8u; i++)
+		t8.current.core_cc[i] = (i % 3u == 0u) ? 0u : (i % 3u == 1u ? 0xFFFFu : (BC250_SMU_METRICS_MAX_CC + 1u));
+	t8.current.l3_cc[0] = BC250_SMU_METRICS_MAX_CC + 1u; t8.current.l3_cc[1] = 0u;
+	eight_copy(raw, &t8);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), EIGHT, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_temp_valid_mask == 0u && m.l3_temp_valid_mask == 0u);
+	CHECK(m.cpu_temp_valid == 0u && m.cpu_cc == 0u && (m.scalar_valid_mask & BC250_SMU_VALID_CPU_CC) == 0u);
+
+	/* 7. Poisoned / zero / out-of-bounds boundaries on all extended fields (clear bit => value == 0). */
+	good_table(&s);
+	s.current.core_mhz[0] = 0u;
+	s.current.core_mhz[1] = BC250_SMU_METRICS_MAX_CLK_MHZ;
+	s.current.core_mhz[2] = BC250_SMU_METRICS_MAX_CLK_MHZ + 1u;
+	s.current.core_mhz[3] = 0xFFFFu;
+	s.current.core_mhz[4] = 3500u;
+	s.current.core_mhz[5] = 0xFFFFu;
+	s.current.core_mw[0] = 0u;
+	s.current.core_mw[1] = BC250_SMU_METRICS_MAX_MW;
+	s.current.core_mw[2] = BC250_SMU_METRICS_MAX_MW + 1u;
+	s.current.core_mw[3] = 0xFFFFFFFFu;
+	s.current.core_mw[4] = 1234u;
+	s.current.core_mw[5] = 0xFFFFFFFFu;
+	s.current.core_cc[0] = 0u;                                  /* 0 C is invalid */
+	s.current.core_cc[1] = 1u;                                  /* 0.01 C is valid lower bound */
+	s.current.core_cc[2] = BC250_SMU_METRICS_MAX_CC;            /* 150.00 C is valid upper bound */
+	s.current.core_cc[3] = BC250_SMU_METRICS_MAX_CC + 1u;       /* OOB */
+	s.current.core_cc[4] = 0xFFFFu;                             /* poison */
+	s.current.core_cc[5] = 0u;
+	s.current.l3_mhz[0] = BC250_SMU_METRICS_MAX_CLK_MHZ;
+	s.current.l3_mhz[1] = BC250_SMU_METRICS_MAX_CLK_MHZ + 1u;
+	s.current.l3_cc[0] = 0u;
+	s.current.l3_cc[1] = 0xFFFFu;
+	s.current.soc_mhz = 0xFFFFu;
+	s.current.vclk_mhz = BC250_SMU_METRICS_MAX_CLK_MHZ + 1u;
+	s.current.dclk_mhz = BC250_SMU_METRICS_MAX_CLK_MHZ;
+	s.current.mem_mhz = 0u;
+	s.current.ma[0] = BC250_SMU_METRICS_MAX_MA;
+	s.current.ma[1] = BC250_SMU_METRICS_MAX_MA + 1u;
+	s.current.edge_cc = 0u;
+	s.accnt = 0xFFFFFFFFu;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 6u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_clk_valid_mask == ((1u << 0) | (1u << 1) | (1u << 4)));
+	CHECK(m.core_mhz[0] == 0u && m.core_mhz[1] == 5000u && m.core_mhz[2] == 0u && m.core_mhz[3] == 0u);
+	CHECK(m.core_mhz[4] == 3500u && m.core_mhz[5] == 0u && m.cpu_mhz == 5000u);
+	CHECK(m.core_power_valid_mask == ((1u << 0) | (1u << 1) | (1u << 4)));
+	CHECK(m.core_mw[0] == 0u && m.core_mw[1] == 300000u && m.core_mw[2] == 0u && m.core_mw[3] == 0u);
+	CHECK(m.core_temp_valid_mask == ((1u << 1) | (1u << 2)));
+	CHECK(m.core_cc[0] == 0u && m.core_cc[1] == 1u && m.core_cc[2] == 15000u && m.core_cc[3] == 0u && m.core_cc[4] == 0u);
+	CHECK(m.cpu_temp_valid == 1u && m.cpu_cc == 15000u);
+	CHECK(m.l3_clk_valid_mask == 0x1u && m.l3_mhz[0] == 5000u && m.l3_mhz[1] == 0u);
+	CHECK(m.l3_temp_valid_mask == 0u && m.l3_cc[0] == 0u && m.l3_cc[1] == 0u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_SOCCLK_MHZ) == 0u && m.socclk_mhz == 0u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_VCLK_MHZ) == 0u && m.vclk_mhz == 0u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_DCLK_MHZ) != 0u && m.dclk_mhz == 5000u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_MEMCLK_MHZ) != 0u && m.memclk_mhz == 0u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_SOC_MA) != 0u && m.soc_ma == BC250_SMU_METRICS_MAX_MA);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_GFX_MA) == 0u && m.gfx_ma == 0u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_EDGE_CC) == 0u && m.edge_cc == 0u);
+	CHECK((m.scalar_valid_mask & BC250_SMU_VALID_ACCNT) == 0u && m.accnt == 0u);
+}
+
+/* Real recorded bytes from all 5 Linux gpu_metrics_v2_2 captures (E21, L1006, L1007, L1031 boot-b, L1031 visit).
+ * Each fixture carries the exact 128-byte Linux sysfs capture, maps its recorded SmuMetrics fields into a stock
+ * 6-core SmuMetrics_t buffer, and verifies parser decode and derived CPU temperature/clock rules. */
+static unsigned short le16_buf(const unsigned char *b, unsigned int off)
+{
+	return (unsigned short)((unsigned int)b[off] | ((unsigned int)b[off + 1u] << 8));
+}
+
+static void real_linux_captures(void)
+{
+	struct capture_case {
+		const char *name;
+		unsigned char v22[128];
+		unsigned int expect_cpu_cc;
+		unsigned int expect_l3_cc[2];
+		unsigned int expect_cpu_mhz;
+		unsigned int expect_gfx_cc;
+		unsigned int expect_soc_cc;
+	};
+	static const struct capture_case cases[5] = {
+		{ "E21", {
+			0x80,0x00,0x02,0x02, 0xbc,0x1b,0xdb,0x1a, 0x7d,0x19,0xc8,0x19, 0x64,0x19,0x00,0x19,
+			0x7d,0x19,0x19,0x19, 0xff,0xff,0xff,0xff, 0xaf,0x19,0x64,0x19, 0xff,0xff,0xff,0xff,
+			0xec,0xce,0xbf,0x26, 0x5b,0x00,0x00,0x00, 0xa1,0x0a,0xff,0xff, 0xf7,0x29,0x46,0x7b,
+			0x62,0x01,0x62,0x00, 0x56,0x03,0x56,0x00, 0x1d,0x08,0x54,0x00, 0xff,0xff,0xff,0xff,
+			0xdc,0x05,0xe6,0x04, 0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0xdc,0x05,0xe6,0x04,
+			0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0x13,0x06,0x13,0x06, 0xac,0x0d,0x13,0x06,
+			0xac,0x0d,0x13,0x06, 0xff,0xff,0xff,0xff, 0xac,0x0d,0xac,0x0d, 0x00,0x00,0x00,0x00,
+			0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff
+		  }, 6600u, { 6575u, 6500u }, 3500u, 7100u, 6875u },
+		{ "L1006", {
+			0x80,0x00,0x02,0x02, 0x8a,0x1b,0xdb,0x1a, 0x45,0x1a,0xc8,0x19, 0x45,0x1a,0x7d,0x19,
+			0x32,0x19,0x19,0x19, 0xff,0xff,0xff,0xff, 0x2c,0x1a,0x7d,0x19, 0xff,0xff,0xff,0xff,
+			0xa8,0x90,0x01,0x9f, 0x2c,0x00,0x00,0x00, 0x0a,0xf9,0xff,0xff, 0x6d,0x18,0x46,0x7b,
+			0x63,0x00,0x61,0x00, 0xb3,0x02,0x44,0x04, 0x5c,0x00,0xff,0x03, 0xff,0xff,0xff,0xff,
+			0xdc,0x05,0xe6,0x04, 0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0xdc,0x05,0xe6,0x04,
+			0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0x13,0x06,0xac,0x0d, 0xac,0x0d,0x13,0x06,
+			0x13,0x06,0xac,0x0d, 0xff,0xff,0xff,0xff, 0xac,0x0d,0xac,0x0d, 0x00,0x00,0x00,0x00,
+			0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff
+		  }, 6725u, { 6700u, 6525u }, 3500u, 7050u, 6875u },
+		{ "L1007", {
+			0x80,0x00,0x02,0x02, 0x8a,0x1b,0xdb,0x1a, 0x7d,0x19,0x19,0x19, 0x00,0x19,0x6a,0x18,
+			0x83,0x18,0x06,0x18, 0xff,0xff,0xff,0xff, 0x32,0x19,0x6a,0x18, 0xff,0xff,0xff,0xff,
+			0xbe,0x6d,0xe0,0xc9, 0x47,0x00,0x00,0x00, 0x68,0xe8,0xff,0xff, 0xc7,0x07,0x46,0x7b,
+			0x14,0x02,0x54,0x00, 0x4f,0x00,0xd3,0x00, 0x4e,0x00,0x4e,0x00, 0xff,0xff,0xff,0xff,
+			0xdc,0x05,0xe6,0x04, 0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0xdc,0x05,0xe6,0x04,
+			0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0xb9,0x08,0x3c,0x05, 0x3c,0x05,0xb9,0x08,
+			0x3c,0x05,0x3c,0x05, 0xff,0xff,0xff,0xff, 0xb9,0x08,0xb9,0x08, 0x00,0x00,0x00,0x00,
+			0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff
+		  }, 6525u, { 6450u, 6250u }, 2233u, 7050u, 6875u },
+		{ "L1031-boot-b", {
+			0x80,0x00,0x02,0x02, 0xed,0x17,0x6a,0x18, 0xc7,0x15,0x12,0x16, 0x63,0x15,0xe0,0x15,
+			0xe0,0x15,0xc7,0x15, 0xff,0xff,0xff,0xff, 0xc7,0x15,0xe0,0x15, 0xff,0xff,0xff,0xff,
+			0x3d,0xc0,0xb6,0xeb, 0xb5,0x00,0x00,0x00, 0x63,0xe4,0xff,0xff, 0xab,0x09,0x23,0x76,
+			0x3c,0x00,0x3d,0x00, 0x3b,0x00,0x3b,0x00, 0x3c,0x00,0x3a,0x00, 0xff,0xff,0xff,0xff,
+			0xd8,0x05,0xe4,0x04, 0xc0,0x01,0xc0,0x01, 0x00,0x00,0x56,0x04, 0xdc,0x05,0xe6,0x04,
+			0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0x43,0x05,0x87,0x0a, 0x43,0x05,0x43,0x05,
+			0x43,0x05,0x87,0x0a, 0xff,0xff,0xff,0xff, 0x87,0x0a,0x87,0x0a, 0x00,0x00,0x00,0x00,
+			0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff
+		  }, 5650u, { 5575u, 5600u }, 2695u, 6125u, 6250u },
+		/* L1031-visit: Core[3] = 5500, L3[1] = 5550 -> CPU_TEMP = max(Core[], L3[]) == 5550. */
+		{ "L1031-visit", {
+			0x80,0x00,0x02,0x02, 0xa8,0x16,0x0c,0x17, 0x63,0x15,0x4a,0x15, 0xe6,0x14,0x7c,0x15,
+			0x31,0x15,0x63,0x15, 0xff,0xff,0xff,0xff, 0x4a,0x15,0xae,0x15, 0xff,0xff,0xff,0xff,
+			0xaf,0x8a,0x43,0xc5, 0x12,0x00,0x00,0x00, 0x5f,0xee,0xff,0xff, 0x31,0x1a,0x39,0x70,
+			0x4d,0x00,0x26,0x03, 0x42,0x00,0x61,0x08, 0x44,0x00,0x41,0x00, 0xff,0xff,0xff,0xff,
+			0xdc,0x05,0xe6,0x04, 0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0xdc,0x05,0xe6,0x04,
+			0xc2,0x01,0xc2,0x01, 0x00,0x00,0x57,0x04, 0x13,0x06,0xac,0x0d, 0x13,0x06,0xac,0x0d,
+			0x13,0x06,0x13,0x06, 0xff,0xff,0xff,0xff, 0xac,0x0d,0xac,0x0d, 0x00,0x00,0x00,0x00,
+			0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff
+		  }, 5550u, { 5450u, 5550u }, 3500u, 5800u, 5900u }
+	};
+	unsigned int c, i;
+
+	for (c = 0; c < 5u; c++) {
+		const unsigned char *b = cases[c].v22;
+		struct table s;
+		struct bc250_smu_metrics m;
+		unsigned char raw[COPY];
+
+		memset(&s, 0, sizeof(s));
+		for (i = 0; i < 6u; i++) {
+			s.current.core_cc[i] = le16_buf(b, 8u + i * 2u);
+			s.current.core_mw[i] = le16_buf(b, 48u + i * 2u);
+			s.current.core_mhz[i] = le16_buf(b, 88u + i * 2u);
+		}
+		s.current.l3_cc[0] = le16_buf(b, 24u);
+		s.current.l3_cc[1] = le16_buf(b, 26u);
+		s.current.l3_mhz[0] = le16_buf(b, 104u);
+		s.current.l3_mhz[1] = le16_buf(b, 106u);
+		s.current.gfx_cc = le16_buf(b, 4u);
+		s.current.soc_cc = le16_buf(b, 6u);
+		s.current.gfx_mhz = le16_buf(b, 76u);
+		s.current.soc_mhz = le16_buf(b, 78u);
+		s.current.mem_mhz = le16_buf(b, 80u);
+		s.current.vclk_mhz = le16_buf(b, 84u);
+		s.current.dclk_mhz = le16_buf(b, 86u);
+		s.current.socket_mw = le16_buf(b, 40u);
+		s.current.mw[0] = le16_buf(b, 44u);
+		s.current.mw[1] = le16_buf(b, 46u);
+		s.current.throttler = le16_buf(b, 108u);
+		s.average = s.current;
+		stock_copy(raw, &s);
+
+		CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 6u, &m) == BC250_SMU_METRICS_PARSE_OK);
+		CHECK(m.gfx_cc == cases[c].expect_gfx_cc && m.soc_cc == cases[c].expect_soc_cc);
+		CHECK(m.core_temp_valid_mask == 0x3Fu && m.l3_temp_valid_mask == 0x3u);
+		CHECK(m.cpu_temp_valid == 1u && m.cpu_cc == cases[c].expect_cpu_cc);
+		CHECK(m.l3_cc[0] == cases[c].expect_l3_cc[0] && m.l3_cc[1] == cases[c].expect_l3_cc[1]);
+		CHECK(m.cpu_clk_valid == 1u && m.cpu_mhz == cases[c].expect_cpu_mhz);
+		CHECK(m.socclk_mhz == 1254u && m.vclk_mhz == 0u && m.dclk_mhz == 1111u && m.memclk_mhz == 450u);
+		CHECK((m.scalar_valid_mask & BC250_SMU_VALID_VCLK_MHZ) != 0u);
+		(void)cases[c].name;
+	}
+}
+
+/* Live silicon 8-core stock SMU captures from Unit A (idle, single-core pinned loads on cores 0/1/4/5/6/7, and
+ * all-core load). Proves the exact firmware overwrite map: CoreFrequency[0..7], CorePower[1..7] (CorePower[0] lost),
+ * CoreTemperature[4..5] (0..3 and 6..7 lost), L3Frequency[0..1], L3Temperature[0..1], C0Residency[0..6] (7 lost),
+ * GfxclkFrequency lost, GfxTemperature valid, and CPU_TEMP = max(valid CoreTemperature[], valid L3Temperature[]). */
+static void unpack_words(unsigned char *dst, const unsigned int *words, unsigned int nwords)
+{
+	unsigned int i, j;
+	for (i = 0; i < nwords; i++)
+		for (j = 0; j < 4u; j++)
+			dst[i * 4u + j] = (unsigned char)(words[i] >> (8u * j));
+}
+
+static void real_unita_8core_phases(void)
+{
+	static const unsigned int p_rest[71] = {
+		0x05780578,0x05780578,0x05780578,0x05780578,0x00000004,0x00000004,0x00000004,0x00000004,
+		0x00000004,0x00000004,0x00000004,0x157C15F9,0x05780578,0x15AE1644,0x0002000B,0x00020002,
+		0x00020002,0x17D40002,0x000004E6,0x01C20457,0x00000326,0x00000332,0x000006E4,0x00004F59,
+		0x0000058E,0x000040F7,0x0000AAA5,0x14FF162B,0x00000000,0x05780578,0x05730571,0x056D056D,
+		0x0008BCBC,0x00000004,0x00000004,0x00000004,0x00000004,0x00000004,0x003FB85E,0x003C8FDD,
+		0x156C15D3,0x0C200C3E,0x15951619,0x00020006,0x00020002,0x00020002,0x0A9D0002,0x000004E6,
+		0x01C20457,0x00000326,0x00000332,0x000002DA,0x00004F58,0x00000236,0x000040F7,0x0000A820,
+		0x14C715F9,0x00000000,0x5FA5608F,0x6124010F,0x000003EB,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+		0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF };
+	static const unsigned int p_core0[71] = {
+		0x06130DAC,0x06130613,0x05780578,0x05780578,0x00000004,0x00000005,0x00000004,0x00000004,
+		0x00000004,0x00000004,0x00000004,0x16121644,0x05780DAC,0x162B1851,0x00020064,0x00020002,
+		0x00020002,0x189C0002,0x000004E6,0x01C20457,0x0000049D,0x00000332,0x00000BB8,0x0000522F,
+		0x00000DD7,0x00004349,0x0000B5B2,0x14FF165D,0x00000000,0x06130DAC,0x06130613,0x05780578,
+		0x001BE298,0x00000004,0x00000005,0x00000004,0x00000004,0x00000004,0x0033EAD9,0x0027ADA9,
+		0x15E015F9,0x0C62107D,0x15F217ED,0x00020064,0x00020002,0x00020002,0x0AEF0002,0x000004E6,
+		0x01C20457,0x0000049D,0x00000332,0x00000B9F,0x00004FC1,0x00000DC2,0x00004127,0x0000B47C,
+		0x14B8160C,0x00000000,0x763FF299,0x77C3B4E6,0x000003F9,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+		0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF };
+	static const unsigned int p_core1[71] = {
+		0x0DAC0613,0x06130613,0x05780578,0x05780578,0x000006DB,0x00000004,0x00000005,0x00000004,
+		0x00000005,0x00000004,0x00000004,0x173E1676,0x05780DAC,0x168F17D4,0x0064000B,0x00020002,
+		0x00020002,0x186A0002,0x000004E6,0x01C20457,0x000004A9,0x00000332,0x00000D18,0x00004F59,
+		0x00000FA2,0x000040F7,0x0000B4C9,0x1531162B,0x00000000,0x0DAC0613,0x06130613,0x05780578,
+		0x000B47D5,0x0000066D,0x00000004,0x00000004,0x00000004,0x00000004,0x003EF071,0x002624CD,
+		0x16E61635,0x0CB21096,0x165817B1,0x00640005,0x00020002,0x00020002,0x0ADF0002,0x000004E6,
+		0x01C20457,0x000004A9,0x00000332,0x00000C02,0x00004FEC,0x00000E7E,0x00004144,0x0000B4FE,
+		0x14C5160C,0x00000000,0x8CCFCD25,0x8E4EF712,0x000003EC,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+		0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF };
+	static const unsigned int p_core4[71] = {
+		0x05780578,0x05780578,0x06130DAC,0x06130613,0x00000004,0x00000004,0x00000004,0x0000067E,
+		0x00000004,0x00000005,0x00000004,0x165D1919,0x0DAC0578,0x17BB16C1,0x00020008,0x00020002,
+		0x00020064,0x18830002,0x000004E6,0x01C20457,0x0000049D,0x00000332,0x00000C68,0x0000522F,
+		0x00000EA8,0x00004349,0x0000B636,0x15311644,0x00000000,0x05780579,0x05780578,0x06130DAC,
+		0x00185C9A,0x00000004,0x00000004,0x00000004,0x00000630,0x00000004,0x00306661,0x00388536,
+		0x16041912,0x10A20D75,0x177C16A9,0x00020004,0x00020002,0x00020064,0x0AF70002,0x000004E6,
+		0x01C20457,0x00000497,0x00000332,0x00000BB7,0x00004FE4,0x00000DE7,0x0000413B,0x0000B4B8,
+		0x14C01620,0x00000000,0xC8D97317,0xCA59B71A,0x000003EF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+		0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF };
+	static const unsigned int p_core5[71] = {
+		0x05780578,0x05780578,0x0DAC0613,0x06130613,0x00000005,0x00000004,0x00000004,0x00000004,
+		0x000006B5,0x00000004,0x00000004,0x188316DA,0x0DAC0578,0x1789173E,0x00020008,0x00020002,
+		0x00640002,0x18510002,0x000004E6,0x01C20457,0x000004A9,0x00000332,0x00000BB8,0x0000522F,
+		0x00000DFD,0x00004349,0x0000B558,0x14FF1644,0x00000000,0x05780578,0x05780578,0x0DAC0613,
+		0x001BE0B2,0x00000005,0x00000004,0x00000004,0x00000004,0x00000663,0x00395049,0x0039A4A4,
+		0x184516BA,0x10FD0CF2,0x1749170C,0x00020004,0x00020002,0x00640002,0x0AE80002,0x000004E6,
+		0x01C20457,0x000004A3,0x00000332,0x00000BD8,0x00005023,0x00000E43,0x00004176,0x0000B4F3,
+		0x14D61626,0x00000000,0xDF64020F,0xE0E453DF,0x000003F0,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+		0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF };
+	static const unsigned int p_core6[71] = {
+		0x06130DAC,0x06130613,0x06130613,0x06130DAC,0x00000004,0x00000005,0x00000004,0x00000005,
+		0x00000004,0x00000691,0x00000004,0x16DA1883,0x0DAC0DAC,0x188317ED,0x00020064,0x00020002,
+		0x00020002,0x18B50064,0x000004E6,0x01C20457,0x000004A3,0x00000332,0x0000129C,0x0000522F,
+		0x0000161A,0x00004349,0x0000BDD8,0x15181644,0x00000000,0x077C065E,0x058205FC,0x0613073D,
+		0x0017D24F,0x00000067,0x00000004,0x00000004,0x00000011,0x00000004,0x000C5E82,0x0014225B,
+		0x16C51876,0x11181175,0x18561738,0x00020004,0x00020002,0x00020002,0x0B150064,0x000004E6,
+		0x01C20457,0x00000497,0x00000332,0x00001077,0x00005055,0x000013B8,0x000041AA,0x0000BB46,
+		0x14EA162B,0x00000000,0xF5E80695,0xF769B505,0x000003F3,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+		0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF };
+	static const unsigned int p_core7[71] = {
+		0x05780578,0x05780578,0x06130613,0x0DAC0613,0x00000005,0x00000005,0x00000005,0x00000005,
+		0x00000005,0x00000004,0x000006C3,0x185117A2,0x0DAC0578,0x18B51883,0x00020007,0x00020002,
+		0x00020002,0x18E70002,0x000004E6,0x01C20457,0x0000049D,0x00000332,0x00000BB8,0x0000522F,
+		0x00000DD7,0x00004349,0x0000B5B2,0x15631676,0x00000000,0x06C8096A,0x06C805D3,0x091B0644,
+		0x002CA0D4,0x00000005,0x00000005,0x00000005,0x00000005,0x00000175,0x000C7CFA,0x00044770,
+		0x17F2174B,0x12710F41,0x182B1809,0x00020002,0x00020002,0x00020002,0x0B620002,0x000004E6,
+		0x01C20457,0x0000049D,0x00000332,0x000013AB,0x00005060,0x000017A6,0x000041B9,0x0000BF37,
+		0x14FF1633,0x00000000,0x04F5D59E,0x067A9787,0x000003FB,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+		0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF };
+	static const unsigned int p_all[71] = {
+		0x0DAC0DAC,0x0DAC0DAC,0x0DAC0DAC,0x0DAC0DAC,0x00000774,0x00000733,0x00000734,0x00000702,
+		0x00000750,0x00000723,0x0000074C,0x1FA41F40,0x0DAC0DAC,0x1EAA1F40,0x00640064,0x00640064,
+		0x00640064,0x1CE80064,0x000004E6,0x01C20457,0x000004C8,0x00000332,0x00003675,0x0000522F,
+		0x000042B5,0x00004349,0x0000ED74,0x156316A8,0x00000000,0x0DAC0DAC,0x0DAC0DAC,0x0DAC0DAC,
+		0x0026C0FB,0x000006F3,0x000006A9,0x000006F0,0x000006A8,0x000006DF,0x0025CB15,0x001E88DE,
+		0x1FA11EDC,0x15CB151A,0x1E781EEE,0x00640064,0x00640064,0x00640064,0x0D6A0064,0x000004E6,
+		0x01C20457,0x000004C2,0x00000332,0x000036C1,0x0000522E,0x000042F4,0x00004348,0x0000EE4E,
+		0x152F167E,0x00000000,0x232AEF80,0x24AF1A72,0x000003F9,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+		0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF };
+	unsigned char raw[COPY];
+	struct bc250_smu_metrics m;
+	unsigned int i;
+
+	/* Rest (idle). */
+	unpack_words(raw, p_rest, 71u);
+	CHECK(bc250_smu_metrics_detect(raw, sizeof(raw)) == STOCK);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_count == 8u && m.core_clk_valid_mask == 0xFFu && m.core_power_valid_mask == 0xFEu);
+	CHECK(m.core_temp_valid_mask == 0x30u && m.l3_clk_valid_mask == 0x3u && m.l3_temp_valid_mask == 0x3u);
+	CHECK(m.core_c0_valid_mask == 0x7Fu && m.clock_lost == 1u && (m.scalar_valid_mask & BC250_SMU_VALID_GFX_MHZ) == 0u);
+	CHECK(m.gfx_cc == 6100u && m.cpu_cc == 5700u && m.l3_mhz[0] == 1400u && m.l3_mhz[1] == 1400u);
+	CHECK(m.core_mw[0] == 0u && m.core_c0[7] == 0u);
+
+	/* Core 0 loaded: core_mhz[0]==3500, core_mw[0] lost (0), c0[0]==100, l3_mhz[0]==3500, l3_cc[0]==6225 -> cpu_cc==6225. */
+	unpack_words(raw, p_core0, 71u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_mhz[0] == 3500u && m.core_mw[0] == 0u && (m.core_power_valid_mask & 1u) == 0u);
+	CHECK(m.core_c0[0] == 100u && m.l3_mhz[0] == 3500u && m.l3_mhz[1] == 1400u);
+	CHECK(m.l3_cc[0] == 6225u && m.l3_cc[1] == 5675u && m.cpu_cc == 6225u && m.gfx_cc == 6300u);
+
+	/* Core 1 loaded: core_mhz[1]==3500, core_mw[1]==1755, c0[1]==100, l3_cc[0]==6100 -> cpu_cc==6100. */
+	unpack_words(raw, p_core1, 71u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_mhz[1] == 3500u && m.core_mw[1] == 1755u && m.core_c0[1] == 100u);
+	CHECK(m.l3_cc[0] == 6100u && m.cpu_cc == 6100u);
+
+	/* Core 4 loaded: core_mhz[4]==3500, core_mw[4]==1662, c0[4]==100, core_cc[4]==6425 jumps -> cpu_cc==6425. */
+	unpack_words(raw, p_core4, 71u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_mhz[4] == 3500u && m.core_mw[4] == 1662u && m.core_c0[4] == 100u);
+	CHECK(m.core_cc[4] == 6425u && m.core_cc[5] == 5725u && m.l3_mhz[1] == 3500u && m.l3_cc[1] == 6075u);
+	CHECK(m.cpu_cc == 6425u);
+
+	/* Core 5 loaded: core_mhz[5]==3500, core_mw[5]==1717, c0[5]==100, core_cc[5]==6275 jumps -> cpu_cc==6275. */
+	unpack_words(raw, p_core5, 71u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_mhz[5] == 3500u && m.core_mw[5] == 1717u && m.core_c0[5] == 100u);
+	CHECK(m.core_cc[4] == 5850u && m.core_cc[5] == 6275u && m.l3_mhz[1] == 3500u && m.cpu_cc == 6275u);
+
+	/* Core 6 loaded: core_mhz[6]==3500 (@12), core_mw[6]==1681 (@36), c0[6]==100 (@68), l3_cc[1]==6275. */
+	unpack_words(raw, p_core6, 71u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_mhz[6] == 3500u && m.core_mw[6] == 1681u && m.core_c0[6] == 100u);
+	CHECK(m.l3_mhz[0] == 3500u && m.l3_mhz[1] == 3500u && m.l3_cc[1] == 6275u && m.cpu_cc == 6275u);
+	CHECK(m.clock_lost == 1u && m.gfx_mhz == 0u && m.gfx_cc == 6325u);
+
+	/* Core 7 loaded: core_mhz[7]==3500 (@14), core_mw[7]==1731 (@40), c0[7] lost (0), l3_cc[1]==6325 -> cpu_cc==6325. */
+	unpack_words(raw, p_core7, 71u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_mhz[7] == 3500u && m.core_mw[7] == 1731u);
+	CHECK(m.core_c0_valid_mask == 0x7Fu && m.core_c0[7] == 0u);
+	CHECK(m.l3_mhz[0] == 1400u && m.l3_mhz[1] == 3500u && m.l3_cc[1] == 6325u && m.cpu_cc == 6325u);
+
+	/* All 8 cores loaded: all 8 clocks 3500, CorePower[1..7] ~1800-1900 mW, C0[0..6]==100, cpu_cc==8100. */
+	unpack_words(raw, p_all, 71u);
+	CHECK(bc250_smu_metrics_parse_ex(raw, sizeof(raw), STOCK, 8u, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.core_count == 8u && m.core_clk_valid_mask == 0xFFu && m.cpu_mhz == 3500u);
+	for (i = 0; i < 8u; i++) CHECK(m.core_mhz[i] == 3500u);
+	CHECK(m.core_power_valid_mask == 0xFEu && m.core_mw[0] == 0u);
+	CHECK(m.core_mw[1] == 1908u && m.core_mw[2] == 1843u && m.core_mw[3] == 1844u && m.core_mw[4] == 1794u);
+	CHECK(m.core_mw[5] == 1872u && m.core_mw[6] == 1827u && m.core_mw[7] == 1868u);
+	CHECK(m.core_c0_valid_mask == 0x7Fu && m.cpu_c0_valid == 1u && m.cpu_c0_permille == 1000u && m.core_c0[7] == 0u);
+	for (i = 0; i < 7u; i++) CHECK(m.core_c0[i] == 100u);
+	CHECK(m.core_cc[4] == 8000u && m.core_cc[5] == 8100u && m.l3_cc[0] == 8000u && m.l3_cc[1] == 7850u);
+	CHECK(m.cpu_cc == 8100u && m.l3_mhz[0] == 3500u && m.l3_mhz[1] == 3500u);
+	CHECK(m.clock_lost == 1u && m.gfx_mhz == 0u && m.gfx_cc == 7400u && m.socket_mw == 60788u && m.socket_avg_mw == 61006u);
+}
+
 int main(void)
 {
 	layout();
@@ -1062,6 +1668,9 @@ int main(void)
 	plausibility();
 	eight_core();
 	c0_residency();
+	extended_fields();
+	real_linux_captures();
+	real_unita_8core_phases();
 	detect();
 	latch();
 	reader();

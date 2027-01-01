@@ -2,6 +2,11 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "client.h"
 #include "windows_lock.h"
+#ifndef AMDGPU_STATE_ADAPTER_TEST
+#include <setupapi.h>
+#include <devguid.h>
+#include "service_resolve.h"
+#endif
 #include <string.h>
 #ifdef AMDGPU_CLIENT_EXPORTS
 #define API __declspec(dllexport)
@@ -127,14 +132,17 @@ API DWORD WINAPI AmdgpuClientBatchClear(AMDGPU_CLIENT_BATCH *batch,const char *p
 }
 API DWORD WINAPI AmdgpuClientLogDirectory(WCHAR *out,DWORD cch)
 {
+#ifdef AMDGPU_STATE_ADAPTER_TEST
+    (void)out;(void)cch;return ERROR_CALL_NOT_IMPLEMENTED;
+#else
     SC_HANDLE manager,service;DWORD error,needed=0;size_t length;
     if(!out || cch<7)return ERROR_INVALID_PARAMETER;
     out[0]=0;
     manager=OpenSCManagerW(NULL,NULL,SC_MANAGER_CONNECT);
     if(!manager)return GetLastError();
     // The shared-directory API queries service configuration, not its status.
-    service=OpenServiceW(manager,L"bc250kmd",SERVICE_QUERY_CONFIG);
-    if(!service){error=GetLastError();CloseServiceHandle(manager);return error;}
+    error=AmdgpuStateOpenKmdService(manager,SERVICE_QUERY_CONFIG,&service);
+    if(!service){CloseServiceHandle(manager);return error;}
     error=GetSharedServiceDirectory(service,ServiceSharedDirectoryPersistentState,out,cch-5,&needed);
     CloseServiceHandle(service);CloseServiceHandle(manager);
     if(error){out[0]=0;return error;}
@@ -143,4 +151,5 @@ API DWORD WINAPI AmdgpuClientLogDirectory(WCHAR *out,DWORD cch)
     if(out[length-1]!=L'\\')out[length++]=L'\\';
     memcpy(out+length,L"Logs",5*sizeof(WCHAR));
     return ERROR_SUCCESS;
+#endif
 }

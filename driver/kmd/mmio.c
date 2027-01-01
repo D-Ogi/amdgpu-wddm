@@ -179,7 +179,8 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
     Device->DcnVsyncNoEvent = Device->DcnVsyncReadFailed = Device->DcnVsyncAckFailed = 0;
     Device->DcnVsyncLastStatus = 0;
     Device->DcnVsyncArmed = 0;
-    Device->DcnVsyncAcked = 0;
+    Device->DcnVsyncStaleEpoch = 0;
+    Device->DcnVsyncAckNoToken = 0;
     Device->DcnVsyncTicks = 0;
     Device->DcnVsyncRefused = 0;
     Device->DcnVsyncDeferred = 0;
@@ -285,7 +286,7 @@ NTSTATUS MmioReadClockTsc(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ U
 {
     *Value = 0;
     if (Device == NULL) return STATUS_DEVICE_NOT_READY;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsLiveWddm(Device)) {
         ULONGLONG tsc = 0;
         NTSTATUS status;

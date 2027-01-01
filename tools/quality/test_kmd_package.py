@@ -361,12 +361,17 @@ class BuildFlavourTests(unittest.TestCase):
         fixture.write_text(prefix, encoding="utf-8-sig")
         variants = (("", "release"), ("-Flavour lab", "lab"), ("-Lab", "lab"),
                     ("-Flavour lab -Lab", "lab"), ("-Lab:$false", "release"))
+        # The prefix ends before the link, so a named library replaces a full build of the Phoenix library in each
+        # of the 22 runs. The flavour that the omitted build would get is asserted on the text below.
+        library = self.base / "nagi_phoenix.lib"
+        library.write_bytes(b"never linked: the prefix ends before the first native tool\n")
+        compile_only = " -CompileOnly -PhoenixLib " + ps_quote(library)
         for _, host in self.hosts:
             for index, (tokens, expected) in enumerate(variants):
                 for versioned in (False, True):
                     with self.subTest(host=host, tokens=tokens, versioned=versioned):
                         version = " -PackageVersion 0.7.216.102-tester.31" if versioned else ""
-                        run, out, _ = self.run_build(host, str(index) + str(versioned), tokens + " -CompileOnly" + version, build=fixture)
+                        run, out, _ = self.run_build(host, str(index) + str(versioned), tokens + compile_only + version, build=fixture)
                         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                         self.check_commands(out, expected)
                         header = out / "obj/version-stamp.h"
@@ -376,13 +381,14 @@ class BuildFlavourTests(unittest.TestCase):
                         self.assertFalse((out / "package/bc250kmd.sys").exists())
         # The post-link byte gate must consume that same canonical value, not the compatibility alias.
         self.assertIn("'--flavour' $Flavour '--kmd'", self.text)
+        self.assertIn("'--flavour' $Flavour '--lib-only'", self.text)
         self.assertNotIn("if ($Lab) { $clFlags", self.text)
         # The original fault must fail the same compiler-flag assertion even though rc-header still says lab.
         legacy = self.base / "independent-lab-prefix.ps1"
         legacy.write_text(prefix.replace("if ($Flavour -eq 'lab') { $clFlags", "if ($Lab) { $clFlags"), encoding="utf-8-sig")
         for _, host in self.hosts:
-            run, out, _ = self.run_build(host, "negative-independent-lab", "-CompileOnly -Flavour lab "
-                                        "-PackageVersion 0.7.216.102-tester.31", build=legacy)
+            run, out, _ = self.run_build(host, "negative-independent-lab", "-Flavour lab" + compile_only +
+                                        " -PackageVersion 0.7.216.102-tester.31", build=legacy)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("#define BC250_VER_LAB", (out / "obj/version-stamp.h").read_text())
             with self.assertRaises(AssertionError):

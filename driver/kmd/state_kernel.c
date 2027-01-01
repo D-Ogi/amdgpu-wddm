@@ -8,6 +8,7 @@
 #include "state_handoff.h"
 #include "state_transaction.h"
 #include "../state/transfer.h"
+#include "../state/dword_keys.generated.h"
 #define STATE_TAG 'tSMA'
 static HANDLE Defaults,Parameters,Shared;
 static EX_RUNDOWN_REF Readers;
@@ -249,6 +250,95 @@ static BOOLEAN CatalogName(PCWSTR id)
     for(i=0;i<64;i++)if(!((id[i]>=L'0' && id[i]<=L'9') || (id[i]>=L'a' && id[i]<=L'f')))return FALSE;
     return !id[64];
 }
+static PCSTR NarrowCatalog(PCWSTR wide,char out[65])
+{
+    return Narrow(wide,out,65)?out:"<non-ascii>";
+}
+static void LogActiveReadyRefusal(NTSTATUS status,ULONG schema)
+{
+    if(!NT_SUCCESS(status)) {
+        GuardLog("state: active Ready read failed 0x%08X (expected schema %u catalog %.64s)",
+            (ULONG)status,AmdgpuStateSchema(),AmdgpuStateCatalogId());
+        return;
+    }
+    GuardLog("state: active Ready schema %u != %u (expected catalog %.64s)",
+        (unsigned)schema,AmdgpuStateSchema(),AmdgpuStateCatalogId());
+}
+static NTSTATUS ReadActiveHeader(HANDLE generation,WCHAR catalog[65])
+{
+    ULONG schema=0;
+    NTSTATUS status=Number(generation,L"Ready",&schema);
+    if(!NT_SUCCESS(status) || schema!=AmdgpuStateSchema()) {
+        LogActiveReadyRefusal(status,schema);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    status=String(generation,L"CatalogId",catalog,65);
+    if(!NT_SUCCESS(status)) {
+        GuardLog("state: active CatalogId read failed 0x%08X (expected schema %u catalog %.64s)",
+            (ULONG)status,AmdgpuStateSchema(),AmdgpuStateCatalogId());
+        return status;
+    }
+    return STATUS_SUCCESS;
+}
+static void LogActiveCatalogMismatch(PCWSTR catalog)
+{
+    char got[65];
+    GuardLog("state: active CatalogId mismatch: got %.64s",NarrowCatalog(catalog,got));
+    GuardLog("state: active expected schema %u catalog %.64s",AmdgpuStateSchema(),AmdgpuStateCatalogId());
+}
+static void WarnFactoryBoardMemory(void)
+{
+    NTSTATUS probe=BoardMemoryStoreProbeDirectory();
+    if(NT_SUCCESS(probe)) {
+        GuardLog("state: factory defaults active while \\DriverData\\amdgpu-wddm\\BoardMemory exists");
+    } else if(probe!=STATUS_OBJECT_NAME_NOT_FOUND && probe!=STATUS_OBJECT_PATH_NOT_FOUND) {
+        GuardLog("state: factory defaults active; BoardMemory probe 0x%08X",(ULONG)probe);
+    }
+}
+static NTSTATUS OpenDefaults(HANDLE parameters,PHANDLE out)
+{
+    WCHAR catalog[65],expected[65];
+    char got[65];
+    HANDLE key=NULL;
+    ULONG schema=0;
+    NTSTATUS status;
+    *out=NULL;
+    status=Open(parameters,L"DefaultsV2",KEY_READ,FALSE,FALSE,&key);
+    if(!NT_SUCCESS(status)) {
+        GuardLog("state: DefaultsV2 open failed 0x%08X (expected schema %u catalog %.64s)",
+            (ULONG)status,AmdgpuStateSchema(),AmdgpuStateCatalogId());
+        return status;
+    }
+    status=Number(key,L"Schema",&schema);
+    if(!NT_SUCCESS(status)) {
+        GuardLog("state: DefaultsV2\\Schema read failed 0x%08X (expected schema %u catalog %.64s)",
+            (ULONG)status,AmdgpuStateSchema(),AmdgpuStateCatalogId());
+        ZwClose(key);
+        return STATUS_REVISION_MISMATCH;
+    }
+    if(schema!=AmdgpuStateSchema()) {
+        GuardLog("state: DefaultsV2\\Schema %u != %u (expected catalog %.64s)",
+            (unsigned)schema,AmdgpuStateSchema(),AmdgpuStateCatalogId());
+        ZwClose(key);
+        return STATUS_REVISION_MISMATCH;
+    }
+    Wide(AmdgpuStateCatalogId(),expected,65);
+    status=String(key,L"CatalogId",catalog,65);
+    if(!NT_SUCCESS(status)) {
+        GuardLog("state: DefaultsV2\\CatalogId read failed 0x%08X (expected schema %u catalog %.64s)",
+            (ULONG)status,AmdgpuStateSchema(),AmdgpuStateCatalogId());
+        ZwClose(key);
+        return status;
+    }
+    if(wcscmp(catalog,expected)) {
+        GuardLog("state: DefaultsV2\\CatalogId mismatch: got %.64s",NarrowCatalog(catalog,got));
+        GuardLog("state: DefaultsV2 expected schema %u catalog %.64s",AmdgpuStateSchema(),AmdgpuStateCatalogId());
+        ZwClose(key);
+        return STATUS_REVISION_MISMATCH;
+    }
+    *out=key;
+    return STATUS_SUCCESS;
+}
 static void CloseActiveAdapter(DRIVER_STATE_ADAPTER *a)
 {
     a->ForeignActive=FALSE;
@@ -273,7 +363,7 @@ static void CloseAdapterFull(DRIVER_STATE_ADAPTER *a)
 static NTSTATUS LoadActiveAt(DRIVER_STATE_ADAPTER *a,PCWSTR rootSubpath,BOOLEAN allowPriorVersion)
 {
     WCHAR transaction[33],expected[65],catalog[65],path[80],receiptId[33];unsigned char boot[16];
-    ULONG schema=0,i,type=0,count=0;HANDLE metadata=NULL;NTSTATUS status;
+    ULONG i,type=0,count=0;HANDLE metadata=NULL;NTSTATUS status;
     CloseActiveAdapter(a);a->HasActive=FALSE;
     status=DriverStateOpenRootPath(Shared,rootSubpath,FALSE,&a->Root);
     if(!NT_SUCCESS(status))goto fail;
@@ -283,9 +373,7 @@ static NTSTATUS LoadActiveAt(DRIVER_STATE_ADAPTER *a,PCWSTR rootSubpath,BOOLEAN 
                          (transaction[i]>=L'a' && transaction[i]<=L'f'))){status=STATUS_DATA_ERROR;goto fail;}
     status=RtlStringCchPrintfW(path,80,L"Generations\\%ws",transaction);if(!NT_SUCCESS(status))goto fail;
     status=Open(a->Root,path,KEY_READ|KEY_WRITE,FALSE,FALSE,&a->Generation);if(!NT_SUCCESS(status))goto fail;
-    status=Number(a->Generation,L"Ready",&schema);
-    if(!NT_SUCCESS(status) || schema!=AmdgpuStateSchema()){status=STATUS_DEVICE_CONFIGURATION_ERROR;goto fail;}
-    status=String(a->Generation,L"CatalogId",catalog,65);if(!NT_SUCCESS(status))goto fail;
+    status=ReadActiveHeader(a->Generation,catalog);if(!NT_SUCCESS(status))goto fail;
     Wide(AmdgpuStateCatalogId(),expected,65);
     if(wcscmp(catalog,expected)) {
         AMDGPU_TRANSFER_HEADER receipt;
@@ -293,7 +381,7 @@ static NTSTATUS LoadActiveAt(DRIVER_STATE_ADAPTER *a,PCWSTR rootSubpath,BOOLEAN 
         // (Bootstrap with a CURRENT handoff): Source() reads its data by setting name. Its receipt must name
         // the generation and its own catalog, but it is not bound (Metadata would hold it against this
         // catalog). Without a handoff the generation is refused as before.
-        if(!allowPriorVersion || !CatalogName(catalog)){status=STATUS_REVISION_MISMATCH;goto fail;}
+        if(!allowPriorVersion || !CatalogName(catalog)){LogActiveCatalogMismatch(catalog);status=STATUS_REVISION_MISMATCH;goto fail;}
         status=Open(a->Generation,L"Migration",KEY_READ,FALSE,FALSE,&metadata);if(!NT_SUCCESS(status))goto fail;
         status=Read(metadata,L"Transfer",&type,&receipt,sizeof(receipt),&count);ZwClose(metadata);
         if(!NT_SUCCESS(status))goto fail;
@@ -417,6 +505,7 @@ static NTSTATUS Factory(DRIVER_STATE_ADAPTER *a,HANDLE parameters,HANDLE shared,
         // Keep the original metadata format so an interrupted activation can
         // reuse an existing FactoryTransfer from an earlier driver image.
         a->FactoryReceipt=h;a->FactoryPrepared=TRUE;
+        WarnFactoryBoardMemory();
     }
 done:
     if(data)ExFreePoolWithTag(data,STATE_TAG);
@@ -561,21 +650,18 @@ void DriverStateAdapterInit(DRIVER_STATE_ADAPTER *adapter)
 
 NTSTATUS DriverStateInit(PDRIVER_OBJECT driver)
 {
-    WCHAR catalog[65],expected[65];ULONG schema=0;AMDGPU_STATE_VALUE value;NTSTATUS status;
+    AMDGPU_STATE_VALUE value;NTSTATUS status;
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL || !PsIsSystemThread(PsGetCurrentThread())) return STATUS_INVALID_DEVICE_STATE;
     if(Initialized) return STATUS_INVALID_DEVICE_STATE;
     ExInitializeRundownProtection(&Readers);KeInitializeMutex(&StateLock,0);Initialized=TRUE;
     DriverStateAdapterInit(&PrimaryAdapter);
     status=IoOpenDriverRegistryKey(driver,DriverRegKeyParameters,KEY_READ,0,&Parameters);
+    if(!NT_SUCCESS(status)) {
+        GuardLog("state: Parameters open failed 0x%08X",(ULONG)status);
+        goto done;
+    }
+    status=OpenDefaults(Parameters,&Defaults);
     if(!NT_SUCCESS(status)) goto done;
-    status=Open(Parameters,L"DefaultsV2",KEY_READ,FALSE,FALSE,&Defaults);
-    if(!NT_SUCCESS(status)) goto done;
-    status=Number(Defaults,L"Schema",&schema);
-    if(!NT_SUCCESS(status) || schema!=AmdgpuStateSchema()) { status=STATUS_REVISION_MISMATCH; goto done; }
-    Wide(AmdgpuStateCatalogId(),expected,65);
-    status=String(Defaults,L"CatalogId",catalog,65);
-    if(!NT_SUCCESS(status)) goto done;
-    if(wcscmp(catalog,expected)) { status=STATUS_REVISION_MISMATCH; goto done; }
     status=IoOpenDriverRegistryKey(driver,DriverRegKeySharedPersistentState,KEY_READ|KEY_WRITE|WRITE_DAC,0,&Shared);
     if(!NT_SUCCESS(status)) goto done;
     status=SharedRootReadAccess(Shared);
@@ -583,7 +669,7 @@ NTSTATUS DriverStateInit(PDRIVER_OBJECT driver)
     status=Bootstrap(&PrimaryAdapter,Parameters,Shared);
     if(!NT_SUCCESS(status)) goto done;
     status=ValidateInputsAdapter(&PrimaryAdapter);if(!NT_SUCCESS(status))goto done;
-    status=QueryAdapterUnlocked(&PrimaryAdapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&EntryFullWddm,4);
+    status=QueryAdapterUnlocked(&PrimaryAdapter,AmdgpuDword_EnableFullWddm,AMDGPU_STATE_QUERY_EFFECTIVE,&value,&EntryFullWddm,4);
     if(!NT_SUCCESS(status))goto done;
     // DriverEntry may read its early gate, but only StartDevice can publish/mutate.
     InterlockedExchange(&Prepared,1);status=STATUS_SUCCESS;
@@ -642,7 +728,7 @@ static NTSTATUS ConfirmInputs(DRIVER_STATE_ADAPTER *a)
 {
     AMDGPU_STATE_VALUE value;ULONG full=0;NTSTATUS status=ValidateInputsAdapter(a);
     if(NT_SUCCESS(status))
-        status=QueryAdapterUnlocked(a,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
+        status=QueryAdapterUnlocked(a,AmdgpuDword_EnableFullWddm,AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
     return NT_SUCCESS(status) && full!=EntryFullWddm?STATUS_REVISION_MISMATCH:status;
 }
 static NTSTATUS BindDevice(const DRIVER_STATE_ADAPTER *a,const unsigned char deviceHash[32])
@@ -800,11 +886,10 @@ NTSTATUS DriverStateAdapterQuery(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWS
 static ULONG StoredMode(const AMDGPU_STATE_SPEC *spec)
 { return spec->kind==AMDGPU_STATE_SETTING?AMDGPU_STATE_QUERY_OVERRIDE:AMDGPU_STATE_READ_RECORD; }
 
-NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
+static NTSTATUS ReadAdapterNumber(DRIVER_STATE_ADAPTER *adapter,const AMDGPU_STATE_SPEC *spec,BOOLEAN effective,ULONG *out)
 {
-    char path[128],item[128];const AMDGPU_STATE_SPEC *spec;AMDGPU_STATE_VALUE value;ULONG mode;NTSTATUS status;
-    if(!adapter || !out || !Narrow(child,path,128) || !Narrow(name,item,128))return STATUS_INVALID_PARAMETER;
-    *out=0;spec=AmdgpuStateFind(path,item);
+    AMDGPU_STATE_VALUE value;ULONG mode;NTSTATUS status;
+    *out=0;
     if(!spec || spec->type!=AMDGPU_STATE_DWORD)return STATUS_INVALID_PARAMETER;
     if(!Acquire())return STATUS_INVALID_DEVICE_STATE;
     if(adapter!=&PrimaryAdapter && !DriverStateAdapterReady(adapter)){Release();return STATUS_INVALID_DEVICE_STATE;}
@@ -819,6 +904,18 @@ NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCW
     }
     if(!NT_SUCCESS(status))*out=0;
     Release();return status;
+}
+NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
+{
+    char path[128],item[128];
+    if(!adapter || !out || !Narrow(child,path,128) || !Narrow(name,item,128))return STATUS_INVALID_PARAMETER;
+    return ReadAdapterNumber(adapter,AmdgpuStateFind(path,item),effective,out);
+}
+NTSTATUS DriverStateReadDword(const AMDGPU_STATE_SPEC *key,ULONG *out)
+{
+    if(!out) return STATUS_INVALID_PARAMETER;
+    if(!key || key->path[0]) { *out=0;return STATUS_INVALID_PARAMETER; }
+    return ReadAdapterNumber(&PrimaryAdapter,key,TRUE,out);
 }
 NTSTATUS DriverStateNumber(PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
 { return DriverStateAdapterNumber(&PrimaryAdapter,child,name,effective,out); }

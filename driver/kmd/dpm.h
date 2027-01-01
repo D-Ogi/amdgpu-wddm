@@ -75,13 +75,11 @@ typedef struct _BC250_DPM_SNAP {
     BOOLEAN SsOn;
     LONG SsAlphaQ10;
     LONG SsTeffGpuMc;
+    // KeQueryInterruptTime (100 ns) of the last governor tick that populated this snapshot; 0 before first tick.
+    ULONGLONG SnapAt;
 } BC250_DPM_SNAP;
 
 typedef struct _BC250_DPM_STATE {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    struct _PHOENIX_KMD_STATE *PhoenixFloorOwner; // SnapLock, valid only during a live start
-    ULONGLONG PhoenixFloorEpoch;
-#endif
     KMUTEX Lock;                            // Start/Stop/Confirm: PASSIVE_LEVEL registry transitions
     KMUTEX TickLock;                        // held by the thread for one tick; Pause waits on it
     KSPIN_LOCK SnapLock;                    // Snap, read by the escape

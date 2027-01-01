@@ -56,6 +56,8 @@ namespace AmdgpuWddmControl
         public bool ConfirmRemoveTpm { get; set; }
         public string EspRoot { get; set; }
         public int? TargetDisk { get; set; }
+        internal int? ExpectedDisk { get; set; }
+        internal string ExpectedEsp { get; set; }
         public string SourceDir { get; set; }
         public string OutFile { get; set; }
         public bool? CoreUnlock { get; set; }
@@ -69,6 +71,62 @@ namespace AmdgpuWddmControl
     public static class EfiStageControl
     {
         public const string CliSwitch = "--efi-stage";
+
+        // Status also reads the TPM witness to find the volume that started Windows.
+        internal static bool CanRead(BoardCapabilities board)
+        {
+            return board != null && board.HasFunction("efi-stage", 0) && board.HasFunction("tpm", 0);
+        }
+
+        // A temporary loss of board eligibility invalidates even a read of the default disk (-1).
+        internal static bool IsCurrentRead(BoardCapabilities board, int disk, int epoch, int selectedDisk, int currentEpoch)
+        {
+            return disk == selectedDisk && epoch == currentEpoch && CanRead(board);
+        }
+
+        internal static bool HasActionTarget(EfiStageSnapshot snapshot, int selectedDisk)
+        {
+            return snapshot != null && snapshot.ReadOk && snapshot.SelectedDiskNumber >= 0 &&
+                (selectedDisk < 0 || selectedDisk == snapshot.SelectedDiskNumber) &&
+                !string.IsNullOrEmpty(snapshot.EspIdentity);
+        }
+
+        // Elevation can make the TPM witness readable and change the default choice.
+        // Removable disks can also reuse the same number while confirmation is open.
+        internal static bool MatchesExpectedEsp(EfiStageCliRequest request, EspCandidate selected)
+        {
+            if (!request.ExpectedDisk.HasValue) return true;
+            return selected != null && selected.DiskNumber == request.ExpectedDisk.Value &&
+                selected.Identity != null && selected.Identity.IsValid &&
+                string.Equals(selected.Identity.Format(), request.ExpectedEsp, StringComparison.Ordinal);
+        }
+
+        // The window uses the saved options or the default. It never forces unlock off.
+        internal static bool CanUseSavedOptions(BoardCapabilities board)
+        {
+            return CanRead(board) && board.HasFunction("cores", BoardCapabilities.Cpu);
+        }
+
+        internal static int Dispatch(BoardCapabilities board, EfiStageCliRequest request,
+            Func<EfiStageCliRequest, int> run, Action<string> refuse)
+        {
+            if (!CanRead(board))
+            {
+                refuse("EFI stage requires a confirmed BC-250 with EFI stage and TPM support.");
+                return 3;
+            }
+            // These operations can use the saved options or the default (unlock on).
+            // Decide before reading those options from the system partition.
+            string verb = request.Verb;
+            bool usesOptions = verb == "configure" || verb == "repair-files" || verb == "update-files" ||
+                verb == "enable-boot" || verb == "repair-boot";
+            if ((request.CoreUnlock ?? usesOptions) && !CanUseSavedOptions(board))
+            {
+                refuse("Core unlock requires active CPU control and core support on this board.");
+                return 3;
+            }
+            return run(request);
+        }
 
         public static readonly string[] ValidVerbs =
         {
@@ -252,6 +310,18 @@ namespace AmdgpuWddmControl
                         return false;
                     }
                     r.TargetDisk = dn;
+                }
+                else if (a == "--expect-esp" && i + 2 < args.Length)
+                {
+                    int disk;
+                    if (r.ExpectedDisk.HasValue || !int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out disk) ||
+                        string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        error = "--expect-esp requires a disk number and partition identity";
+                        return false;
+                    }
+                    r.ExpectedDisk = disk;
+                    r.ExpectedEsp = args[++i];
                 }
                 else if (a == "--source" && i + 1 < args.Length) r.SourceDir = args[++i];
                 else if (a == "--out" && i + 1 < args.Length) r.OutFile = args[++i];

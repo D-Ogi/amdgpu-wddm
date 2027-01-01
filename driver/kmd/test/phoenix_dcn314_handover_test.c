@@ -26,6 +26,7 @@ typedef struct {
 #define D3DDDI_VSSLO_PROGRESSIVE 1u
 #define STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED (-13)
 #define STATUS_INSUFFICIENT_RESOURCES (-14)
+#define STATUS_DEVICE_HARDWARE_ERROR (-15)
 
 #define NT_SUCCESS(s) ((s) >= 0)
 #define STATUS_SUCCESS 0
@@ -64,6 +65,25 @@ typedef unsigned int ULONG;
 _Static_assert(UINT_MAX == UINT32_MAX, "scan words need a 32-bit unsigned int");
 typedef unsigned long long ULONGLONG;
 typedef unsigned char BOOLEAN, UCHAR;
+typedef long LONG;
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+typedef unsigned D3DDDI_VIDEO_PRESENT_TARGET_ID;
+static long mock_compare(volatile long *word, long value, long expected)
+{
+    long old = *word;
+    if (old == expected) *word = value;
+    return old;
+}
+#define InterlockedCompareExchange(p, v, c) mock_compare((volatile long *)(p), (v), (c))
+static long mock_exchange(volatile long *word, long value)
+{
+    long old = *word;
+    *word = value;
+    return old;
+}
+#define InterlockedExchange(p, v) mock_exchange((volatile long *)(p), (v))
+#include "otg_vsync.h"
+#include "display_lifecycle.h"
 typedef struct {
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;
     unsigned DcnLockTimeouts;
@@ -72,11 +92,14 @@ typedef struct {
     size_t FramebufferLength, RuntimeFramebufferLength;
     unsigned RuntimePostValid, RuntimeDisplayChanged, SystemDisplayReady, Rotation, FramebufferCacheProtect;
     BOOLEAN DcnDiverged, VidPnFlipEnabled;
-    ULONG DcnVsyncArmed, DcnVsyncAcked, DcnCurrentPitch;
+    ULONG DcnVsyncArmed, DcnCurrentPitch;
+    volatile LONG OtgActiveMask;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
     ULONGLONG DcnCurrentAddress;
     BOOLEAN DcnWriteEnabled, TargetProfile;
     BOOLEAN SourceVisible, DcnBlanked;
     ULONG DisplayStart, DisplayBackend, StartVisibilityPending;
+    const BC250_DCN_CAPS *DcnCaps;
     struct {
         NTSTATUS (*DxgkCbSynchronizeExecution)(void *, BOOLEAN (*)(void *), void *, ULONG, BOOLEAN *);
         void *DeviceHandle;
@@ -84,23 +107,32 @@ typedef struct {
     long long DcnQpcFrequency;
     ULONG CommitBlankPending;
     void *PhysicalDeviceObject;
+    void *PhoenixKmd;
+    BOOLEAN VramEnabled;
+    ULONGLONG VramMcBase, VramLength;
+    volatile LONG RetainedPowerPhase;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
 } BC250_DEVICE;
 #include "phoenix_dcn314_refresh_actual.inc"
-typedef struct {
-    volatile long PendingSerializedPwmError;
-} PHOENIX_KMD_STATE;
 #include "phoenix_dcn314_pwm_actual.inc"
+#include "phoenix_dcn314_ext_state_actual.inc"
 typedef struct {
     PHX_DCN_PWM_PROFILE PwmProfile;
     PHX_DCN_PWM_WAKE PwmWake;
     PHX_DCN_PWM_SOURCE PwmSource;
-    BOOLEAN HwAccessLost, BacklightRestorePending, FatalStartMutation;
+    BOOLEAN HwAccessLost, BacklightRestorePending, FatalStartMutation, DmubReady;
+    volatile long MonitorD0RetryState, ExtD0RetryState;
+    ULONG MonitorD0LastError, ExtD0LastError;
     UCHAR CurrentBrightness, SavedBrightness;
     BOOLEAN Initialized, Admitted, Unwound;
     unsigned BacklightLock;
+    unsigned SmuLock;
+    BOOLEAN SmuLockInitialized;
+    ULONG Mp1Seg0Dw;
+    ULONG DprefclkKhz;
     BOOLEAN SmoothBrightness;
     ULONG PanelScaleCount;
-    BOOLEAN Blanked, MonitorSavedVsyncArmed;
+    BOOLEAN Blanked, OsVsyncWanted;
     ULONG VsyncArmed;
     BOOLEAN EdidValid;
     ULONG EdidBytes;
@@ -117,9 +149,17 @@ typedef struct {
     ULONGLONG CurrentAddr, GopPrimaryAddr;
     PHOENIX_DCN314_REFRESH_MODE RefreshTimings[PHOENIX_DCN314_MAX_REFRESH_MODES];
     NTSTATUS GopRestoreStatus;
+    struct {
+        PHX_EXT_STATE State;
+    } ExtPipe;
+    volatile long HpdClosing, PendingHpdLongMask, PendingHpdRxMask;
 } PHOENIX_DCN314_STATE;
-static PHOENIX_DCN314_STATE display;
+typedef struct {
+    volatile long PendingSerializedPwmError;
+    PHOENIX_DCN314_STATE Dcn314;
+} PHOENIX_KMD_STATE;
 static PHOENIX_KMD_STATE testKmd;
+#define display (testKmd.Dcn314)
 static BC250_DEVICE dev;
 /* DMU segment 1 and 2 offsets here are dword indices below 0x3000. */
 #define NREG 0x3000u
@@ -127,8 +167,10 @@ static ULONG registers[NREG], reads[NREG], attempts[NREG], first[NREG], last[NRE
 static ULONG readCount, lastRead;
 /* Faults apply to one numbered access. A dropped write reports success,
  * but the next read returns the old value. */
-static ULONG failRead, failWrite, readNumber, writeNumber, dropWrite, nthDrop, corruptRead, nthCorrupt,
-    corruptMask;
+static ULONG failRead, failWrite, readNumber, writeNumber, failWriteCount, dropWrite, nthDrop, corruptRead,
+    nthCorrupt, corruptMask;
+static BOOLEAN failWriteZeroOnly;
+static BOOLEAN failWriteMutate;
 static unsigned verifyPanelLock;
 /* One-shot interleavings at the final latch sample or on mutex acquisition.
  * Model just the reset's 2 -> 1 transition. Use the real access-loss path. */
@@ -136,8 +178,83 @@ static struct {
     ULONG resetAtStatus, resetAtLock, lossAtStatus, locks;
 } planeMock;
 void PhoenixDcn314MarkAccessLost(BC250_DEVICE *d);
+static void PhoenixDcn314HpdClose(BC250_DEVICE *d) { (void)d; }
+static NTSTATUS PhoenixDcn314TeardownExternalPath(BC250_DEVICE *d) { (void)d; return STATUS_SUCCESS; }
+static ULONG pipe1BlankCalls;
+static BOOLEAN pipe1LastBlank;
+static BOOLEAN pipe1PhysBlank;
+static ULONG pipe1BlankFailCount;
+static BOOLEAN pipe1BlankFailUnblankOnly;
+static NTSTATUS pipe1BlankFailStatus;
+static unsigned extPipeLockDepth;
+static unsigned extPipeLockAcquires;
+static unsigned extPipeLockViolations;
+static void (*delayHook)(void);
+static void PhxDualKmdExtLock(PHOENIX_DCN314_STATE *dcn)
+{
+    if (dcn != &display) abort();
+    if (extPipeLockDepth != 0u) ++extPipeLockViolations;
+    ++extPipeLockDepth;
+    ++extPipeLockAcquires;
+}
+static void PhxDualKmdExtUnlock(PHOENIX_DCN314_STATE *dcn)
+{
+    if (dcn != &display) abort();
+    if (extPipeLockDepth == 0u) {
+        ++extPipeLockViolations;
+        return;
+    }
+    --extPipeLockDepth;
+}
+static NTSTATUS PhxDualKmdSetPipe1BlankUnderExtLock(BC250_DEVICE *d,
+                                                    PHOENIX_KMD_STATE *kmd,
+                                                    PHOENIX_DCN314_STATE *dcn,
+                                                    BOOLEAN b)
+{
+    if (d != &dev || kmd != &testKmd || dcn != &display) abort();
+    if (extPipeLockDepth != 1u) ++extPipeLockViolations;
+    if (dcn->HwAccessLost || dcn->ExtPipe.State != PHX_EXT_STATE_ACTIVE) {
+        return STATUS_SUCCESS;
+    }
+    ++pipe1BlankCalls;
+    pipe1LastBlank = b;
+    if (pipe1BlankFailCount > 0u && (!pipe1BlankFailUnblankOnly || !b)) {
+        --pipe1BlankFailCount;
+        return pipe1BlankFailStatus;
+    }
+    pipe1PhysBlank = b;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS PhoenixDcn314SetPipe1Blank(BC250_DEVICE *d, BOOLEAN b)
+{
+    NTSTATUS st;
+    if (d != &dev) abort();
+    PhxDualKmdExtLock(&display);
+    st = PhxDualKmdSetPipe1BlankUnderExtLock(d, &testKmd, &display, b);
+    PhxDualKmdExtUnlock(&display);
+    return st;
+}
+NTSTATUS PhoenixDcn314ApplyExternalPowerState(BC250_DEVICE *Device,
+                                              BOOLEAN PowerOn,
+                                              BOOLEAN WantBlank,
+                                              BOOLEAN *OutQueuedRetry);
+PHX_EXT_D0_RETRY_STEP PhoenixDcn314ExternalD0RetryStep(BC250_DEVICE *Device,
+                                                       BOOLEAN IsLastAttempt,
+                                                       NTSTATUS *OutStatus);
 static unsigned writes, stalls, unlockedPwm, unlockedOtg, lockPending, priorPending, stuckOtg, freezeFrame,
     logs;
+static ULONG stallCalls, stallUs, delayCalls, delayUs, delayAtApcCalls, delayAtPassiveCalls;
+static unsigned fastMutexSavedIrql[4];
+static unsigned fastMutexDepth;
+static struct {
+    ULONG c2pmsg67, c2pmsg83, c2pmsg91;
+    ULONG reads, writes;
+    ULONG lockAcquires, lockReleases;
+    ULONG mmioIrqlMin, mmioIrqlMax, mmioWhileLocked;
+    ULONG autoReplyEnabled, autoReplyResp91, autoReplyResp83, autoReplyDelayPolls;
+    ULONG postWrite91Reads, lastMsg, lastParam;
+    NTSTATUS forceReadError, forceWriteError;
+} smuMock;
 
 /* A count alone would miss a read from the wrong segment or a repeated register.
  * Check the two timing pairs in order and the registers between them as a set. */
@@ -181,20 +298,61 @@ static struct {
     unsigned irql, limit, count, errorAt, onesAt, changeAt, invalid;
     unsigned seen[sizeof(scanRegs) / sizeof(scanRegs[0])];
     unsigned capturePanelLog;
+    unsigned exhaustedLogs;
+    unsigned recoveredLogs;
+    unsigned extRecoveredLogs;
     char panelLog[160];
     char lines[5][160]; /* BC250_LOG_TEXT includes the terminator. */
 } scanMock;
+
+static struct {
+    unsigned active;
+    unsigned passAllOnes;
+    uint32_t seg1[0x200];
+    uint32_t seg2[0x3000];
+    unsigned seg1Reads[0x200];
+    unsigned seg2Reads[0x3000];
+    unsigned totalReads;
+    unsigned totalWrites;
+    unsigned logCount;
+    size_t logLen;
+    char logJoined[1024];
+    char logLines[8][160];
+} probeMock;
 
 static void GuardLog(const char *format, ...)
 {
     int length;
     va_list args;
     ++logs;
+    if (probeMock.active) {
+        char buf[160];
+        va_start(args, format);
+        length = vsnprintf(buf, sizeof(buf), format, args);
+        va_end(args);
+        if (length > 0 && (size_t)length < sizeof(buf)) {
+            if (probeMock.logCount < 8u) {
+                memcpy(probeMock.logLines[probeMock.logCount], buf, (size_t)length + 1u);
+            }
+            ++probeMock.logCount;
+            if (probeMock.logLen + (size_t)length + 2u < sizeof(probeMock.logJoined)) {
+                memcpy(probeMock.logJoined + probeMock.logLen, buf, (size_t)length);
+                probeMock.logLen += (size_t)length;
+                probeMock.logJoined[probeMock.logLen++] = '\n';
+                probeMock.logJoined[probeMock.logLen] = '\0';
+            }
+        }
+    }
     if (scanMock.capturePanelLog) {
         va_start(args, format);
         length = vsnprintf(scanMock.panelLog, sizeof(scanMock.panelLog), format, args);
         va_end(args);
         if (length < 0 || (size_t)length >= sizeof(scanMock.panelLog)) scanMock.panelLog[0] = '\0';
+        else {
+            if (strstr(scanMock.panelLog, "exhausted") != NULL) ++scanMock.exhaustedLogs;
+            if (strstr(scanMock.panelLog, "recovered") != NULL) ++scanMock.recoveredLogs;
+            if (strstr(scanMock.panelLog, "external D0 retry recovered") != NULL) ++scanMock.extRecoveredLogs;
+        }
     }
     if (!scanMock.phase) return;
     if (logs > sizeof(scanMock.lines) / sizeof(scanMock.lines[0])) {
@@ -241,6 +399,8 @@ static NTSTATUS PhxDcnReadSeg1(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN
 static void KeStallExecutionProcessor(ULONG usec)
 {
     if (scanMock.phase) ++scanMock.invalid;
+    ++stallCalls;
+    stallUs += usec;
     stalls += usec;
     if (stalls > 500000u) {
         abort();
@@ -308,7 +468,18 @@ static NTSTATUS PhxDcnWriteSeg2(const PHOENIX_KMD_STATE *state, const PHOENIX_DC
         first[offset] = writes + 1u;
     }
     last[offset] = ++writes;
-    if (offset == failWrite && writeNumber == attempts[offset]) {
+    if (offset == failWrite && failWriteZeroOnly) {
+        if (value == 0u && failWriteCount > 0u) {
+            --failWriteCount;
+            return FAULT;
+        }
+    } else if (offset == failWrite &&
+               (failWriteCount > 0u
+                    ? (attempts[offset] >= writeNumber && attempts[offset] < writeNumber + failWriteCount)
+                    : (writeNumber == attempts[offset]))) {
+        if (failWriteMutate) {
+            registers[offset] = value;
+        }
         return FAULT;
     }
     if (offset == dropWrite && nthDrop == attempts[offset]) {
@@ -342,21 +513,114 @@ typedef UCHAR *PUCHAR;
 #define APC_LEVEL 1
 static void ExAcquireFastMutex(unsigned *lock)
 {
-    if (scanMock.irql > APC_LEVEL || (*lock)++ != 0u) {
+    if (scanMock.irql > APC_LEVEL || (*lock)++ != 0u ||
+        fastMutexDepth >= (unsigned)(sizeof(fastMutexSavedIrql) / sizeof(fastMutexSavedIrql[0]))) {
         abort();
     }
+    fastMutexSavedIrql[fastMutexDepth++] = scanMock.irql;
+    scanMock.irql = APC_LEVEL;
     if (lock == &display.BacklightLock) {
         ++planeMock.locks;
         if (planeMock.locks == planeMock.resetAtLock && dev.CommitBlankPending == 2u)
             dev.CommitBlankPending = 1u;
     }
+    if (lock == &display.SmuLock) {
+        ++smuMock.lockAcquires;
+    }
 }
 
 static void ExReleaseFastMutex(unsigned *lock)
 {
-    if ((*lock)-- != 1u) {
+    if ((*lock)-- != 1u || fastMutexDepth == 0u || scanMock.irql != APC_LEVEL) {
         abort();
     }
+    scanMock.irql = fastMutexSavedIrql[--fastMutexDepth];
+    if (lock == &display.SmuLock) {
+        ++smuMock.lockReleases;
+    }
+}
+
+static void smu_record_mmio_irql(const PHOENIX_DCN314_STATE *dcn)
+{
+    if (smuMock.reads + smuMock.writes == 0u) {
+        smuMock.mmioIrqlMin = scanMock.irql;
+        smuMock.mmioIrqlMax = scanMock.irql;
+    } else {
+        if (scanMock.irql < smuMock.mmioIrqlMin) smuMock.mmioIrqlMin = scanMock.irql;
+        if (scanMock.irql > smuMock.mmioIrqlMax) smuMock.mmioIrqlMax = scanMock.irql;
+    }
+    if (dcn->SmuLock == 1u) {
+        ++smuMock.mmioWhileLocked;
+    }
+}
+
+static NTSTATUS PhxDcnReadMp1(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN314_STATE *dcn,
+                              ULONG offset, ULONG *out)
+{
+    if (state != &testKmd || dcn != &display || out == NULL) {
+        abort();
+    }
+    *out = 0u;
+    if (dcn->Mp1Seg0Dw == 0u || dcn->HwAccessLost) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    smu_record_mmio_irql(dcn);
+    ++smuMock.reads;
+    if (!NT_SUCCESS(smuMock.forceReadError)) {
+        return smuMock.forceReadError;
+    }
+    if (offset == BC250_PHX_MP1_SMN_C2PMSG_91) {
+        if (smuMock.autoReplyEnabled &&
+            smuMock.c2pmsg91 == BC250_PHX_VBIOSSMC_STATUS_BUSY &&
+            smuMock.autoReplyDelayPolls > 0u) {
+            ++smuMock.postWrite91Reads;
+            if (smuMock.postWrite91Reads > smuMock.autoReplyDelayPolls) {
+                smuMock.c2pmsg91 = smuMock.autoReplyResp91;
+                smuMock.c2pmsg83 = smuMock.autoReplyResp83;
+            }
+        }
+        *out = smuMock.c2pmsg91;
+    } else if (offset == BC250_PHX_MP1_SMN_C2PMSG_83) {
+        *out = smuMock.c2pmsg83;
+    } else if (offset == BC250_PHX_MP1_SMN_C2PMSG_67) {
+        *out = smuMock.c2pmsg67;
+    } else {
+        abort();
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS PhxDcnWriteMp1(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN314_STATE *dcn,
+                               ULONG offset, ULONG value)
+{
+    if (state != &testKmd || dcn != &display) {
+        abort();
+    }
+    if (dcn->Mp1Seg0Dw == 0u || dcn->HwAccessLost) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    smu_record_mmio_irql(dcn);
+    ++smuMock.writes;
+    if (!NT_SUCCESS(smuMock.forceWriteError)) {
+        return smuMock.forceWriteError;
+    }
+    if (offset == BC250_PHX_MP1_SMN_C2PMSG_91) {
+        smuMock.c2pmsg91 = value;
+    } else if (offset == BC250_PHX_MP1_SMN_C2PMSG_83) {
+        smuMock.c2pmsg83 = value;
+        smuMock.lastParam = value;
+    } else if (offset == BC250_PHX_MP1_SMN_C2PMSG_67) {
+        smuMock.c2pmsg67 = value;
+        smuMock.lastMsg = value;
+        smuMock.postWrite91Reads = 0u;
+        if (smuMock.autoReplyEnabled && smuMock.autoReplyDelayPolls == 0u) {
+            smuMock.c2pmsg91 = smuMock.autoReplyResp91;
+            smuMock.c2pmsg83 = smuMock.autoReplyResp83;
+        }
+    } else {
+        abort();
+    }
+    return STATUS_SUCCESS;
 }
 
 #define PASSIVE_LEVEL 0
@@ -427,25 +691,71 @@ static BOOLEAN PhoenixKmdIsTargetProfile(const BC250_DEVICE *d) { return d == &d
 typedef unsigned DEVICE_POWER_STATE, POWER_ACTION;
 enum {
     PowerDeviceD0 = 1, PowerDeviceD3 = 4, DISPATCH_LEVEL = 2,
-    BC250_CHILD_UID = 1, DISPLAY_ADAPTER_HW_ID = 2,
-    BC250_DISPLAY_BACKEND_DCN_3_1_4 = 3, BC250_DISPLAY_START_NO_POST = 2
+    BC250_CHILD_UID = BC250_DISPLAY_FIRST_UID, DISPLAY_ADAPTER_HW_ID = 2,
+    BC250_DISPLAY_START_NO_POST = 2
 };
-static long mock_compare(volatile long *word, long value, long expected)
-{
-    long old = *word;
-    if (old == expected) *word = value;
-    return old;
-}
-#define InterlockedCompareExchange(p, v, c) mock_compare((volatile long *)(p), (v), (c))
-static long mock_exchange(volatile long *word, long value)
-{
-    long old = *word;
-    *word = value;
-    return old;
-}
-#define InterlockedExchange(p, v) mock_exchange((volatile long *)(p), (v))
 #define WddmCommitBlankClear(d) ((void)((d)->CommitBlankPending = 0u))
+static unsigned testRecoverSyncCalls = 0u, testRecoverSyncFail = 0u, testReadyBlockLogs = 0u;
+static BOOLEAN WddmRecoverTransientSync(BC250_DEVICE *d)
+{
+    testRecoverSyncCalls++;
+    if (d == NULL || d->DisplayLifecycle.AccessLostFence != BC250_DISPLAY_FENCE_NONE || testRecoverSyncFail)
+        return FALSE;
+    Bc250WriterGateClearSyncUncertain(&d->DisplayLifecycle.WriterGate);
+    d->DisplayLifecycle.ReadyGateBlockedState = 0L;
+    return TRUE;
+}
+static void WddmLogReadyPictureBlockedOnce(BC250_DEVICE *d, const char *where)
+{
+    ULONG f, u;
+    LONG s;
+    if (d == NULL) return;
+    f = (ULONG)d->DisplayLifecycle.AccessLostFence;
+    u = (ULONG)d->DisplayLifecycle.WriterGate.ScanoutSyncUncertain;
+    s = (LONG)(((f & 0xFFul) << 8) | (u & 0xFFul));
+    if (s == 0L) { d->DisplayLifecycle.ReadyGateBlockedState = 0L; return; }
+    if (d->DisplayLifecycle.ReadyGateBlockedState != s) {
+        d->DisplayLifecycle.ReadyGateBlockedState = s;
+        testReadyBlockLogs++;
+        GuardLog("ready-picture gate held blank (%s): fence=%lu uncertain=0x%lx", where, f, u);
+    }
+}
+typedef struct _TEST_WDDM_OTG_EPOCH {
+    BC250_DEVICE *Device;
+    ULONG OtgIndex;
+} TEST_WDDM_OTG_EPOCH;
+
+static BOOLEAN TestWddmOtgInvalidateEpochLocked(PVOID Context)
+{
+    const TEST_WDDM_OTG_EPOCH *req = (const TEST_WDDM_OTG_EPOCH *)Context;
+    Bc250OtgInvalidateEpoch(req->Device->Otg, req->OtgIndex);
+    return TRUE;
+}
+
+static BOOLEAN WddmOtgInvalidateEpoch(BC250_DEVICE *Device, ULONG OtgIndex)
+{
+    TEST_WDDM_OTG_EPOCH req;
+    BOOLEAN returned = FALSE;
+
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return FALSE;
+    Bc250OtgMarkInvalidationPending(Device->Otg, OtgIndex);
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)
+        return FALSE;
+    req.Device = Device;
+    req.OtgIndex = OtgIndex;
+    return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                              TestWddmOtgInvalidateEpochLocked, &req, 0u, &returned)) &&
+            returned) ? TRUE : FALSE;
+}
+static void WddmOtgInvalidateAllEpochs(BC250_DEVICE *Device)
+{
+    ULONG k;
+    for (k = 0u; k < BC250_OTG_COUNT; ++k)
+        (void)WddmOtgInvalidateEpoch(Device, k);
+}
 NTSTATUS PhoenixDcn314VsyncEnable(BC250_DEVICE *d, BOOLEAN enable);
+NTSTATUS PhoenixDcn314VsyncReconcile(BC250_DEVICE *d);
+static BOOLEAN PhxDcnRestoreMonitorVsync(BC250_DEVICE *Device, PHOENIX_DCN314_STATE *Dcn);
 static void timing_pair(ULONG irql, ULONG position);
 
 static PHOENIX_KMD_STATE *PhxDcnKmdState(const BC250_DEVICE *d)
@@ -467,7 +777,7 @@ static NTSTATUS DcnRestorePostDisplaySerialized(BC250_DEVICE *d)
 #define ModesetRestoreQuiet(d) ((void)(d), (void)++failed)
 #define Bc250DisplayBackendHasDisplay(id) ((id)==BC250_DISPLAY_BACKEND_DCN_3_1_4)
 #define MmUnmapIoSpace(p,n) ((void)(p), (void)(n))
-typedef unsigned UINT, D3DDDIFORMAT, D3DDDI_VIDEO_PRESENT_TARGET_ID;
+typedef unsigned UINT, D3DDDIFORMAT;
 typedef void *PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS;
 typedef size_t SIZE_T;
 typedef struct display_info DXGK_DISPLAY_INFORMATION;
@@ -488,8 +798,6 @@ typedef unsigned XSTATE_SAVE;
 #define nagi_phx_dml314_workspace_size() 16u
 #define nagi_phx_dml314_validate_mode(ws, size, mode, verdict) \
     ((void)(ws), (void)(size), (void)(mode), (verdict)->supported = !rejectMode, 0)
-typedef long LONG;
-typedef struct { long long QuadPart; } LARGE_INTEGER;
 static LARGE_INTEGER KeQueryPerformanceCounter(void *p)
 {
     LARGE_INTEGER i = {0};
@@ -498,7 +806,36 @@ static LARGE_INTEGER KeQueryPerformanceCounter(void *p)
 }
 #define STATUS_UNSUCCESSFUL (-12)
 #define KernelMode 0
-#define KeDelayExecutionThread(mode,flag,delay) ((void)(delay), KeStallExecutionProcessor(1000u))
+static NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, const LARGE_INTEGER *delay)
+{
+    ULONG usec;
+    (void)mode;
+    (void)alertable;
+    if (scanMock.irql > APC_LEVEL || delay == NULL || delay->QuadPart >= 0) {
+        abort();
+    }
+    if (extPipeLockDepth != 0u) ++extPipeLockViolations;
+    if (scanMock.phase) ++scanMock.invalid;
+    /* Relative timeout in 100 ns units (-10000LL == 1000 us == 1 ms). */
+    usec = (ULONG)((-delay->QuadPart) / 10LL);
+    ++delayCalls;
+    if (scanMock.irql == APC_LEVEL) {
+        ++delayAtApcCalls;
+    } else {
+        ++delayAtPassiveCalls;
+    }
+    delayUs += usec;
+    stalls += usec;
+    if (stalls > 500000u) {
+        abort();
+    }
+    if (delayHook != NULL) {
+        void (*hook)(void) = delayHook;
+        delayHook = NULL;
+        hook();
+    }
+    return STATUS_SUCCESS;
+}
 #define PhxDcnQpcUs(ticks,freq) ((long)((ticks) / (freq)))
 /* Exercise the actual Phoenix branch of the system display callbacks. */
 #define AMDGPU_WDDM_LAB_FLAVOUR 1
@@ -507,10 +844,67 @@ static unsigned panelPending, panelRequests, panelLock;
 static unsigned panelBusy, panelClosed;
 #define PhoenixPanelQueueClose(s) ((void)(s), panelClosed = 1u, !panelBusy)
 #define PhoenixPanelQueueDrain(s) ((void)(s), panelClosed = 1u, panelPending = 0u)
-#define StartHealthEnter(d) ((void)(d), ++panelLock)
+#define StartHealthEnter(d) ((void)(d), (extPipeLockDepth != 0u ? ++extPipeLockViolations : 0u), ++panelLock)
 #define StartHealthLeave(d) ((void)(d), --panelLock)
+typedef struct {
+    ULONG VidPnSourceId;
+    BOOLEAN Visible;
+} DXGKARG_SETVIDPNSOURCEVISIBILITY;
+NTSTATUS PhoenixDcn314SetSourceVisibility(BC250_DEVICE *Device, BOOLEAN Visible);
+static NTSTATUS DcnSetSourceVisibility(BC250_DEVICE *Device, BOOLEAN Visible)
+{
+    return PhoenixDcn314SetSourceVisibility(Device, Visible);
+}
+static void WddmSourceVisibility(BC250_DEVICE *Device, BOOLEAN Visible)
+{
+    (void)Device;
+    (void)Visible;
+}
 #define PhoenixPanelQueueRequest(s) ((void)(s), ++panelRequests, panelPending = 1u)
 #include "phoenix_dcn314_handover_actual.inc"
+
+typedef struct _PHX_DUAL_KMD_CTX {
+    BC250_DEVICE *Device;
+    PHOENIX_KMD_STATE *Kmd;
+    PHOENIX_DCN314_STATE *Dcn;
+} PHX_DUAL_KMD_CTX;
+
+typedef struct _PHX_DCHUB_REFCLK_KHZ {
+    uint32_t Khz;
+} PHX_DCHUB_REFCLK_KHZ;
+
+static PHX_DCHUB_REFCLK_KHZ PhxDchubRefclkFromGlobalTimer(uint32_t GlobalTimerCntl)
+{
+    PHX_DCHUB_REFCLK_KHZ r;
+    r.Khz = Bc250PhxDcn314DecodeDchubRefclkKhz(GlobalTimerCntl);
+    return r;
+}
+
+static int PhxDualKmdReadSeg1(void *Ctx, uint32_t RegOff, uint32_t *OutVal)
+{
+    (void)Ctx;
+    *OutVal = 0u;
+    if (!probeMock.active || RegOff >= 0x200u) return -1;
+    ++probeMock.totalReads;
+    ++probeMock.seg1Reads[RegOff];
+    if (probeMock.seg1[RegOff] == 0xFFFFFFFFu && !probeMock.passAllOnes) return -1;
+    *OutVal = probeMock.seg1[RegOff];
+    return 0;
+}
+
+static int PhxDualKmdReadSeg2(void *Ctx, uint32_t RegOff, uint32_t *OutVal)
+{
+    (void)Ctx;
+    *OutVal = 0u;
+    if (!probeMock.active || RegOff >= 0x3000u) return -1;
+    ++probeMock.totalReads;
+    ++probeMock.seg2Reads[RegOff];
+    if (probeMock.seg2[RegOff] == 0xFFFFFFFFu && !probeMock.passAllOnes) return -1;
+    *OutVal = probeMock.seg2[RegOff];
+    return 0;
+}
+
+#include "phoenix_dcn314_probe_actual.inc"
 
 static void check(int ok, const char *name);
 static void run_panel(void)
@@ -539,6 +933,23 @@ static void reset(void)
 {
     memset(&planeMock, 0, sizeof(planeMock));
     memset(&scanMock, 0, sizeof(scanMock));
+    memset(&smuMock, 0, sizeof(smuMock));
+    memset(fastMutexSavedIrql, 0, sizeof(fastMutexSavedIrql));
+    fastMutexDepth = 0u;
+    pipe1BlankCalls = 0u;
+    pipe1LastBlank = FALSE;
+    pipe1PhysBlank = FALSE;
+    pipe1BlankFailCount = 0u;
+    pipe1BlankFailUnblankOnly = FALSE;
+    pipe1BlankFailStatus = STATUS_SUCCESS;
+    extPipeLockDepth = 0u;
+    extPipeLockAcquires = 0u;
+    extPipeLockViolations = 0u;
+    delayHook = NULL;
+    failWriteZeroOnly = FALSE;
+    failWriteMutate = FALSE;
+    memset(&probeMock, 0, sizeof(probeMock));
+    stallCalls = stallUs = delayCalls = delayUs = delayAtApcCalls = delayAtPassiveCalls = 0u;
     memset(registers, 0, sizeof(registers));
     memset(reads, 0, sizeof(reads));
     memset(attempts, 0, sizeof(attempts));
@@ -555,6 +966,7 @@ static void reset(void)
     memset(&snap, 0, sizeof(snap));
     failRead = failWrite = dropWrite = corruptRead = NREG;
     readNumber = writeNumber = nthDrop = nthCorrupt = 1;
+    failWriteCount = 0u;
     writes = stalls = unlockedPwm = unlockedOtg = lockPending = stuckOtg = freezeFrame = logs = 0u;
     corruptMask = 0u;
     VALUE(OTG0_CONTROL) = DCN(OTG_CONTROL_MASTER_EN_MASK);
@@ -569,6 +981,8 @@ static void reset(void)
     VALUE(OTG0_GLOBAL_CONTROL2) = DCN(OTG_GLOBAL_UPDATE_LOCK_EN_MASK);
     priorPending = 0u;
     dev.PhysicalDeviceObject = &dev;
+    dev.PhoenixKmd = &testKmd;
+    display.DprefclkKhz = BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ;
     display.GopWidth = 1600;
     display.GopHeight = 2560;
     display.Initialized = display.Admitted = dev.DcnWriteEnabled = TRUE;
@@ -1186,22 +1600,23 @@ static void panel_controls(void)
                   "all-ones samples cannot become write templates");
         }
     }
-    /* A second standby request must not overwrite the saved interrupt state. */
+    /* A second standby request must preserve OS VSync intent. */
     for (i = 0; i < 2; ++i) {
         setup_panel(normal, 24320u);
         ULONG irq = DCN(OTG0_GLOBAL_SYNC_STATUS);
         timing_pair(PASSIVE_LEVEL, 12u);
-        check(!PhoenixDcn314VsyncEnable(&dev, TRUE), "arm the real VSync callback");
-        check(!power(PowerDeviceD3) && !display.VsyncArmed && display.MonitorSavedVsyncArmed,
-              "save the armed interrupt before standby");
-        check(!power(PowerDeviceD3) && display.MonitorSavedVsyncArmed, "keep the first saved request");
+        check(!PhoenixDcn314VsyncEnable(&dev, TRUE) && display.OsVsyncWanted,
+              "arm the real VSync callback");
+        check(!power(PowerDeviceD3) && !display.VsyncArmed && display.OsVsyncWanted,
+              "preserve OS VSync intent across standby");
+        check(!power(PowerDeviceD3) && display.OsVsyncWanted, "keep OS VSync intent across second standby");
         display.HwAccessLost = (BOOLEAN)i;
         before = attempts[irq];
-        check(!power(PowerDeviceD0) && !display.MonitorSavedVsyncArmed &&
+        check(!power(PowerDeviceD0) && display.OsVsyncWanted == (BOOLEAN)(1u - i) &&
                   display.VsyncArmed == 1u - i && attempts[irq] == before + 1u - i,
-              "resume consumes the interrupt request exactly once unless hardware was lost");
+              "resume restores VSync once unless hardware was lost");
         check(!power(PowerDeviceD0) && attempts[irq] == before + 1u - i,
-              "no second interrupt request on repeated D0");
+              "no second interrupt write on repeated D0");
     }
     for (i = 0; i < 5; ++i) {
         setup_panel(normal, 24320u);
@@ -1693,6 +2108,8 @@ static void panel_transitions(void)
     dev.PhysicalDeviceObject = NULL;
     check(PhxDcnBrightnessSet(&dev, 70) == STATUS_DEVICE_NOT_READY && !writes, "invalid brightness owner");
     dev.PhysicalDeviceObject = &dev;
+    dev.PhoenixKmd = &testKmd;
+    display.DprefclkKhz = BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ;
     scanMock.irql = APC_LEVEL;
     check(PhxDcnBrightnessSet(&dev, 70) == STATUS_INVALID_DEVICE_STATE && !writes,
           "brightness callback above PASSIVE");
@@ -2371,6 +2788,7 @@ static NTSTATUS timing_sync(PVOID handle, BOOLEAN (*callback)(PVOID), PVOID cont
                             ULONG message, BOOLEAN *result)
 {
     if (handle != &dev || callback == NULL || context == NULL || message || !result) abort();
+    if (extPipeLockDepth != 0u) ++extPipeLockViolations;
     ++syncCalls;
     *result = callback(context);
     return syncResult;
@@ -2501,6 +2919,19 @@ static void setup_post(void)
     registers[PITCH_REG] = 0x1000063fu;
     dev.Post.ColorFormat = D3DDDIFMT_X8R8G8B8;
     dev.VidPnFlipEnabled = TRUE;
+    {
+        BC250_POST_TARGET rec;
+        memset(&rec, 0, sizeof(rec));
+        rec.Flags = BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+        rec.TargetId = BC250_DISPLAY_FIRST_UID;
+        rec.Width = dev.Post.Width;
+        rec.Height = dev.Post.Height;
+        rec.Pitch = dev.Post.Pitch;
+        rec.ColorFormat = dev.Post.ColorFormat;
+        rec.PhysicalAddress = 0x100000ull;
+        rec.CpuLength = (unsigned long long)dev.FramebufferLength;
+        (void)Bc250PostTargetRecord(&dev.DisplayLifecycle.PostTarget, &rec);
+    }
     timing_pair(PASSIVE_LEVEL, 12u);
     check(power(PowerDeviceD3) == STATUS_SUCCESS && active_duty() == 0u,
           "begin display handoff with the panel in standby");
@@ -2825,9 +3256,9 @@ static void require_unchanged_post(void)
 
 static NTSTATUS program_shorter(BOOLEAN serialized)
 {
-    return PhxDcnProgramOtgVTiming(&dev, &testKmd, &display,
-                                   display.GopOtgVTotal, display.GopOtgVTotalMin, display.GopOtgVTotalMax,
-                                   display.GopOtgVBlankStartEnd, display.GopOtgVSyncA, serialized);
+    const PHX_DCN_OTG_VTIMING_REGS regs = { display.GopOtgVTotal, display.GopOtgVTotalMin, display.GopOtgVTotalMax,
+                                            display.GopOtgVBlankStartEnd, display.GopOtgVSyncA };
+    return PhxDcnProgramOtgVTiming(&dev, &testKmd, &display, &regs, serialized, NULL);
 }
 
 static void timing_paths(void)
@@ -2925,10 +3356,11 @@ static void refresh_retry(void)
         DCN(OTG0_V_SYNC_A), DCN(HUBPREQ0_BLANK_OFFSET_0)
     };
 
+    BOOLEAN timingWritten = TRUE;
     prepare_modes(&prior, &request);
     rejectMode = 1u;
-    check(PhoenixDcn314CommitRefreshMode(&dev, &request) == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
-              display.ActiveRefreshIndex == 0u && !attempts[total] && !display.OtgTimingModified,
+    check(PhoenixDcn314CommitRefreshMode(&dev, &request, &timingWritten) == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED &&
+              !timingWritten && display.ActiveRefreshIndex == 0u && !attempts[total] && !display.OtgTimingModified,
           "DML rejection keeps the confirmed mode");
     for (i = 0u; i != 10u; ++i) {
         ULONG written;
@@ -2947,7 +3379,8 @@ static void refresh_retry(void)
         } else if (i >= 5u) {
             failWrite = fields[i - 5u];
         }
-        status = PhoenixDcn314CommitRefreshMode(&dev, &request);
+        status = PhoenixDcn314CommitRefreshMode(&dev, &request, &timingWritten);
+        check(timingWritten, "the first accepted timing write survives later failure");
         if (!i) {
             check(status == STATUS_SUCCESS && display.ActiveRefreshIndex == 1u &&
                       display.SavedRefreshIndex == 1u && display.OtgTimingModified &&
@@ -2960,14 +3393,14 @@ static void refresh_retry(void)
         }
         written = attempts[total];
         syncResult = STATUS_SUCCESS;
-        check(written == 1u && PhoenixDcn314CommitRefreshMode(&dev, &prior) == STATUS_SUCCESS &&
+        check(written == 1u && PhoenixDcn314CommitRefreshMode(&dev, &prior, NULL) == STATUS_SUCCESS &&
                   attempts[total] == written + 1u && registers[total] == 2689u &&
                   VALUE(OTG0_V_TOTAL_MIN) == 2689u && VALUE(OTG0_V_TOTAL_MAX) == 2689u &&
                   VALUE(OTG0_V_BLANK_START_END) == display.GopOtgVBlankStartEnd &&
                   VALUE(OTG0_V_SYNC_A) == display.GopOtgVSyncA && !display.OtgTimingModified &&
                   !display.ActiveRefreshIndex && !display.SavedRefreshIndex,
               "retry the previous mode through hardware after an interrupted commit");
-        check(PhoenixDcn314CommitRefreshMode(&dev, &prior) == STATUS_SUCCESS &&
+        check(PhoenixDcn314CommitRefreshMode(&dev, &prior, NULL) == STATUS_SUCCESS &&
                   attempts[total] == written + 1u, "skip a confirmed unchanged mode");
     }
 }
@@ -3205,7 +3638,7 @@ static void master_handoff(void)
     stuckOtg = 1u;
     dropWrite = OTG_MASTER;
     nthDrop = 2u;
-    check(PhoenixDcn314CommitRefreshMode(&dev, &target) == STATUS_IO_TIMEOUT &&
+    check(PhoenixDcn314CommitRefreshMode(&dev, &target, NULL) == STATUS_IO_TIMEOUT &&
               !display.OtgTimingModified && !registers[OTG_MASTER],
           "an interrupted acquisition must release even before a timing write");
     stuckOtg = 0u;
@@ -3221,20 +3654,20 @@ static void timing_blank_offset(void)
     registers[reg] = 0x1234u;
     corruptRead = reg;
     corruptMask = UINT32_MAX ^ registers[reg];
-    check(PhoenixDcn314CommitRefreshMode(&dev, &target) == STATUS_DEVICE_DATA_ERROR &&
+    check(PhoenixDcn314CommitRefreshMode(&dev, &target, NULL) == STATUS_DEVICE_DATA_ERROR &&
               !attempts[reg] && registers[reg] == 0x1234u && !registers[OTG_MASTER] &&
               display.OtgTimingModified && display.ActiveRefreshIndex >= PHOENIX_DCN314_MAX_REFRESH_MODES,
           "never use all ones for a blank-offset read-modify-write");
-    check(!PhoenixDcn314CommitRefreshMode(&dev, &original) &&
+    check(!PhoenixDcn314CommitRefreshMode(&dev, &original, NULL) &&
               (registers[reg] & DCN(BLANK_OFF0_H_BLANK_END_MASK)) == 0x1234u && !display.OtgTimingModified,
           "the prior mode keeps its original horizontal offset");
     prepare_modes(&original, &target);
     registers[reg] = 0x80001234u;
     failRead = reg;
-    check(PhoenixDcn314CommitRefreshMode(&dev, &target) == FAULT && !attempts[reg] &&
+    check(PhoenixDcn314CommitRefreshMode(&dev, &target, NULL) == FAULT && !attempts[reg] &&
               registers[reg] == 0x80001234u && !registers[OTG_MASTER],
           "do not consume a failing blank-offset read");
-    check(!PhoenixDcn314CommitRefreshMode(&dev, &target) &&
+    check(!PhoenixDcn314CommitRefreshMode(&dev, &target, NULL) &&
               (registers[reg] & ~DCN(BLANK_OFF0_V_BLANK_END_MASK)) == 0x80001234u,
           "update only the vertical field after a valid retry");
 }
@@ -3795,13 +4228,13 @@ static void monitor_passive_retry(void)
         refuse_monitor_power(irql, PowerDeviceD3);
         check(!power(PowerDeviceD3) && display.PwmWake == PhxPwmSuspendedTarget &&
                   display.SavedBrightness == 38u && !active_duty() && dev.DcnBlanked && display.Blanked &&
-                  (VALUE(DPG0_CONTROL) & DCN(DPG_CONTROL_EN_MASK)) && display.MonitorSavedVsyncArmed &&
+                  (VALUE(DPG0_CONTROL) & DCN(DPG_CONTROL_EN_MASK)) && display.OsVsyncWanted &&
                   !display.VsyncArmed && !dev.DcnVsyncArmed && !(registers[irq] & enabled),
-              "passive D3 saves brightness and VSync after refusal");
+              "passive D3 saves brightness and preserves OS VSync intent after refusal");
         refuse_monitor_power(irql, PowerDeviceD0);
         check(!power(PowerDeviceD0) && display.PwmWake == PhxPwmIdle && active_duty() == 24320u &&
                   !dev.DcnBlanked && !display.Blanked && !VALUE(DPG0_CONTROL) &&
-                  !display.MonitorSavedVsyncArmed && display.VsyncArmed && dev.DcnVsyncArmed &&
+                  display.OsVsyncWanted && display.VsyncArmed && dev.DcnVsyncArmed &&
                   (registers[irq] & enabled), "passive D0 restores the complete monitor state after refusal");
 
         /* The defensive refusal is specific to LEN0001. */
@@ -3827,8 +4260,8 @@ static void monitor_vsync_retry(void)
         setup_panel(0x000c0fa0u, 24320u);
         timing_pair(PASSIVE_LEVEL, 12u);
         check(!PhoenixDcn314VsyncEnable(&dev, TRUE) && !power(PowerDeviceD3) &&
-                  display.MonitorSavedVsyncArmed && !display.VsyncArmed && !dev.DcnVsyncArmed &&
-                  !(registers[irq] & enabled), "standby records and disarms a verified VSync");
+                  display.OsVsyncWanted && !display.VsyncArmed && !dev.DcnVsyncArmed &&
+                  !(registers[irq] & enabled), "standby disarms VSync while preserving OS VSync intent");
         before = attempts[irq];
         if (i == 0 || i == 1 || i == 6 || i == 7) {
             failRead = irq;
@@ -3848,21 +4281,22 @@ static void monitor_vsync_retry(void)
         } else {
             syncResult = FAULT;
         }
-        check(!power(PowerDeviceD0) && display.MonitorSavedVsyncArmed &&
+        check(!power(PowerDeviceD0) && display.OsVsyncWanted &&
                   display.VsyncArmed == callbackApplied && dev.DcnVsyncArmed == callbackApplied,
-              "an unconfirmed D0 retains the pending interrupt request");
+              "an unconfirmed D0 retains OS VSync intent");
         if (i == 4) check(attempts[irq] == before, "all ones cannot supply a VSync write template");
-        if (i == 6) check(!power(PowerDeviceD3) && display.MonitorSavedVsyncArmed,
-                          "a second standby preserves a failed resume");
-        if (i == 7) check(!PhoenixDcn314VsyncEnable(&dev, FALSE) && !display.MonitorSavedVsyncArmed,
-                          "an explicit disable supersedes a pending enable");
+        if (i == 6) check(!power(PowerDeviceD3) && display.OsVsyncWanted,
+                          "a second standby preserves OS VSync intent after a failed resume");
+        if (i == 7) check(!PhoenixDcn314VsyncEnable(&dev, FALSE) && !display.OsVsyncWanted,
+                          "an explicit disable clears OS VSync intent");
         dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
         syncResult = STATUS_SUCCESS;
         before = attempts[irq];
-        check(!power(PowerDeviceD0) && !display.MonitorSavedVsyncArmed &&
-                  attempts[irq] == before + restore && display.VsyncArmed == restore &&
+        check(!power(PowerDeviceD0) && display.OsVsyncWanted == (BOOLEAN)restore &&
+                  attempts[irq] == before + (callbackApplied ? 0u : restore) &&
+                  display.VsyncArmed == restore &&
                   dev.DcnVsyncArmed == restore && (registers[irq] & enabled) == (restore ? enabled : 0u),
-              "D0 retries the outstanding VSync intent once");
+              "D0 reconciles outstanding OS VSync intent without redundant writes");
         before = attempts[irq];
         check(!power(PowerDeviceD0) && attempts[irq] == before, "D0 after recovery is idempotent");
     }
@@ -3873,15 +4307,15 @@ static void monitor_vsync_retry(void)
           "prepare pending resume before an interrupt override");
     dev.Dxgk.DxgkCbSynchronizeExecution = override_before_monitor;
     before = attempts[irq];
-    check(!power(PowerDeviceD0) && !power(PowerDeviceD0) && !display.MonitorSavedVsyncArmed &&
+    check(!power(PowerDeviceD0) && !power(PowerDeviceD0) && !display.OsVsyncWanted &&
               !display.VsyncArmed && !dev.DcnVsyncArmed && !(registers[irq] & enabled) &&
               attempts[irq] == before + 1u, "a queued D0 cannot override a newer disable");
 
     setup_panel(0x000c0fa0u, 24320u);
     timing_pair(PASSIVE_LEVEL, 12u);
     dev.Dxgk.DxgkCbSynchronizeExecution = override_before_monitor;
-    check(!power(PowerDeviceD3) && display.MonitorSavedVsyncArmed && !(registers[irq] & enabled),
-          "standby must save an enable delivered before the interrupt lock");
+    check(!power(PowerDeviceD3) && display.OsVsyncWanted && !(registers[irq] & enabled),
+          "standby must preserve an enable delivered before the interrupt lock");
     check(!power(PowerDeviceD0) && display.VsyncArmed && dev.DcnVsyncArmed && (registers[irq] & enabled),
           "restore the last enable on wake");
 
@@ -3890,17 +4324,2704 @@ static void monitor_vsync_retry(void)
         timing_pair(PASSIVE_LEVEL, 12u);
         check(!PhoenixDcn314VsyncEnable(&dev, TRUE), "prepare standby fallback");
         dev.Dxgk.DxgkCbSynchronizeExecution = i ? refuse_monitor_sync : NULL;
-        check(!power(PowerDeviceD3) && display.MonitorSavedVsyncArmed && display.VsyncArmed == i,
-              "both direct disable and synchronization refusal retain the interrupt request");
+        check(!power(PowerDeviceD3) && display.OsVsyncWanted && display.VsyncArmed == i,
+              "both direct disable and synchronization refusal retain OS VSync intent");
         dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
         before = attempts[irq];
-        check(!power(PowerDeviceD0) && attempts[irq] == before + 1u && display.VsyncArmed &&
-                  !display.MonitorSavedVsyncArmed, "verify a single enable after fallback");
+        check(!power(PowerDeviceD0) && attempts[irq] == before + (i ? 0u : 1u) &&
+                  display.VsyncArmed && display.OsVsyncWanted && (registers[irq] & enabled),
+              "verify wake after fallback arms or confirms OTG0");
     }
 
     setup_panel(0x000c0fa0u, 24320u);
     registers[irq] = UINT32_MAX;
     check(!power(PowerDeviceD3) && !attempts[irq], "direct standby rejects an absent VSync register");
+}
+
+static void otg_invalidation_fail_closed_and_recovery(void)
+{
+    const ULONG irqReg = DCN(OTG0_GLOBAL_SYNC_STATUS);
+    const ULONG enabled = DCN(GSS_VUPDATE_NO_LOCK_INT_EN);
+    unsigned caller;
+
+    /* Callers 2, 3, and 4:
+     *   0 = PhxDcnRestoreCore with HwAccessLost=TRUE, !Serialized
+     *   1 = PhxDcnRestoreCore with !HwAccessLost, !Serialized
+     *   2 = PhoenixDcn314MarkAccessLost */
+    for (caller = 0u; caller < 3u; ++caller) {
+        LONG oldGen;
+        ULONG token = 5u + (caller * 2u);
+
+        setup_post();
+        scanMock.irql = PASSIVE_LEVEL;
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, 0x250001u, 0u);
+        oldGen = dev.Otg[0].RouteGen;
+        dev.Otg[0].PendingAckGen = oldGen;
+        dev.Otg[0].LatchedGenToken = token;
+        dev.Dxgk.DxgkCbSynchronizeExecution = refuse_monitor_sync;
+        registers[irqReg] = 0u;
+
+        if (caller == 0u) {
+            display.HwAccessLost = TRUE;
+            check(PhxDcnRestoreCore(&dev, FALSE) == STATUS_DEVICE_NOT_READY,
+                  "caller 2 (HwAccessLost restore) reports device not ready");
+        } else if (caller == 1u) {
+            check(PhxDcnRestoreCore(&dev, FALSE) == FAULT,
+                  "caller 3 (normal restore) propagates failed sync on VSync disable");
+        } else {
+            PhoenixDcn314MarkAccessLost(&dev);
+        }
+
+        /* Failed sync marks EpochInvalidationPending == 1 with zero other OTG mutation, and ISR rejects ACKs. */
+        check(dev.Otg[0].EpochInvalidationPending == 1 &&
+                  dev.Otg[0].RouteGen == oldGen &&
+                  dev.Otg[0].PendingAckGen == oldGen &&
+                  dev.Otg[0].LatchedGenToken == token &&
+                  !Bc250OtgAckIsr(&dev.Otg[0]),
+              "failed sync latches EpochInvalidationPending with zero other OTG mutation");
+
+        /* While !Admitted (or HwAccessLost), PhoenixDcn314VsyncEnable(TRUE) fails closed before arming. */
+        dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
+        syncResult = STATUS_SUCCESS;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_DEVICE_NOT_READY &&
+                  !display.VsyncArmed && !dev.DcnVsyncArmed &&
+                  dev.Otg[0].EpochInvalidationPending == 1 && dev.Otg[0].RouteGen == oldGen,
+              "revoked or HwAccessLost display stays closed before flush");
+
+        /* Simulate display re-admission at D0 with failing sync: PhoenixDcn314VsyncEnable(TRUE) stays disarmed. */
+        display.HwAccessLost = FALSE;
+        display.Admitted = TRUE;
+        dev.VidPnFlipEnabled = TRUE;
+        Bc250DisplayTargetSetDpms(&dev.DisplayLifecycle, 0ul, 1);
+        dev.Dxgk.DxgkCbSynchronizeExecution = refuse_monitor_sync;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == FAULT &&
+                  !display.VsyncArmed && !dev.DcnVsyncArmed && !(registers[irqReg] & enabled) &&
+                  dev.Otg[0].EpochInvalidationPending == 1 && dev.Otg[0].RouteGen == oldGen &&
+                  dev.Otg[0].PendingAckGen == oldGen && dev.Otg[0].LatchedGenToken == token,
+              "failing PhoenixDcn314VsyncEnable(TRUE) stays disarmed and fail-closed");
+
+        /* Prove flush runs under L BEFORE MMIO enable: if MMIO write fails, flush already cleared stale state
+         * while VsyncArmed stays 0. */
+        dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
+        syncResult = STATUS_SUCCESS;
+        failWrite = irqReg;
+        writeNumber = attempts[irqReg] + 1u;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == FAULT &&
+                  !display.VsyncArmed && !dev.DcnVsyncArmed &&
+                  dev.Otg[0].EpochInvalidationPending == 0 && dev.Otg[0].RouteGen != oldGen &&
+                  dev.Otg[0].PendingAckGen == 0 && dev.Otg[0].LatchedGenToken == 0u,
+              "PhxDcnVsyncEnableSynchronized flushes under L before MMIO enable");
+
+        /* The rollback of a failed enable fails too: the interrupt can be on, so the armed state stays and the next
+         * disable still reaches the register. */
+        writeNumber = attempts[irqReg] + 1u;
+        failWriteCount = 2u;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == FAULT && display.VsyncArmed && dev.DcnVsyncArmed &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 1ul,
+              "a failed rollback keeps the VSync interrupt armed");
+        failWriteCount = 0u;
+        failWrite = 0u;
+        writeNumber = 0u;
+        registers[irqReg] |= enabled;
+        check(PhoenixDcn314VsyncEnable(&dev, FALSE) == STATUS_SUCCESS && !display.VsyncArmed &&
+                  !dev.DcnVsyncArmed && !(registers[irqReg] & enabled),
+              "the next disable reaches the interrupt that the rollback left on");
+
+        /* Full recovery: re-latch stale pending state, then PhoenixDcn314VsyncEnable(TRUE) flushes FIRST,
+         * THEN arms VsyncArmed == 1 and DcnVsyncArmed == 1. */
+        failWrite = 0u;
+        writeNumber = 0u;
+        oldGen = dev.Otg[0].RouteGen;
+        dev.Otg[0].PendingAckGen = oldGen;
+        dev.Otg[0].LatchedGenToken = token;
+        Bc250OtgMarkInvalidationPending(dev.Otg, 0u);
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+                  dev.Otg[0].EpochInvalidationPending == 0 && dev.Otg[0].RouteGen != oldGen &&
+                  dev.Otg[0].PendingAckGen == 0 && dev.Otg[0].LatchedGenToken == 0u &&
+                  display.VsyncArmed == 1u && dev.DcnVsyncArmed == 1u &&
+                  (registers[irqReg] & enabled) == enabled,
+              "recovery PhoenixDcn314VsyncEnable(TRUE) flushes under L then arms VSync");
+    }
+    /* PhxDcnRestoreCore (normal & HwAccessLost, serialized & non-serialized) and
+     * PhoenixDcn314MarkAccessLost invalidate BOTH OTG 0 and OTG 1, and MarkAccessLost raises
+     * BC250_DISPLAY_FENCE_ACCESS_LOST so Bc250SystemDisplayEnable fails with zero MMIO. */
+    {
+        unsigned mode;
+        for (mode = 0u; mode < 4u; ++mode) {
+            LONG g0, g1;
+            setup_post();
+            verifyPanelLock = 0u;
+            scanMock.irql = PASSIVE_LEVEL;
+            dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
+            syncResult = STATUS_SUCCESS;
+            Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, 0x250001u, 0u);
+            Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, 0x250002u, 1u);
+            g0 = dev.Otg[0].RouteGen;
+            g1 = dev.Otg[1].RouteGen;
+            dev.Otg[0].PendingAckGen = g0;
+            dev.Otg[0].LatchedGenToken = 5u;
+            dev.Otg[1].PendingAckGen = g1;
+            dev.Otg[1].LatchedGenToken = 7u;
+            if (mode == 0u) {
+                (void)PhxDcnRestoreCore(&dev, FALSE);
+            } else if (mode == 1u) {
+                (void)PhxDcnRestoreCore(&dev, TRUE);
+            } else if (mode == 2u) {
+                display.HwAccessLost = TRUE;
+                check(PhxDcnRestoreCore(&dev, TRUE) == STATUS_DEVICE_NOT_READY,
+                      "serialized HwAccessLost restore fails closed");
+            } else {
+                UINT w = 1u, h = 1u;
+                D3DDDIFORMAT fmt = 1u;
+                PhoenixDcn314MarkAccessLost(&dev);
+                check((dev.DisplayLifecycle.AccessLostFence & BC250_DISPLAY_FENCE_ACCESS_LOST) != 0ul,
+                      "PhoenixDcn314MarkAccessLost sets BC250_DISPLAY_FENCE_ACCESS_LOST");
+                memset(attempts, 0, sizeof(attempts));
+                memset(reads, 0, sizeof(reads));
+                check(Bc250SystemDisplayEnable(&dev, BC250_CHILD_UID, NULL, &w, &h, &fmt) == STATUS_DEVICE_NOT_READY &&
+                          w == 0u && h == 0u && fmt == 0u && !attempts[SURFACE] && !reads[SURFACE],
+                      "Bc250SystemDisplayEnable refuses access-lost Phoenix with zero MMIO");
+            }
+            check(dev.Otg[0].RouteGen != g0 && dev.Otg[0].PendingAckGen == 0 && dev.Otg[0].LatchedGenToken == 0u &&
+                      dev.Otg[1].RouteGen != g1 && dev.Otg[1].PendingAckGen == 0 && dev.Otg[1].LatchedGenToken == 0u,
+                  "multi-OTG restore / access-lost invalidates both OTG 0 and OTG 1");
+        }
+    }
+    /* Per-target DPMS vs sibling VSync preservation, invalid child UID rejection, and pre-existing
+     * unsupported active adapter D3 limitation (STATUS_DEVICE_BUSY leaves routing/DPMS/VSync unchanged). */
+    {
+        LONG g0, g1;
+        setup_panel(0x000c0fa0u, 0x00040000u);
+        timing_pair(PASSIVE_LEVEL, 12u);
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        dev.DcnWriteEnabled = TRUE;
+        display.Admitted = TRUE;
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+        g0 = dev.Otg[0].RouteGen;
+        g1 = dev.Otg[1].RouteGen;
+        dev.DisplayLifecycle.VsyncArmedMask = 0x3ul;
+        display.OsVsyncWanted = TRUE;
+        display.VsyncArmed = 1L;
+        dev.DcnVsyncArmed = 1u;
+        VALUE(OTG0_GLOBAL_SYNC_STATUS) = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN;
+        registers[DCN(OTG0_GLOBAL_SYNC_STATUS) + DCN(OTG_STRIDE)] =
+            BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN;
+
+        check(PhoenixDcn314SetPowerState(&dev, 0x250099u, PowerDeviceD3, 0) == STATUS_NOT_SUPPORTED &&
+                  dev.DcnVsyncArmed == 1u &&
+                  Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0ul,
+              "unknown child UID rejected cleanly");
+
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS,
+              "target 0 DPMS off succeeds");
+        check(display.VsyncArmed == 0L && dev.DcnVsyncArmed == 1u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0x2ul &&
+                  Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0x1ul &&
+                  display.OsVsyncWanted,
+              "target 0 DPMS off keeps sibling running target VSync armed");
+
+        check(PhoenixDcn314SetPowerState(&dev, DISPLAY_ADAPTER_HW_ID, PowerDeviceD3, 0) == STATUS_DEVICE_BUSY,
+              "unsupported active adapter D3 returns STATUS_DEVICE_BUSY");
+        check(dev.OtgActiveMask == 0x3 && dev.Otg[0].RouteGen == g0 && dev.Otg[1].RouteGen == g1 &&
+                  Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0x1ul &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0x2ul &&
+                  dev.DcnVsyncArmed == 1u && display.Admitted,
+              "unsupported adapter D3 return leaves routing, DPMS, and VSync state unchanged");
+
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0x3ul &&
+                  Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0ul,
+              "target 0 DPMS on restores target 0 VSync cleanly");
+
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 1u);
+        dev.DisplayLifecycle.VsyncArmedMask = 0x1ul;
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+                  display.VsyncArmed == 0L && dev.DcnVsyncArmed == 0u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+                  Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0x1ul,
+              "single-target DPMS off clears adapter DcnVsyncArmed when no sibling runs");
+
+        /* Non-identity OTG-to-target mapping: Target 1 alone on OTG 0 -> slot mask 0x2;
+         * Target 0 alone on OTG 1 (OtgIndex=1 != TargetSlot=0) -> Target 0 DPMS off disarms VSync cleanly. */
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 0u);
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 1u);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID + 1u, 1u);
+        check(Bc250OtgRunningTargetSlotMask(dev.Otg, BC250_DISPLAY_FIRST_UID, BC250_DISPLAY_MAX_TARGETS) == 0x2u &&
+                  Bc250DisplayHasSiblingRunningTarget(
+                      (unsigned long)Bc250OtgRunningTargetSlotMask(dev.Otg, BC250_DISPLAY_FIRST_UID,
+                                                                   BC250_DISPLAY_MAX_TARGETS),
+                      0x2ul, 1ul) == 0,
+              "target 1 alone on OTG 0 maps to child slot 1 with zero siblings");
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 0u);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID, 0u);
+        dev.DisplayLifecycle.VsyncArmedMask = 0x1ul;
+        display.OsVsyncWanted = TRUE;
+        display.VsyncArmed = 1L;
+        dev.DcnVsyncArmed = 1u;
+        VALUE(OTG0_GLOBAL_SYNC_STATUS) = BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_INT_EN;
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+                  display.VsyncArmed == 0L && dev.DcnVsyncArmed == 0u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+                  Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0x1ul,
+              "target 0 alone on OTG 1 disarms adapter DcnVsyncArmed on DPMS off");
+
+        /* Ready-picture gate: CommitBlankPending stays closed (never promotes 1->2, PhxDcnPlaneReady stays FALSE)
+         * whenever ScanoutSyncUncertain is set (BEFORE_CB or AFTER_CB), and lifts cleanly once cleared. */
+        {
+            const unsigned long bits[2] = { BC250_SYNC_UNCERTAIN_BEFORE_CB, BC250_SYNC_UNCERTAIN_AFTER_CB };
+            unsigned k;
+            for (k = 0u; k < 2u; ++k) {
+                setup_panel(0x000c0fa0u, 24320u);
+                dev.CommitBlankPending = 1L;
+                panelPending = 0u;
+                Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, bits[k]);
+                PhoenixDcn314CommitBlankLift(&dev);
+                check(dev.CommitBlankPending == 1L && !panelPending && !PhxDcnPlaneReady(&dev, &display),
+                      "PhoenixDcn314CommitBlankLift refuses promotion to 2 while scanout sync is uncertain");
+                dev.CommitBlankPending = 2L;
+                check(!PhxDcnPlaneReady(&dev, &display),
+                      "PhxDcnPlaneReady refuses ready picture while scanout sync is uncertain");
+                dev.CommitBlankPending = 1L;
+                Bc250WriterGateClearSyncUncertain(&dev.DisplayLifecycle.WriterGate);
+                PhoenixDcn314CommitBlankLift(&dev);
+                check(dev.CommitBlankPending == 2L && panelPending && PhxDcnPlaneReady(&dev, &display),
+                      "clearing scanout sync uncertainty allows CommitBlankPending promotion cleanly");
+            }
+        }
+
+        /* No-SetMode auto-restore on Phoenix:
+         * (a) PhoenixDcn314SetSourceVisibility(TRUE) while barrier + uncertain holds blank + arms CommitBlankPending=1
+         *     with one-shot log; after recovery, next flip lifts blank & queues panel wake without SetMode.
+         * (a2) PhoenixDcn314SetSourceVisibility(TRUE) at Adapter D0 with no barrier self-recovers transient
+         *      uncertainty via WddmRecoverTransientSync and unblanks directly without SetMode.
+         * (b) PhxDcnResumeMonitor alone with transient uncertainty calls WddmRecoverTransientSync and returns
+         *     picture without SetMode.
+         * (c) Unrecoverable AccessLostFence keeps blank held and records ReadyGateBlockedState != 0 (1 log). */
+        {
+            setup_panel(0x000c0fa0u, 24320u);
+            display.Blanked = TRUE;
+            dev.SourceVisible = FALSE;
+            dev.StartVisibilityPending = 1u;
+            dev.CommitBlankPending = 0u;
+            dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+            dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+            panelPending = 0u;
+            testReadyBlockLogs = 0u; testRecoverSyncCalls = 0u; testRecoverSyncFail = 0u;
+            Bc250WriterGateClose(&dev.DisplayLifecycle.WriterGate, BC250_WRITER_BARRIER_TDR, 0ul);
+            Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+            check(PhoenixDcn314SetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS &&
+                      dev.SourceVisible && display.Blanked && dev.StartVisibilityPending == 0u &&
+                      dev.CommitBlankPending == 1u && !panelPending && testRecoverSyncCalls == 0u &&
+                      dev.DisplayLifecycle.ReadyGateBlockedState != 0L && testReadyBlockLogs == 1u,
+                  "PhoenixDcn314SetSourceVisibility(TRUE) while blocked holds blank and arms CommitBlankPending=1");
+            check(PhoenixDcn314SetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS && testReadyBlockLogs == 1u,
+                  "repeated blocked visibility does not duplicate ready-picture gate log");
+            Bc250WriterGateOpen(&dev.DisplayLifecycle.WriterGate, BC250_WRITER_BARRIER_TDR);
+            check(WddmRecoverTransientSync(&dev) && dev.DisplayLifecycle.ReadyGateBlockedState == 0L,
+                  "transient sync recovery clears uncertainty and resets ReadyGateBlockedState");
+            PhoenixDcn314CommitBlankLift(&dev);
+            check(dev.CommitBlankPending == 2u && panelPending && PhxDcnPlaneReady(&dev, &display),
+                  "next flip after recovery lifts blank and queues panel wake with zero SetMode");
+
+            /* (a2) Monitor wake via SetSourceVisibility(TRUE) at Adapter D0 with no barrier self-recovers;
+             * non-active power phase skips recovery and holds blank. */
+            setup_panel(0x000c0fa0u, 24320u);
+            display.Blanked = TRUE;
+            dev.DcnBlanked = TRUE;
+            dev.SourceVisible = FALSE;
+            dev.StartVisibilityPending = 1u;
+            dev.CommitBlankPending = 0u;
+            dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+            dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+            panelPending = 0u;
+            testReadyBlockLogs = 0u; testRecoverSyncCalls = 0u; testRecoverSyncFail = 0u;
+            Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+            check(PhoenixDcn314SetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS &&
+                      testRecoverSyncCalls == 1u &&
+                      !Bc250WriterGateIsSyncUncertain(&dev.DisplayLifecycle.WriterGate) &&
+                      !display.Blanked && !dev.DcnBlanked && dev.StartVisibilityPending == 0u &&
+                      dev.CommitBlankPending == 0u && testReadyBlockLogs == 0u,
+                  "PhoenixDcn314SetSourceVisibility(TRUE) at D0 self-recovers transient uncertainty and unblanks");
+            display.Blanked = TRUE;
+            dev.DcnBlanked = TRUE;
+            dev.CommitBlankPending = 0u;
+            dev.RetainedPowerPhase = BC250_POWER_SUSPENDED;
+            testReadyBlockLogs = 0u; testRecoverSyncCalls = 0u;
+            Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+            check(PhoenixDcn314SetSourceVisibility(&dev, TRUE) == STATUS_SUCCESS &&
+                      testRecoverSyncCalls == 0u && display.Blanked && dev.CommitBlankPending == 1u &&
+                      testReadyBlockLogs == 1u,
+                  "PhoenixDcn314SetSourceVisibility(TRUE) in D3 skips transient recovery and holds blank");
+            dev.RetainedPowerPhase = BC250_POWER_ACTIVE;
+
+            /* (b) PhxDcnResumeMonitor alone recovers transient uncertainty and unblanks without SetMode. */
+            setup_panel(0x000c0fa0u, 24320u);
+            display.Blanked = TRUE;
+            dev.SourceVisible = TRUE;
+            dev.StartVisibilityPending = 0u;
+            dev.CommitBlankPending = 0u;
+            dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+            testRecoverSyncCalls = 0u; testRecoverSyncFail = 0u; testReadyBlockLogs = 0u;
+            Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_AFTER_CB);
+            check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      testRecoverSyncCalls == 1u &&
+                      !Bc250WriterGateIsSyncUncertain(&dev.DisplayLifecycle.WriterGate) &&
+                      !display.Blanked && dev.CommitBlankPending == 0u && testReadyBlockLogs == 0u,
+                  "PhxDcnResumeMonitor recovers transient uncertainty and unblanks cleanly without SetMode");
+
+            /* (c) Unrecoverable AccessLostFence keeps blank held on monitor D0 and logs once. */
+            setup_panel(0x000c0fa0u, 24320u);
+            display.Blanked = TRUE;
+            dev.SourceVisible = TRUE;
+            dev.StartVisibilityPending = 0u;
+            dev.CommitBlankPending = 0u;
+            dev.DisplayLifecycle.ReadyGateBlockedState = 0L;
+            testRecoverSyncCalls = 0u; testReadyBlockLogs = 0u;
+            Bc250DisplayLifecycleSetFence(&dev.DisplayLifecycle, BC250_DISPLAY_FENCE_ACCESS_LOST);
+            check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      testRecoverSyncCalls == 0u && display.Blanked && dev.CommitBlankPending == 1u &&
+                      dev.DisplayLifecycle.ReadyGateBlockedState != 0L && testReadyBlockLogs == 1u,
+                  "PhxDcnResumeMonitor with AccessLostFence holds blank, arms CommitBlankPending=1, and logs once");
+            Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        }
+    }
+    reset();
+}
+
+static void smu_apc_yield_and_irql(void)
+{
+    ULONG act = 0u;
+    NTSTATUS st;
+    ULONG totalUs;
+    static const unsigned badIrqls[] = { APC_LEVEL, DISPATCH_LEVEL, 15u };
+    unsigned i;
+
+    /* 1. H1 primary: busy/stuck MP1 response register (C2PMSG_91 == 0 after send)
+     * starting at PASSIVE_LEVEL. ExAcquireFastMutex raises IRQL to APC_LEVEL;
+     * PhxDcnSmuIoStall must spin 10 fast polls (100 us) via KeStallExecutionProcessor
+     * and yield 200 polls (200,000 us) via KeDelayExecutionThread at APC_LEVEL,
+     * totaling 200.1 ms (200100 us) before returning STATUS_IO_TIMEOUT and restoring
+     * PASSIVE_LEVEL. Against f03e226863bf (KeGetCurrentIrql() != PASSIVE_LEVEL),
+     * delayCalls == 0 and totalUs == 2100 us -> fails red decisively. */
+    reset();
+    display.Mp1Seg0Dw = 0x16000u;
+    display.SmuLockInitialized = TRUE;
+    smuMock.c2pmsg91 = BC250_PHX_VBIOSSMC_RESULT_OK;
+    smuMock.autoReplyEnabled = 0u;
+    scanMock.irql = PASSIVE_LEVEL;
+    act = 0xDEADBEEFu;
+    st = PhoenixDcn314SmuSetDispclkKhz(&dev, 720000u, &act);
+    totalUs = stallUs + delayUs;
+    check(st == STATUS_IO_TIMEOUT && act == 0u,
+          "H1 stuck MP1 C2PMSG_91==0 returns STATUS_IO_TIMEOUT and zeroes ActualKhz");
+    check(scanMock.irql == PASSIVE_LEVEL && display.SmuLock == 0u && fastMutexDepth == 0u &&
+              smuMock.lockAcquires == 1u && smuMock.lockReleases == 1u,
+          "H1 SmuLock acquired once, raised to APC_LEVEL during tx, and restored PASSIVE_LEVEL");
+    check(smuMock.mmioIrqlMin == APC_LEVEL && smuMock.mmioIrqlMax == APC_LEVEL &&
+              smuMock.mmioWhileLocked == smuMock.reads + smuMock.writes &&
+              smuMock.writes == 3u &&
+              smuMock.lastMsg == BC250_PHX_VBIOSSMC_MSG_SetDispclkFreq &&
+              smuMock.lastParam == 720u &&
+              smuMock.reads == 1u + PHX_DCN_SMU_POLL_MAX_STEPS + 1u,
+          "H1 all MP1 MMIO ran at APC_LEVEL under SmuLock with exact clock command words");
+    check(stallCalls == PHX_DCN_SMU_FAST_POLLS &&
+              stallUs == PHX_DCN_SMU_FAST_POLLS * PHX_DCN_SMU_STEP_US,
+          "H1 first 10 polls spin 100 us via KeStallExecutionProcessor");
+    check(delayCalls == (PHX_DCN_SMU_POLL_MAX_STEPS - PHX_DCN_SMU_FAST_POLLS) &&
+              delayAtApcCalls == delayCalls && delayAtPassiveCalls == 0u &&
+              delayUs == delayCalls * 1000u,
+          "H1 subsequent 200 polls yield 200000 us via KeDelayExecutionThread at APC_LEVEL");
+    check(totalUs == 200100u && totalUs >= 200000u && totalUs <= 250000u,
+          "H1 total SMU timeout elapsed is ~200.1 ms within [200 ms, 250 ms]");
+    printf("phoenix_dcn314_h1_smu: stall_calls=%u stall_us=%u delay_calls=%u delay_apc=%u delay_us=%u total_us=%u\n",
+           stallCalls, stallUs, delayCalls, delayAtApcCalls, delayUs, totalUs);
+
+    /* 2. Pre-existing busy C2PMSG_91==0 before send yields the same ~200.1 ms at APC_LEVEL
+     * and returns STATUS_DEVICE_BUSY with zero MP1 writes. */
+    reset();
+    display.Mp1Seg0Dw = 0x16000u;
+    display.SmuLockInitialized = TRUE;
+    smuMock.c2pmsg91 = BC250_PHX_VBIOSSMC_STATUS_BUSY;
+    scanMock.irql = PASSIVE_LEVEL;
+    act = 999u;
+    st = PhoenixDcn314SmuSetDispclkKhz(&dev, 720000u, &act);
+    check(st == STATUS_DEVICE_BUSY && act == 0u && smuMock.writes == 0u &&
+              stallCalls == PHX_DCN_SMU_FAST_POLLS && stallUs == 100u &&
+              delayCalls == 200u && delayAtApcCalls == 200u && delayUs == 200000u &&
+              scanMock.irql == PASSIVE_LEVEL && display.SmuLock == 0u,
+          "H1 pre-wait busy C2PMSG_91==0 yields 200 ms at APC_LEVEL and returns STATUS_DEVICE_BUSY");
+
+    /* 3. Delayed MP1 completion crossing fast-poll -> APC yield boundary (15 polls: 10 stalls + 5 yields),
+     * plus DPPCLK 100 MHz floor and DCFCLK ceil rounding. */
+    reset();
+    display.Mp1Seg0Dw = 0x16000u;
+    display.SmuLockInitialized = TRUE;
+    smuMock.c2pmsg91 = BC250_PHX_VBIOSSMC_RESULT_OK;
+    smuMock.autoReplyEnabled = 1u;
+    smuMock.autoReplyResp91 = BC250_PHX_VBIOSSMC_RESULT_OK;
+    smuMock.autoReplyResp83 = 720u;
+    smuMock.autoReplyDelayPolls = 15u;
+    st = PhoenixDcn314SmuSetDispclkKhz(&dev, 720000u, &act);
+    check(st == STATUS_SUCCESS && act == 720000u &&
+              stallCalls == 10u && stallUs == 100u &&
+              delayCalls == 5u && delayAtApcCalls == 5u && delayUs == 5000u &&
+              scanMock.irql == PASSIVE_LEVEL && display.SmuLock == 0u,
+          "H1 delayed MP1 completion transitions from 10 stalls to 5 APC yields and succeeds");
+
+    reset();
+    display.Mp1Seg0Dw = 0x16000u;
+    display.SmuLockInitialized = TRUE;
+    smuMock.c2pmsg91 = BC250_PHX_VBIOSSMC_RESULT_OK;
+    smuMock.autoReplyEnabled = 1u;
+    smuMock.autoReplyResp91 = BC250_PHX_VBIOSSMC_RESULT_OK;
+    smuMock.autoReplyResp83 = 100u;
+    st = PhoenixDcn314SmuSetDppclkKhz(&dev, 50000u, &act);
+    check(st == STATUS_SUCCESS && act == 100000u &&
+              smuMock.lastMsg == BC250_PHX_VBIOSSMC_MSG_SetDppclkFreq &&
+              smuMock.lastParam == 100u && scanMock.irql == PASSIVE_LEVEL,
+          "PhoenixDcn314SmuSetDppclkKhz enforces 100 MHz floor under SmuLock");
+
+    smuMock.autoReplyResp83 = 401u;
+    st = PhoenixDcn314SmuSetHardMinDcfclkKhz(&dev, 400001u, &act);
+    check(st == STATUS_SUCCESS && act == 401000u &&
+              smuMock.lastMsg == BC250_PHX_VBIOSSMC_MSG_SetHardMinDcfclkByFreq &&
+              smuMock.lastParam == 401u && scanMock.irql == PASSIVE_LEVEL,
+          "PhoenixDcn314SmuSetHardMinDcfclkKhz rounds kHz ceiling to MHz under SmuLock");
+
+    /* 4. Calling SMU entry points above PASSIVE_LEVEL (APC_LEVEL, DISPATCH_LEVEL, DIRQL)
+     * must return STATUS_INVALID_DEVICE_STATE with ZERO SmuLock acquisitions and ZERO MMIO. */
+    for (i = 0u; i < sizeof(badIrqls) / sizeof(badIrqls[0]); ++i) {
+        reset();
+        display.Mp1Seg0Dw = 0x16000u;
+        display.SmuLockInitialized = TRUE;
+        smuMock.c2pmsg91 = BC250_PHX_VBIOSSMC_RESULT_OK;
+        scanMock.irql = badIrqls[i];
+        act = 12345u;
+        check(PhoenixDcn314SmuSetDispclkKhz(&dev, 720000u, &act) == STATUS_INVALID_DEVICE_STATE &&
+                  act == 0u &&
+                  PhoenixDcn314SmuSetDppclkKhz(&dev, 400000u, &act) == STATUS_INVALID_DEVICE_STATE &&
+                  PhoenixDcn314SmuSetHardMinDcfclkKhz(&dev, 400000u, &act) == STATUS_INVALID_DEVICE_STATE &&
+                  smuMock.lockAcquires == 0u && smuMock.lockReleases == 0u &&
+                  smuMock.reads == 0u && smuMock.writes == 0u &&
+                  stallCalls == 0u && delayCalls == 0u &&
+                  scanMock.irql == badIrqls[i] && display.SmuLock == 0u,
+              "H1 SMU helpers at APC/DISPATCH/DIRQL return STATUS_INVALID_DEVICE_STATE with zero lock and zero MMIO");
+        scanMock.irql = PASSIVE_LEVEL;
+    }
+
+    /* 5. Uninitialized SmuLock, missing MP1 base, or HwAccessLost fail closed with zero lock/MMIO. */
+    for (i = 0u; i < 3u; ++i) {
+        reset();
+        display.Mp1Seg0Dw = (i == 0u) ? 0u : 0x16000u;
+        display.SmuLockInitialized = (i == 1u) ? FALSE : TRUE;
+        display.HwAccessLost = (i == 2u) ? TRUE : FALSE;
+        smuMock.c2pmsg91 = BC250_PHX_VBIOSSMC_RESULT_OK;
+        act = 777u;
+        check(PhoenixDcn314SmuSetDispclkKhz(&dev, 720000u, &act) == STATUS_DEVICE_NOT_READY &&
+                  act == 0u && smuMock.lockAcquires == 0u &&
+                  smuMock.reads == 0u && smuMock.writes == 0u,
+              "SMU refuses missing MP1 segment, uninitialized SmuLock, or HwAccessLost with zero lock/MMIO");
+    }
+}
+
+static void external_dpms_and_suppress_otg0(void)
+{
+    const ULONG otg0Gss = DCN(OTG0_GLOBAL_SYNC_STATUS);
+    const ULONG otg1Gss = DCN(OTG0_GLOBAL_SYNC_STATUS) + DCN(OTG_STRIDE);
+    const ULONG enBit = DCN(GSS_VUPDATE_NO_LOCK_INT_EN);
+
+    /* 1. Target 1 DPMS (PhxDcnSetExternalPowerState): PASSIVE_LEVEL only, updates slot 1
+     * without disturbing Target 0, blanks Pipe 1 on D3 or hidden Source 1, unblanks on D0 + visible. */
+    setup_panel(0x000c0fa0u, 24320u);
+    timing_pair(PASSIVE_LEVEL, 12u);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.DcnWriteEnabled = TRUE;
+    display.Admitted = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+
+    scanMock.irql = APC_LEVEL;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD3, 0) == STATUS_INVALID_DEVICE_STATE &&
+              pipe1BlankCalls == 0u && Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0ul,
+          "Target 1 DPMS above PASSIVE_LEVEL rejected with zero Pipe 1 blank calls");
+    scanMock.irql = PASSIVE_LEVEL;
+
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0x2ul &&
+              pipe1BlankCalls == 1u && pipe1LastBlank == TRUE && !display.Blanked,
+          "Target 1 DPMS D3 blanks Pipe 1 and sets slot 1 without disturbing Target 0");
+
+    /* Source 1 still hidden -> D0 clears DPMS bit but keeps Pipe 1 blanked. */
+    dev.DisplayLifecycle.TargetVisibleMask = 0x1ul;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0ul &&
+              pipe1BlankCalls == 2u && pipe1LastBlank == TRUE,
+          "Target 1 DPMS D0 keeps Pipe 1 blanked while Source 1 is hidden");
+
+    /* Source 1 visible -> D0 unblanks Pipe 1. */
+    dev.DisplayLifecycle.TargetVisibleMask = 0x3ul;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0ul &&
+              pipe1BlankCalls == 3u && pipe1LastBlank == FALSE,
+          "Target 1 DPMS D0 unblanks Pipe 1 when Source 1 is visible");
+
+    /* 2. Dual-display DPMS-off suppression: when Target 0 is in DPMS off and external OTG1 is running
+     * (non-clone), explicit PhoenixDcn314VsyncEnable(TRUE) keeps OTG0 disarmed, arms OTG1,
+     * and records OsVsyncWanted so Target 0 D0 resume restores OTG0 VSync. */
+    registers[otg0Gss] = 0u;
+    registers[otg1Gss] = 0u;
+    dev.DisplayLifecycle.VsyncArmedMask = 0ul;
+    display.VsyncArmed = 0L;
+    dev.DcnVsyncArmed = 0u;
+    display.OsVsyncWanted = FALSE;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              Bc250DisplayTargetDpmsOffMask(&dev.DisplayLifecycle) == 0x1ul,
+          "put Target 0 into DPMS off while OTG1 runs");
+    check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+              (registers[otg0Gss] & enBit) == 0u &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              display.OsVsyncWanted == TRUE &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0x2ul &&
+              display.VsyncArmed == 0L && dev.DcnVsyncArmed == 1u,
+          "dual-display suppression keeps DPMS-off OTG0 disarmed, arms OTG1, and records OsVsyncWanted");
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              display.OsVsyncWanted == TRUE &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0x3ul &&
+              display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u,
+          "Target 0 D0 resume restores suppressed OTG0 VSync while keeping OTG1 armed");
+    reset();
+}
+
+static void dpms_d0_retry_and_no_cable_probe(void)
+{
+    const ULONG dpgCtrl = DCN(DPG0_CONTROL);
+    ULONG beforeDpg, beforeReq, beforePipe1;
+
+    /* ---- H1: Target 0 (0x100) D0 DPG unblank failure & bounded retry ---- */
+    /* 1. D0 DPG unblank fails -> returns STATUS_SUCCESS, rolls back DPMS bit 0 OFF,
+     * stays blank & dark, keeps CommitBlankPending==0, queues panel worker ONCE.
+     * Retry #1 fails, retry #2 recovers -> unblanked, PWM restored, DPMS bit 0 ON. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    check(!power(PowerDeviceD3) && dev.DcnBlanked && display.Blanked && !active_duty() &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0,
+          "H1 setup: D3 blanks panel, turns PWM dark, sets logical DPMS bit 0 OFF");
+
+    beforeReq = panelRequests;
+    failWrite = dpgCtrl;
+    writeNumber = attempts[dpgCtrl] + 1u;
+    failWriteCount = 2u; /* fail D0 attempt + retry #1; retry #2 succeeds */
+    check(power(PowerDeviceD0) == STATUS_SUCCESS &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+              dev.DcnBlanked && display.Blanked && !active_duty() &&
+              display.MonitorD0RetryState == 1L &&
+              !NT_SUCCESS((NTSTATUS)display.MonitorD0LastError) &&
+              dev.CommitBlankPending == 0u &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "H1 D0 DPG unblank failure rolls back DPMS bit 0 OFF, arms retry state 1, stays dark, queues worker once");
+
+    run_panel();
+    check(!dev.DcnBlanked && !display.Blanked && !registers[dpgCtrl] &&
+              active_duty() == 24320u && display.PwmWake == PhxPwmIdle &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) == 0 &&
+              display.MonitorD0RetryState == 0L &&
+              display.MonitorD0LastError == (ULONG)STATUS_SUCCESS &&
+              panelRequests == beforeReq + 1u && !panelPending,
+          "H1 retry #2 recovers DPG unblank, restores PWM duty, clears retry state, and marks DPMS bit 0 ON");
+
+    /* 2. Persistent DPG unblank failure: bounded at PHX_DCN_D0_RETRY_MAX (3) retries,
+     * transitions MonitorD0RetryState == 2, never loops, 0 further attempts on PanelWake. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    check(!power(PowerDeviceD3), "H1 persistent setup D3");
+    beforeReq = panelRequests;
+    failWrite = dpgCtrl;
+    writeNumber = attempts[dpgCtrl] + 1u;
+    failWriteCount = 10u;
+    check(power(PowerDeviceD0) == STATUS_SUCCESS &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+              dev.DcnBlanked && display.Blanked && !active_duty() &&
+              display.MonitorD0RetryState == 1L &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "H1 persistent failure queues one retry");
+    beforeDpg = attempts[dpgCtrl];
+    run_panel();
+    check(PHX_DCN_D0_RETRY_MAX == 3u &&
+              attempts[dpgCtrl] == beforeDpg + PHX_DCN_D0_RETRY_MAX &&
+              display.MonitorD0RetryState == 2L &&
+              !NT_SUCCESS((NTSTATUS)display.MonitorD0LastError) &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+              dev.DcnBlanked && display.Blanked && !active_duty() &&
+              panelRequests == beforeReq + 1u && !panelPending,
+          "H1 persistent failure stops after 3 retries in exhausted state without re-queuing");
+    beforeDpg = attempts[dpgCtrl];
+    PhoenixDcn314PanelWake(&dev);
+    check(attempts[dpgCtrl] == beforeDpg &&
+              display.MonitorD0RetryState == 2L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+              dev.DcnBlanked && display.Blanked && !active_duty(),
+          "H1 exhausted retry performs 0 further attempts on subsequent PanelWake");
+
+    /* 3. D3 arriving while Monitor D0 retry is pending cancels retry cleanly. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    check(!power(PowerDeviceD3), "H1 cancel setup D3");
+    failWrite = dpgCtrl;
+    writeNumber = attempts[dpgCtrl] + 1u;
+    failWriteCount = 1u;
+    check(power(PowerDeviceD0) == STATUS_SUCCESS &&
+              display.MonitorD0RetryState == 1L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 && panelPending == 1u,
+          "H1 cancel: D0 failure arms pending retry");
+    check(power(PowerDeviceD3) == STATUS_SUCCESS && display.MonitorD0RetryState == 0L,
+          "H1 cancel: D3 cancels pending retry");
+    beforeDpg = attempts[dpgCtrl];
+    run_panel();
+    check(attempts[dpgCtrl] == beforeDpg && dev.DcnBlanked && display.Blanked &&
+              !active_duty() && display.MonitorD0RetryState == 0L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0,
+          "H1 cancel: PanelWake after D3 does not unblank suspended panel");
+
+    /* 4. Legitimate first-frame wait (ready==0, CommitBlankPending==1/2, StartVisibilityPending==1)
+     * stays intact and does NOT arm MonitorD0RetryState or roll back logical DPMS. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    check(!power(PowerDeviceD3), "H1 first-frame setup D3");
+    Bc250WriterGateSetSyncUncertain(&dev.DisplayLifecycle.WriterGate, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+    dev.DisplayLifecycle.WriterGate.AdmissionClosed = BC250_WRITER_BARRIER_TDR;
+    beforeReq = panelRequests;
+    check(power(PowerDeviceD0) == STATUS_SUCCESS &&
+              dev.CommitBlankPending == 1u &&
+              display.MonitorD0RetryState == 0L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) == 0 &&
+              panelRequests == beforeReq,
+          "H1 ready==0 keeps CommitBlankPending==1, MonitorD0RetryState==0, and logical DPMS ON");
+
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    check(!power(PowerDeviceD3), "H1 start-vis setup D3");
+    dev.StartVisibilityPending = 1u;
+    beforeReq = panelRequests;
+    check(power(PowerDeviceD0) == STATUS_SUCCESS &&
+              dev.StartVisibilityPending == 1u &&
+              display.MonitorD0RetryState == 0L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) == 0 &&
+              panelRequests == beforeReq,
+          "H1 StartVisibilityPending==1 keeps blank held, MonitorD0RetryState==0, and logical DPMS ON");
+
+    /* 5. DPG unblank succeeds + LEN0001 PWM restore fails -> rolls back DPMS bit 0,
+     * arms MonitorD0RetryState==1, queues retry, recovers when PWM write succeeds,
+     * and exhausts cleanly at 3 tries on persistent PWM failure. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    check(!power(PowerDeviceD3), "H1 PWM fail setup D3");
+    beforeReq = panelRequests;
+    failWrite = PWM_CNTL;
+    writeNumber = attempts[PWM_CNTL] + 1u;
+    failWriteCount = 2u; /* fail D0 PWM write + retry #1; retry #2 succeeds */
+    check(power(PowerDeviceD0) == STATUS_SUCCESS &&
+              !dev.DcnBlanked && !display.Blanked && !active_duty() &&
+              display.MonitorD0RetryState == 1L &&
+              !NT_SUCCESS((NTSTATUS)display.MonitorD0LastError) &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "H1 LEN0001 PWM restore failure rolls back DPMS bit 0 OFF, arms retry state 1, queues retry");
+    run_panel();
+    check(active_duty() == 24320u && display.PwmWake == PhxPwmIdle &&
+              display.MonitorD0RetryState == 0L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) == 0 &&
+              !panelPending,
+          "H1 LEN0001 PWM retry #2 restores duty, clears retry state, and marks DPMS bit 0 ON");
+
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    check(!power(PowerDeviceD3), "H1 PWM exhaust setup D3");
+    beforeReq = panelRequests;
+    failWrite = PWM_CNTL;
+    writeNumber = attempts[PWM_CNTL] + 1u;
+    failWriteCount = 10u;
+    check(power(PowerDeviceD0) == STATUS_SUCCESS && display.MonitorD0RetryState == 1L &&
+              panelRequests == beforeReq + 1u,
+          "H1 persistent PWM failure arms retry state 1");
+    run_panel();
+    check(display.MonitorD0RetryState == 2L && !active_duty() &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+              panelRequests == beforeReq + 1u && !panelPending,
+          "H1 persistent PWM failure exhausts at 3 tries and stays dark");
+
+    /* 6. Non-LEN0001 (PhxPwmGeneric) DPG unblank failure keeps physical PWM dark (0). */
+    reset();
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.SourceVisible = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 1ul;
+    check(display.PwmProfile == PhxPwmGeneric && !power(PowerDeviceD3) && !active_duty(),
+          "H1 generic setup D3");
+    beforeReq = panelRequests;
+    failWrite = dpgCtrl;
+    writeNumber = attempts[dpgCtrl] + 1u;
+    failWriteCount = 1u;
+    check(power(PowerDeviceD0) == STATUS_SUCCESS &&
+              dev.DcnBlanked && display.Blanked && !active_duty() &&
+              display.MonitorD0RetryState == 1L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "H1 generic panel stays dark (PWM=0) when DPG unblank fails");
+    run_panel();
+    check(!dev.DcnBlanked && !display.Blanked && active_duty() != 0u &&
+              !PhxDcnMonitorOff(&display) && display.MonitorD0RetryState == 0L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) == 0,
+          "H1 generic panel recovers DPG and PWM on retry");
+
+    /* ---- H2: Target 1 (0x101) external D0 unblank failure & bounded retry ---- */
+    /* 1. Target 1 D0 unblank returns STATUS_DEVICE_HARDWARE_ERROR -> STATUS_SUCCESS,
+     * rolls back DPMS bit 1 OFF, arms ExtD0RetryState==1, queues panel worker once; retry #2 recovers. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    dev.DisplayLifecycle.TargetVisibleMask = 0x3ul;
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    beforeReq = panelRequests;
+    pipe1BlankFailStatus = STATUS_DEVICE_HARDWARE_ERROR;
+    pipe1BlankFailCount = 2u; /* fail D0 + retry #1; retry #2 succeeds */
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0 &&
+              display.ExtD0RetryState == 1L &&
+              display.ExtD0LastError == (ULONG)STATUS_DEVICE_HARDWARE_ERROR &&
+              pipe1BlankCalls == 1u && pipe1LastBlank == FALSE &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "H2 Target 1 D0 unblank failure rolls back DPMS bit 1 OFF, arms ExtD0RetryState=1, queues retry");
+    run_panel();
+    check(pipe1BlankCalls == 3u && pipe1LastBlank == FALSE &&
+              display.ExtD0RetryState == 0L &&
+              display.ExtD0LastError == (ULONG)STATUS_SUCCESS &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) == 0 &&
+              panelRequests == beforeReq + 1u && !panelPending,
+          "H2 Target 1 retry #2 unblanks Pipe 1, clears ExtD0RetryState, and marks DPMS bit 1 ON");
+
+    /* 2. Target 1 persistent failure: stops after 3 retries, ExtD0RetryState==2, never loops. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    dev.DisplayLifecycle.TargetVisibleMask = 0x3ul;
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    beforeReq = panelRequests;
+    pipe1BlankFailStatus = STATUS_DEVICE_HARDWARE_ERROR;
+    pipe1BlankFailCount = 10u;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0 &&
+              display.ExtD0RetryState == 1L &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "H2 persistent failure queues one retry");
+    beforePipe1 = pipe1BlankCalls;
+    run_panel();
+    check(pipe1BlankCalls == beforePipe1 + PHX_DCN_D0_RETRY_MAX &&
+              display.ExtD0RetryState == 2L &&
+              display.ExtD0LastError == (ULONG)STATUS_DEVICE_HARDWARE_ERROR &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0 &&
+              panelRequests == beforeReq + 1u && !panelPending,
+          "H2 persistent failure stops cleanly after 3 retries in ExtD0RetryState==2");
+    beforePipe1 = pipe1BlankCalls;
+    PhoenixDcn314PanelWake(&dev);
+    check(pipe1BlankCalls == beforePipe1 &&
+              display.ExtD0RetryState == 2L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0,
+          "H2 exhausted retry performs 0 further SetPipe1Blank calls");
+
+    /* 3. Target 1 D3 cancels pending External D0 retry. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    dev.DisplayLifecycle.TargetVisibleMask = 0x2ul;
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    pipe1BlankFailStatus = STATUS_DEVICE_HARDWARE_ERROR;
+    pipe1BlankFailCount = 1u;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              display.ExtD0RetryState == 1L && panelPending == 1u,
+          "H2 cancel: D0 failure arms pending retry");
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              display.ExtD0RetryState == 0L && pipe1LastBlank == TRUE,
+          "H2 cancel: Target 1 D3 blanks Pipe 1 and cancels retry");
+    beforePipe1 = pipe1BlankCalls;
+    run_panel();
+    check(pipe1BlankCalls == beforePipe1 &&
+              display.ExtD0RetryState == 0L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0,
+          "H2 cancel: PanelWake does not unblank suspended Target 1");
+
+    /* 4. ExtPipe.State == PHX_EXT_STATE_FAULT aborts Target 1 retry without calling unblank. */
+    setup_panel(0x000c0fa0u, 24320u);
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    dev.DisplayLifecycle.TargetVisibleMask = 0x2ul;
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    pipe1BlankFailStatus = STATUS_DEVICE_HARDWARE_ERROR;
+    pipe1BlankFailCount = 1u;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              display.ExtD0RetryState == 1L && panelPending == 1u,
+          "H2 fault setup: D0 failure arms pending retry");
+    display.ExtPipe.State = PHX_EXT_STATE_FAULT;
+    beforePipe1 = pipe1BlankCalls;
+    run_panel();
+    check(pipe1BlankCalls == beforePipe1 &&
+              display.ExtD0RetryState == 2L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0,
+          "H2 ExtPipe FAULT aborts Target 1 retry into ExtD0RetryState==2 without calling SetPipe1Blank");
+
+    /* ---- Point #4: No-cable read-only probe (PhoenixDcn314LogNoCableProbe) ---- */
+    {
+        static const struct {
+            unsigned seg;
+            uint32_t off;
+            uint32_t seed;
+            unsigned mcRequired;
+            const char *name;
+        } probeRegs[15] = {
+            { 1u, BC250_PHX_DCN314_DENTIST_DISPCLK_CNTL, 0x0A0B0C0Du, 0u, "DENTIST_DISPCLK_CNTL" },
+            { 2u, BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL, 0x00001001u, 0u, "GLOBAL_TIMER_CNTL" },
+            { 2u, BC250_PHX_DCN314_DMCUB_CNTL, 0x00000001u, 0u, "DMCUB_CNTL" },
+            { 2u, BC250_PHX_DCN314_DMCUB_SCRATCH0, 0x00000001u, 0u, "DMCUB_SCRATCH0" },
+            { 2u, BC250_PHX_DCN314_DMCUB_SCRATCH1, 0x00000001u, 0u, "DMCUB_SCRATCH1" },
+            { 2u, BC250_PHX_DCN314_DMCUB_SCRATCH14, 0x00000001u, 0u, "DMCUB_SCRATCH14" },
+            { 2u, BC250_PHX_DCN314_DMCUB_SCRATCH15, 0x00000015u, 0u, "DMCUB_SCRATCH15" },
+            { 2u, BC250_PHX_DCN314_DMCUB_REGION3_CW4_BASE_ADDRESS, 0x00000000u, 1u, "CW4_BASE" },
+            { 2u, BC250_PHX_DCN314_DMCUB_REGION3_CW4_TOP_ADDRESS, 0x0000FFFFu, 1u, "CW4_TOP" },
+            { 2u, BC250_PHX_DCN314_DMCUB_REGION3_CW4_OFFSET, 0x00010000u, 1u, "CW4_OFFSET" },
+            { 2u, BC250_PHX_DCN314_DMCUB_REGION3_CW4_OFFSET_HIGH, 0x000000F4u, 1u, "CW4_OFFSET_HIGH" },
+            { 2u, BC250_PHX_DCN314_DMCUB_INBOX1_BASE_ADDRESS, 0x00002000u, 1u, "INBOX1_BASE" },
+            { 2u, BC250_PHX_DCN314_DMCUB_INBOX1_SIZE, 0x00002000u, 1u, "INBOX1_SIZE" },
+            { 2u, BC250_PHX_DCN314_DMCUB_INBOX1_WPTR, 0x00000000u, 0u, "INBOX1_WPTR" },
+            { 2u, BC250_PHX_DCN314_DMCUB_INBOX1_RPTR, 0x00000000u, 0u, "INBOX1_RPTR" }
+        };
+        unsigned i;
+        char zeroLog[1024], badLog[1024];
+
+        reset();
+        dev.VramEnabled = TRUE;
+        dev.VramMcBase = 0xF400000000ULL;
+        dev.VramLength = 0x100000ULL;
+        probeMock.active = 1u;
+        for (i = 0u; i < 15u; ++i) {
+            if (probeRegs[i].seg == 1u) probeMock.seg1[probeRegs[i].off] = probeRegs[i].seed;
+            else probeMock.seg2[probeRegs[i].off] = probeRegs[i].seed;
+        }
+        PhoenixDcn314LogNoCableProbe(&dev);
+        check(probeMock.totalWrites == 0u && probeMock.totalReads == 15u &&
+                  probeMock.seg1Reads[BC250_PHX_DCN314_DENTIST_DISPCLK_CNTL] == 1u &&
+                  probeMock.seg2Reads[BC250_PHX_DCN314_DMCUB_SCRATCH15] == 1u,
+              "no-cable probe performs 15 read-only MMIO reads (including DENTIST and SCRATCH15) and 0 writes");
+        check(strstr(probeMock.logJoined, "dpref=600000(def)") != NULL &&
+                  strstr(probeMock.logJoined, "dentist=0x0A0B0C0D") != NULL &&
+                  strstr(probeMock.logJoined, "s15=0x00000015") != NULL &&
+                  strstr(probeMock.logJoined, "rmask=0x7FFF") != NULL &&
+                  strstr(probeMock.logJoined, "mc=0xF400012000 ok=1") != NULL,
+              "no-cable probe logs explicit default dpref, live dentist, s15, full rmask, and valid mc");
+
+        /* Exact VRAM boundary and VramEnabled gating. */
+        dev.VramLength = 81920ULL; /* 64 KiB CW4 offset + 8 KiB base + 8 KiB size */
+        probeMock.totalReads = 0u; probeMock.logCount = 0u; probeMock.logLen = 0u; probeMock.logJoined[0] = '\0';
+        PhoenixDcn314LogNoCableProbe(&dev);
+        check(strstr(probeMock.logJoined, "mc=0xF400012000 ok=1") != NULL,
+              "no-cable probe accepts exact VRAM end boundary");
+        dev.VramLength = 81919ULL;
+        probeMock.totalReads = 0u; probeMock.logCount = 0u; probeMock.logLen = 0u; probeMock.logJoined[0] = '\0';
+        PhoenixDcn314LogNoCableProbe(&dev);
+        check(strstr(probeMock.logJoined, "ok=0") != NULL && strstr(probeMock.logJoined, "ok=1") == NULL,
+              "no-cable probe rejects 1-byte VRAM overrun");
+        dev.VramLength = 0x100000ULL;
+        dev.VramEnabled = FALSE;
+        probeMock.totalReads = 0u; probeMock.logCount = 0u; probeMock.logLen = 0u; probeMock.logJoined[0] = '\0';
+        PhoenixDcn314LogNoCableProbe(&dev);
+        check(strstr(probeMock.logJoined, "ok=0") != NULL && strstr(probeMock.logJoined, "ok=1") == NULL,
+              "no-cable probe rejects disabled VRAM");
+        dev.VramEnabled = TRUE;
+
+        /* Every single register read failure (both rc==-1 and raw 0xFFFFFFFFu with rc==0)
+         * must differ from a legitimate 0 read via rmask, gate dchub kHz on GTIMER read
+         * success, and gate mcValid on all 6 CW4/INBOX1 reads. */
+        for (i = 0u; i < 15u; ++i) {
+            unsigned passMode;
+            uint32_t *slot = (probeRegs[i].seg == 1u) ? &probeMock.seg1[probeRegs[i].off]
+                                                      : &probeMock.seg2[probeRegs[i].off];
+            uint32_t orig = *slot;
+            char expectMask[32];
+
+            *slot = 0u;
+            probeMock.passAllOnes = 0u;
+            probeMock.totalReads = 0u; probeMock.logCount = 0u; probeMock.logLen = 0u; probeMock.logJoined[0] = '\0';
+            PhoenixDcn314LogNoCableProbe(&dev);
+            memcpy(zeroLog, probeMock.logJoined, sizeof(zeroLog));
+
+            snprintf(expectMask, sizeof(expectMask), "rmask=0x%X", (unsigned)(0x7FFFu & ~(1u << i)));
+            for (passMode = 0u; passMode < 2u; ++passMode) {
+                probeMock.passAllOnes = passMode;
+                *slot = 0xFFFFFFFFu;
+                probeMock.totalReads = 0u; probeMock.logCount = 0u; probeMock.logLen = 0u; probeMock.logJoined[0] = '\0';
+                PhoenixDcn314LogNoCableProbe(&dev);
+                memcpy(badLog, probeMock.logJoined, sizeof(badLog));
+
+                check(strcmp(badLog, zeroLog) != 0 && strstr(badLog, expectMask) != NULL,
+                      "no-cable probe distinguishes failed read from zero via per-register rmask");
+                if (i == 1u) {
+                    check(strstr(badLog, "dchub=0x00000000 (0 kHz)") != NULL,
+                          "no-cable probe reports 0 kHz when GLOBAL_TIMER_CNTL read fails");
+                }
+                if (probeRegs[i].mcRequired) {
+                    check(strstr(badLog, "mc=0x0 ok=0") != NULL && strstr(badLog, "ok=1") == NULL,
+                          "no-cable probe sets mcValid=0 when any CW4 or INBOX1 register read fails");
+                }
+            }
+            probeMock.passAllOnes = 0u;
+            *slot = orig;
+        }
+
+        /* HwAccessLost performs 0 reads, 0 writes, and 0 logs. */
+        display.HwAccessLost = TRUE;
+        probeMock.totalReads = 0u; probeMock.totalWrites = 0u;
+        probeMock.logCount = 0u; probeMock.logLen = 0u; probeMock.logJoined[0] = '\0';
+        PhoenixDcn314LogNoCableProbe(&dev);
+        check(probeMock.totalReads == 0u && probeMock.totalWrites == 0u && probeMock.logCount == 0u,
+              "no-cable probe performs zero reads and zero logs when HwAccessLost");
+        probeMock.active = 0u;
+    }
+    reset();
+}
+
+enum {
+    D0M_T0_LEN_DPG = 0,
+    D0M_T0_LEN_DPG_SINGLE = 1,
+    D0M_T0_LEN_PWM = 2,
+    D0M_T0_GEN_DPG = 3,
+    D0M_T0_GEN_PWM = 4,
+    D0M_T1_EXT = 5
+};
+
+enum {
+    D0OP_D0 = 0,
+    D0OP_HIDE = 1,
+    D0OP_SHOW = 2,
+    D0OP_WORK = 3,
+    D0OP_D3 = 4
+};
+
+static NTSTATUS d0_vis_ddi(ULONG sourceId, BOOLEAN visible)
+{
+    DXGKARG_SETVIDPNSOURCEVISIBILITY arg;
+    NTSTATUS st;
+
+    arg.VidPnSourceId = sourceId;
+    arg.Visible = visible;
+    StartHealthEnter(&dev);
+    st = DisplaySetVisibilityPhoenix(&dev, &arg);
+    if (NT_SUCCESS(st)) {
+        DisplayUpdateSourceVisible(&dev, &arg);
+    }
+    StartHealthLeave(&dev);
+    return st;
+}
+
+static void d0_matrix_setup(unsigned mode, BOOLEAN startInD3)
+{
+    if (mode == D0M_T0_GEN_DPG || mode == D0M_T0_GEN_PWM) {
+        reset();
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        dev.VidPnFlipEnabled = TRUE;
+        panelBusy = panelClosed = panelRequests = panelPending = 0u;
+    } else {
+        setup_panel(0x000c0fa0u, 24320u);
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    }
+    dev.SourceVisible = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    if (mode == D0M_T0_LEN_DPG_SINGLE) {
+        dev.DisplayLifecycle.TargetVisibleMask = 0x1ul;
+    } else {
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+        dev.DisplayLifecycle.TargetVisibleMask = 0x3ul;
+        display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    }
+    pipe1PhysBlank = FALSE;
+    if (startInD3) {
+        ULONG uid = (mode == D0M_T1_EXT) ? (BC250_CHILD_UID + 1u) : BC250_CHILD_UID;
+        (void)PhoenixDcn314SetPowerState(&dev, uid, PowerDeviceD3, 0);
+    }
+}
+
+static void d0_arm_fault(unsigned mode, ULONG count, BOOLEAN persistent)
+{
+    if (mode == D0M_T1_EXT) {
+        pipe1BlankFailStatus = STATUS_DEVICE_HARDWARE_ERROR;
+        pipe1BlankFailUnblankOnly = persistent;
+        pipe1BlankFailCount = count;
+    } else if (mode == D0M_T0_LEN_PWM || mode == D0M_T0_GEN_PWM) {
+        failWrite = PWM_CNTL;
+        failWriteZeroOnly = FALSE;
+        failWriteMutate = FALSE;
+        writeNumber = attempts[PWM_CNTL] + 1u;
+        failWriteCount = count;
+    } else {
+        failWrite = DCN(DPG0_CONTROL);
+        failWriteZeroOnly = persistent;
+        writeNumber = attempts[DCN(DPG0_CONTROL)] + 1u;
+        failWriteCount = count;
+    }
+}
+
+static void d0_clear_fault(void)
+{
+    failWrite = NREG;
+    failWriteZeroOnly = FALSE;
+    failWriteMutate = FALSE;
+    failWriteCount = 0u;
+    pipe1BlankFailCount = 0u;
+    pipe1BlankFailUnblankOnly = FALSE;
+}
+
+static BOOLEAN d0_target_lit_ok(unsigned mode)
+{
+    if (mode == D0M_T1_EXT) {
+        return (!pipe1PhysBlank &&
+                Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) == 0 &&
+                display.ExtD0RetryState == 0L)
+                   ? TRUE
+                   : FALSE;
+    }
+    return (!display.Blanked && !dev.DcnBlanked && registers[DCN(DPG0_CONTROL)] == 0u &&
+            ((mode == D0M_T0_GEN_DPG || mode == D0M_T0_GEN_PWM) ? (active_duty() != 0u)
+                                                                : (active_duty() == 24320u)) &&
+            !PhxDcnMonitorOff(&display) && display.PwmWake == PhxPwmIdle &&
+            Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) == 0 &&
+            display.MonitorD0RetryState == 0L)
+               ? TRUE
+               : FALSE;
+}
+
+static BOOLEAN d0_target_d3_ok(unsigned mode)
+{
+    if (mode == D0M_T1_EXT) {
+        return (pipe1PhysBlank &&
+                Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0 &&
+                display.ExtD0RetryState == 0L)
+                   ? TRUE
+                   : FALSE;
+    }
+    return (display.Blanked && dev.DcnBlanked && active_duty() == 0u &&
+            PhxDcnMonitorOff(&display) &&
+            Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+            display.MonitorD0RetryState == 0L)
+               ? TRUE
+               : FALSE;
+}
+
+static BOOLEAN d0_run_one_perm(unsigned mode, const unsigned *ops, unsigned len,
+                               unsigned *primaryErrs, unsigned *followupErrs)
+{
+    const ULONG uid = (mode == D0M_T1_EXT) ? (BC250_CHILD_UID + 1u) : BC250_CHILD_UID;
+    const ULONG srcId = (mode == D0M_T1_EXT) ? 1u : 0u;
+    BOOLEAN curD0 = FALSE;
+    BOOLEAN curVis = TRUE;
+    BOOLEAN ok = TRUE;
+    unsigned i, drain;
+
+    d0_matrix_setup(mode, TRUE);
+    for (i = 0u; i < len; ++i) {
+        if (ops[i] == D0OP_D0) {
+            if (curVis) {
+                d0_arm_fault(mode, 1u, FALSE);
+            }
+            if (PhoenixDcn314SetPowerState(&dev, uid, PowerDeviceD0, 0) != STATUS_SUCCESS) ok = FALSE;
+            d0_clear_fault();
+            curD0 = TRUE;
+        } else if (ops[i] == D0OP_D3) {
+            if (PhoenixDcn314SetPowerState(&dev, uid, PowerDeviceD3, 0) != STATUS_SUCCESS) ok = FALSE;
+            curD0 = FALSE;
+        } else if (ops[i] == D0OP_HIDE) {
+            if (d0_vis_ddi(srcId, FALSE) != STATUS_SUCCESS) ok = FALSE;
+            curVis = FALSE;
+        } else if (ops[i] == D0OP_SHOW) {
+            ULONG beforeReq = panelRequests;
+            if (d0_vis_ddi(srcId, TRUE) != STATUS_SUCCESS) ok = FALSE;
+            if (!curD0 && panelRequests != beforeReq) ok = FALSE;
+            curVis = TRUE;
+        } else if (ops[i] == D0OP_WORK) {
+            if (panelPending != 0u) run_panel();
+        }
+    }
+    for (drain = 0u; drain < 4u && panelPending != 0u; ++drain) {
+        run_panel();
+    }
+    if (panelPending != 0u) ok = FALSE;
+
+    if (curD0 && curVis) {
+        if (!d0_target_lit_ok(mode)) ok = FALSE;
+    } else if (curD0 && !curVis) {
+        BOOLEAN blankOk = (mode == D0M_T1_EXT) ? pipe1PhysBlank
+                                               : (display.Blanked && dev.DcnBlanked);
+        if (!blankOk) ok = FALSE;
+    } else {
+        if (!d0_target_d3_ok(mode)) ok = FALSE;
+    }
+    if (!ok) {
+        ++(*primaryErrs);
+    }
+
+    /* Any permutation ending in D0 + hidden must also recover cleanly on a subsequent Visible(TRUE). */
+    if (curD0 && !curVis) {
+        BOOLEAN followOk = TRUE;
+        if (d0_vis_ddi(srcId, TRUE) != STATUS_SUCCESS) followOk = FALSE;
+        for (drain = 0u; drain < 4u && panelPending != 0u; ++drain) {
+            run_panel();
+        }
+        if (panelPending != 0u || !d0_target_lit_ok(mode)) followOk = FALSE;
+        if (!followOk) {
+            ++(*followupErrs);
+            ok = FALSE;
+        }
+    }
+    return ok;
+}
+
+static BOOLEAN d0_next_perm(unsigned *a, unsigned n)
+{
+    unsigned i, j, tmp;
+    if (n < 2u) return FALSE;
+    i = n - 1u;
+    while (i > 0u && a[i - 1u] >= a[i]) --i;
+    if (i == 0u) return FALSE;
+    j = n - 1u;
+    while (a[j] <= a[i - 1u]) --j;
+    tmp = a[i - 1u]; a[i - 1u] = a[j]; a[j] = tmp;
+    j = n - 1u;
+    while (i < j) {
+        tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+        ++i; --j;
+    }
+    return TRUE;
+}
+
+static void d0_sweep_mode_144(unsigned mode, unsigned *totalPerms,
+                              unsigned *primaryErrs, unsigned *followupErrs)
+{
+    unsigned ops4[4] = { D0OP_D0, D0OP_HIDE, D0OP_SHOW, D0OP_WORK };
+    unsigned ops5[5] = { D0OP_D0, D0OP_HIDE, D0OP_SHOW, D0OP_WORK, D0OP_D3 };
+
+    do {
+        ++(*totalPerms);
+        (void)d0_run_one_perm(mode, ops4, 4u, primaryErrs, followupErrs);
+    } while (d0_next_perm(ops4, 4u));
+
+    do {
+        ++(*totalPerms);
+        (void)d0_run_one_perm(mode, ops5, 5u, primaryErrs, followupErrs);
+    } while (d0_next_perm(ops5, 5u));
+}
+
+static void d0_retry_visibility_matrix(void)
+{
+    static const unsigned modes[6] = {
+        D0M_T0_LEN_DPG, D0M_T0_LEN_DPG_SINGLE, D0M_T0_LEN_PWM,
+        D0M_T0_GEN_DPG, D0M_T0_GEN_PWM, D0M_T1_EXT
+    };
+    unsigned perms[6] = {0}, primErr[6] = {0}, followErr[6] = {0};
+    unsigned m, drain;
+    ULONG beforeReq;
+
+    /* 1. Exhaustive 144-permutation sweep per mode (4! = 24 without D3 + 5! = 120 with D3)
+     * through the real visibility publication pipeline (DisplaySetVisibilityPhoenix ->
+     * DisplayUpdateSourceVisible -> PhoenixDcn314NotifySourceVisible).
+     * Modes 0 (Target 0 LEN0001 DPG) + 5 (Target 1 External) form the exact 288-permutation check. */
+    for (m = 0u; m < 6u; ++m) {
+        d0_sweep_mode_144(modes[m], &perms[m], &primErr[m], &followErr[m]);
+    }
+    printf("phoenix_dcn314_d0_vis_matrix: "
+           "t0_len_dpg=%u/%u(f=%u) t0_single=%u/%u(f=%u) t0_len_pwm=%u/%u(f=%u) "
+           "t0_gen_dpg=%u/%u(f=%u) t0_gen_pwm=%u/%u(f=%u) t1_ext=%u/%u(f=%u)\n",
+           primErr[0], perms[0], followErr[0],
+           primErr[1], perms[1], followErr[1],
+           primErr[2], perms[2], followErr[2],
+           primErr[3], perms[3], followErr[3],
+           primErr[4], perms[4], followErr[4],
+           primErr[5], perms[5], followErr[5]);
+    check(perms[0] == 144u && primErr[0] == 0u && followErr[0] == 0u,
+          "Target 0 LEN0001 DPG 144 permutations: 0 blank/PWM/DPMS/retry errors");
+    check(perms[1] == 144u && primErr[1] == 0u && followErr[1] == 0u,
+          "Target 0 LEN0001 single-display unbound OTG0 144 permutations: 0 errors");
+    check(perms[2] == 144u && primErr[2] == 0u && followErr[2] == 0u,
+          "Target 0 LEN0001 PWM 144 permutations: 0 errors");
+    check(perms[3] == 144u && primErr[3] == 0u && followErr[3] == 0u,
+          "Target 0 Generic DPG 144 permutations: 0 errors");
+    check(perms[4] == 144u && primErr[4] == 0u && followErr[4] == 0u,
+          "Target 0 Generic PWM 144 permutations: 0 errors");
+    check(perms[5] == 144u && primErr[5] == 0u && followErr[5] == 0u,
+          "Target 1 External 144 permutations: 0 blank/DPMS/retry errors");
+
+    /* 2. Two-failure PWM recovery across D0 -> Hide -> Worker(skip) -> Show(sync PWM fail) ->
+     * post-publication requeue -> Worker recovery for BOTH PhxPwmLen0001 and PhxPwmGeneric. */
+    for (m = 0u; m < 2u; ++m) {
+        unsigned mode = (m == 0u) ? D0M_T0_LEN_PWM : D0M_T0_GEN_PWM;
+        d0_matrix_setup(mode, TRUE);
+        d0_arm_fault(mode, 2u, FALSE); /* fail D0 PWM + synchronous Show PWM; worker retry #1 succeeds */
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.MonitorD0RetryState == 1L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                  active_duty() == 0u && panelPending == 1u,
+              "2x PWM fail: D0 fails PWM and queues retry");
+        check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS && display.MonitorD0RetryState == 1L,
+              "2x PWM fail: Hide preserves pending MonitorD0RetryState=1");
+        run_panel();
+        check(panelPending == 0u && display.MonitorD0RetryState == 1L && active_duty() == 0u,
+              "2x PWM fail: worker skips while hidden and leaves retry state 1");
+        beforeReq = panelRequests;
+        check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+                  !display.Blanked && active_duty() == 0u &&
+                  display.MonitorD0RetryState == 1L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                  panelRequests == beforeReq + 1u && panelPending == 1u,
+              "2x PWM fail: synchronous Show PWM failure preserves retry=1, keeps DPMS=0, and requeues worker");
+        run_panel();
+        check(d0_target_lit_ok(mode) && panelPending == 0u,
+              "2x PWM fail: requeued worker recovers PWM, clears retry=0, and marks DPMS=1");
+    }
+
+    /* 3. Persistent 10x failure -> exhausted state 2:
+     * Verify all 5 targets/profiles exhaust cleanly, log exhaustion, keep DPMS=0 and dark/blank,
+     * NEVER wake worker or fake DPMS on Visible(TRUE) in state 2 (even after hardware heals),
+     * and recover cleanly on a subsequent fresh D0. */
+    {
+        static const unsigned pModes[5] = {
+            D0M_T0_LEN_DPG, D0M_T0_LEN_PWM, D0M_T0_GEN_DPG, D0M_T0_GEN_PWM, D0M_T1_EXT
+        };
+        for (m = 0u; m < 5u; ++m) {
+            unsigned mode = pModes[m];
+            ULONG uid = (mode == D0M_T1_EXT) ? (BC250_CHILD_UID + 1u) : BC250_CHILD_UID;
+            ULONG srcId = (mode == D0M_T1_EXT) ? 1u : 0u;
+            ULONG slot = (mode == D0M_T1_EXT) ? 1ul : 0ul;
+            volatile LONG *retryPtr = (mode == D0M_T1_EXT) ? &display.ExtD0RetryState
+                                                           : &display.MonitorD0RetryState;
+
+            /* 3a. D0(10x fail) -> Worker exhausts -> Hide -> Show (still failing or healed):
+             * state 2 holds blank/dark, DPMS=0, zero worker wake. */
+            d0_matrix_setup(mode, TRUE);
+            scanMock.capturePanelLog = 1u;
+            d0_arm_fault(mode, 10u, TRUE);
+            check(PhoenixDcn314SetPowerState(&dev, uid, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      *retryPtr == 1L && panelPending == 1u,
+                  "persistent 10x: D0 failure arms retry=1");
+            run_panel();
+            check(*retryPtr == 2L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, slot) != 0 &&
+                      scanMock.exhaustedLogs == 1u && panelPending == 0u &&
+                      ((mode == D0M_T1_EXT) ? pipe1PhysBlank : (active_duty() == 0u)),
+                  "persistent 10x: worker exhausts into state 2 with DPMS=0, dark/blank, and exhausted log");
+
+            /* Clear hardware fault so any illegal retry in state 2 would visibly unblank/light! */
+            d0_clear_fault();
+            check(d0_vis_ddi(srcId, FALSE) == STATUS_SUCCESS && *retryPtr == 2L,
+                  "persistent 10x: Hide in state 2 preserves retry=2");
+            beforeReq = panelRequests;
+            check(d0_vis_ddi(srcId, TRUE) == STATUS_SUCCESS &&
+                      panelRequests == beforeReq && panelPending == 0u &&
+                      *retryPtr == 2L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, slot) != 0 &&
+                      ((mode == D0M_T1_EXT) ? pipe1PhysBlank
+                                            : (display.Blanked && dev.DcnBlanked && active_duty() == 0u)),
+                  "persistent 10x: Show in state 2 does NOT wake worker, does NOT fake DPMS, stays blank/dark");
+            /* Fresh D0 after hardware heals recovers cleanly. */
+            check(PhoenixDcn314SetPowerState(&dev, uid, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      d0_target_lit_ok(mode),
+                  "persistent 10x: fresh D0 after state 2 recovers cleanly");
+
+            /* 3b. D0(10x fail) -> Hide -> Worker(skip) -> Show -> requeue -> Worker exhausts
+             * (for modes where Show succeeds and requeues: LEN_PWM, GEN_PWM, T1_EXT). */
+            if (mode != D0M_T0_LEN_DPG && mode != D0M_T0_GEN_DPG) {
+                d0_matrix_setup(mode, TRUE);
+                scanMock.capturePanelLog = 1u;
+                d0_arm_fault(mode, 10u, TRUE);
+                check(PhoenixDcn314SetPowerState(&dev, uid, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                          *retryPtr == 1L && panelPending == 1u,
+                      "persistent deferred: D0 arms retry=1");
+                check(d0_vis_ddi(srcId, FALSE) == STATUS_SUCCESS && *retryPtr == 1L,
+                      "persistent deferred: Hide keeps retry=1");
+                run_panel();
+                check(*retryPtr == 1L && panelPending == 0u && scanMock.exhaustedLogs == 0u,
+                      "persistent deferred: worker skips while hidden");
+                beforeReq = panelRequests;
+                check(d0_vis_ddi(srcId, TRUE) == STATUS_SUCCESS &&
+                          panelRequests == beforeReq + 1u && panelPending == 1u &&
+                          *retryPtr == 1L,
+                      "persistent deferred: Show requeues worker");
+                run_panel();
+                check(*retryPtr == 2L &&
+                          Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, slot) != 0 &&
+                          scanMock.exhaustedLogs == 1u && panelPending == 0u &&
+                          ((mode == D0M_T1_EXT) ? pipe1PhysBlank : (active_duty() == 0u)),
+                      "persistent deferred: requeued worker exhausts into state 2 with exhausted log");
+                d0_clear_fault();
+            }
+        }
+    }
+
+    /* 4. Cross-target isolation (extended 0->0/1->1, swapped 0->1/1->0, detached OTG0). */
+    /* 4a. Target 1 pending (after Hide(1) -> Worker skip): Show(Source 0) MUST NOT wake worker. */
+    d0_matrix_setup(D0M_T1_EXT, TRUE);
+    d0_arm_fault(D0M_T1_EXT, 1u, FALSE);
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              display.ExtD0RetryState == 1L && panelPending == 1u,
+          "isolation 4a: Target 1 D0 fails and arms retry=1");
+    d0_clear_fault();
+    check(d0_vis_ddi(1u, FALSE) == STATUS_SUCCESS, "isolation 4a: Hide Source 1");
+    run_panel();
+    check(panelPending == 0u && display.ExtD0RetryState == 1L && pipe1PhysBlank,
+          "isolation 4a: worker skips hidden Target 1");
+    beforeReq = panelRequests;
+    check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+              panelRequests == beforeReq && panelPending == 0u &&
+              display.ExtD0RetryState == 1L && pipe1PhysBlank,
+          "isolation 4a: Show(Source 0) MUST NOT wake pending Target 1 retry");
+    check(d0_vis_ddi(1u, TRUE) == STATUS_SUCCESS &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "isolation 4a: Show(Source 1) wakes Target 1 retry once");
+    run_panel();
+    check(d0_target_lit_ok(D0M_T1_EXT), "isolation 4a: Target 1 recovers after Source 1 Show");
+
+    /* 4b. Target 0 (Generic DPG & LEN0001 PWM) pending: Show(Source 1) MUST NOT wake worker. */
+    for (m = 0u; m < 2u; ++m) {
+        unsigned mode = (m == 0u) ? D0M_T0_GEN_DPG : D0M_T0_LEN_PWM;
+        d0_matrix_setup(mode, TRUE);
+        d0_arm_fault(mode, 1u, FALSE);
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.MonitorD0RetryState == 1L && panelPending == 1u,
+              "isolation 4b: Target 0 D0 fails and arms retry=1");
+        d0_clear_fault();
+        check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS, "isolation 4b: Hide Source 0");
+        run_panel();
+        check(panelPending == 0u && display.MonitorD0RetryState == 1L,
+              "isolation 4b: worker skips hidden Target 0");
+        beforeReq = panelRequests;
+        check(d0_vis_ddi(1u, TRUE) == STATUS_SUCCESS &&
+                  panelRequests == beforeReq && panelPending == 0u &&
+                  display.MonitorD0RetryState == 1L,
+              "isolation 4b: Show(Source 1) MUST NOT wake pending Target 0 retry");
+        check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS, "isolation 4b: Show(Source 0)");
+        for (drain = 0u; drain < 4u && panelPending != 0u; ++drain) run_panel();
+        check(d0_target_lit_ok(mode), "isolation 4b: Target 0 recovers after Source 0 Show");
+    }
+
+    /* 4c. Swapped sources (Otg[0] -> Source 1, Otg[1] -> Source 0) + detached OTG0 (RouteGen != 0). */
+    setup_panel(0x000c0fa0u, 24320u);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.SourceVisible = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 1u);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 0u);
+    dev.DisplayLifecycle.TargetVisibleMask = 0x3ul;
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    pipe1PhysBlank = TRUE;
+    display.ExtD0RetryState = 1L;
+    Bc250DisplayTargetSetDpms(&dev.DisplayLifecycle, 1ul, 0);
+    beforeReq = panelRequests;
+    check(d0_vis_ddi(1u, TRUE) == STATUS_SUCCESS &&
+              panelRequests == beforeReq && panelPending == 0u &&
+              display.ExtD0RetryState == 1L,
+          "isolation 4c: swapped sources Show(Source 1) does not wake Target 1 bound to Source 0");
+    check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "isolation 4c: swapped sources Show(Source 0) wakes Target 1 bound to Source 0");
+    run_panel();
+    check(d0_target_lit_ok(D0M_T1_EXT), "isolation 4c: Target 1 recovers on swapped Source 0");
+
+    /* Detached OTG0 (RouteGen != 0) with Target 1 on Source 0 must not wake MonitorD0RetryState. */
+    Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 0u);
+    display.MonitorD0RetryState = 1L;
+    display.ExtD0RetryState = 0L;
+    beforeReq = panelRequests;
+    PhoenixDcn314NotifySourceVisible(&dev, 0u);
+    check(panelRequests == beforeReq && panelPending == 0u,
+          "isolation 4c: detached OTG0 (RouteGen != 0) is not woken by Source 0 Show");
+
+    /* 5. Clone mode (Otg[0] -> Source 0, Otg[1] -> Source 0, ExtPipe.State == ACTIVE). */
+    /* 5a. BOTH targets in state 1 (Generic DPG fail + External fail): Show(0) calls
+     * PhoenixPanelQueueRequest AT MOST ONCE, and one worker drain recovers BOTH targets! */
+    reset();
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.VidPnFlipEnabled = TRUE;
+    dev.SourceVisible = TRUE;
+    panelBusy = panelClosed = panelRequests = panelPending = 0u;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 0u);
+    dev.DisplayLifecycle.TargetVisibleMask = 0x1ul;
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    pipe1PhysBlank = FALSE;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD3, 0) == STATUS_SUCCESS,
+          "clone 5a: both targets D3");
+    d0_arm_fault(D0M_T0_GEN_DPG, 1u, FALSE);
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              display.MonitorD0RetryState == 1L,
+          "clone 5a: Target 0 D0 fails -> retry=1");
+    d0_clear_fault();
+    d0_arm_fault(D0M_T1_EXT, 1u, FALSE);
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              display.ExtD0RetryState == 1L,
+          "clone 5a: Target 1 D0 fails -> retry=1");
+    d0_clear_fault();
+    check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS &&
+              display.MonitorD0RetryState == 1L && display.ExtD0RetryState == 1L,
+          "clone 5a: Hide(0) preserves retry=1 on both clone targets");
+    run_panel();
+    check(panelPending == 0u && display.MonitorD0RetryState == 1L && display.ExtD0RetryState == 1L,
+          "clone 5a: worker skips both hidden clone targets");
+    beforeReq = panelRequests;
+    check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "clone 5a: Show(0) with BOTH targets in state 1 calls PhoenixPanelQueueRequest at most once");
+    run_panel();
+    check(d0_target_lit_ok(D0M_T0_GEN_DPG) && d0_target_lit_ok(D0M_T1_EXT) && panelPending == 0u,
+          "clone 5a: single queued worker recovers BOTH clone targets");
+
+    /* 5b. Clone mode with LEN0001 Target 0 sync recovery + Target 1 pending -> 1 queue call. */
+    setup_panel(0x000c0fa0u, 24320u);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.SourceVisible = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 0u);
+    dev.DisplayLifecycle.TargetVisibleMask = 0x1ul;
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    pipe1PhysBlank = FALSE;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD3, 0) == STATUS_SUCCESS,
+          "clone 5b: both targets D3");
+    d0_arm_fault(D0M_T0_LEN_DPG, 1u, FALSE);
+    (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0);
+    d0_clear_fault();
+    d0_arm_fault(D0M_T1_EXT, 1u, FALSE);
+    (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0);
+    d0_clear_fault();
+    check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS, "clone 5b: Hide(0)");
+    run_panel();
+    beforeReq = panelRequests;
+    check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+              d0_target_lit_ok(D0M_T0_LEN_DPG) &&
+              display.ExtD0RetryState == 1L &&
+              panelRequests == beforeReq + 1u && panelPending == 1u,
+          "clone 5b: Show(0) sync-recovers Target 0 and requeues Target 1 once");
+    run_panel();
+    check(d0_target_lit_ok(D0M_T0_LEN_DPG) && d0_target_lit_ok(D0M_T1_EXT),
+          "clone 5b: both clone targets end lit, unblanked, DPMS=1, retry=0");
+
+    /* 5c. Clone mode with both idle (0, 0) and both exhausted (2, 2): ZERO worker wakes. */
+    beforeReq = panelRequests;
+    check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS && panelRequests == beforeReq && panelPending == 0u,
+          "clone 5c: Show(0) with both targets idle queues 0 workers");
+    display.MonitorD0RetryState = 2L;
+    display.ExtD0RetryState = 2L;
+    Bc250DisplayTargetSetDpms(&dev.DisplayLifecycle, 0ul, 0);
+    Bc250DisplayTargetSetDpms(&dev.DisplayLifecycle, 1ul, 0);
+    beforeReq = panelRequests;
+    check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS && panelRequests == beforeReq && panelPending == 0u &&
+              display.MonitorD0RetryState == 2L && display.ExtD0RetryState == 2L,
+          "clone 5c: Show(0) with both targets exhausted queues 0 workers");
+
+    /* 6. Explicit LEN0001 MonitorOff guard on PhoenixDcn314NotifySourceVisible, and Stop clears both retries. */
+    setup_panel(0x000c0fa0u, 24320u);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.SourceVisible = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    dev.DisplayLifecycle.TargetVisibleMask = 0x1ul;
+    display.PwmWake = PhxPwmSuspendedTarget;
+    display.MonitorD0RetryState = 1L;
+    beforeReq = panelRequests;
+    PhoenixDcn314NotifySourceVisible(&dev, 0u);
+    check(panelRequests == beforeReq && panelPending == 0u,
+          "LEN0001 MonitorOff prevents PhoenixDcn314NotifySourceVisible from waking worker");
+
+    display.MonitorD0RetryState = 1L;
+    display.ExtD0RetryState = 1L;
+    display.GopPrimaryAddr = 0x8000000000ULL;
+    display.GopPitchBytes = 6400u;
+    display.CurrentAddr = display.GopPrimaryAddr;
+    display.CurrentPitchBytes = display.GopPitchBytes;
+    display.HwAccessLost = TRUE;
+    check(PhoenixDcn314Stop(&dev) == STATUS_DEVICE_NOT_READY &&
+              display.MonitorD0RetryState == 0L && display.ExtD0RetryState == 0L,
+          "PhoenixDcn314Stop clears pending MonitorD0RetryState and ExtD0RetryState");
+
+    reset();
+}
+
+static NTSTATUS disable_before_reconcile(PVOID handle, BOOLEAN (*callback)(PVOID), PVOID context,
+                                         ULONG message, BOOLEAN *result)
+{
+    dev.Dxgk.DxgkCbSynchronizeExecution = timing_sync;
+    check(PhoenixDcn314VsyncEnable(&dev, FALSE) == STATUS_SUCCESS,
+          "mid-flight OS ControlInterrupt(FALSE) succeeds before reconcile takes lock");
+    return timing_sync(handle, callback, context, message, result);
+}
+
+static void vsync_isolation_and_d0_dpms_hardening(void)
+{
+    const ULONG otg0Gss = DCN(OTG0_GLOBAL_SYNC_STATUS);
+    const ULONG otg1Gss = DCN(OTG0_GLOBAL_SYNC_STATUS) + DCN(OTG_STRIDE);
+    const ULONG enBit = DCN(GSS_VUPDATE_NO_LOCK_INT_EN);
+    const ULONG dpgCtrl = DCN(DPG0_CONTROL);
+    ULONG before0, before1, beforeReq, beforePipe1, beforePwm;
+    unsigned m, fmode;
+
+    /* 1. VSync isolation, HW-bit check, partial-enable cleanup, and race-free reconcile. */
+    /* 1a. Happy publish & teardown with OTG0 already armed: 0 writes to OTG0_GLOBAL_SYNC_STATUS. */
+    setup_panel(0x000c0fa0u, 24320u);
+    timing_pair(PASSIVE_LEVEL, 12u);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.DcnWriteEnabled = TRUE;
+    display.Admitted = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+    registers[otg0Gss] = 0u;
+    registers[otg1Gss] = 0u;
+    check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 1ul &&
+              display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u,
+          "vsync iso 1a: initial single-monitor OTG0 VSync armed");
+
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    before0 = attempts[otg0Gss];
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              attempts[otg0Gss] == before0 &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 3ul &&
+              display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u,
+          "vsync iso 1a: happy publish arms OTG1 with 0 writes to OTG0_GLOBAL_SYNC_STATUS");
+
+    Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 1u);
+    before0 = attempts[otg0Gss];
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              attempts[otg0Gss] == before0 &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == 0u &&
+              dev.DisplayLifecycle.VsyncArmedMask == 1ul &&
+              display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u,
+          "vsync iso 1a: happy teardown disarms OTG1 with 0 writes to OTG0_GLOBAL_SYNC_STATUS");
+
+    /* 1b. OTG0 mask=1 but HW bit lost (0): reconcile DOES write and restore OTG0 HW bit = 1. */
+    registers[otg0Gss] = 0u;
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    before0 = attempts[otg0Gss];
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              attempts[otg0Gss] == before0 + 1u &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 3ul,
+          "vsync iso 1b: lost OTG0 HW bit is detected and restored instead of skipped");
+
+    /* 1c. OTG1 failure on initial read, on write (non-mutating & partial-latch), and on readback
+     * for BOTH publish and teardown: OTG0 stays armed with 0 writes, and publish leaves OTG1 HW bit 0. */
+    for (fmode = 0u; fmode < 4u; ++fmode) {
+        /* Publish failure modes: 0=initial read, 1=write fail, 2=mutating write fail, 3=readback fail. */
+        setup_panel(0x000c0fa0u, 24320u);
+        timing_pair(PASSIVE_LEVEL, 12u);
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        dev.DcnWriteEnabled = TRUE;
+        display.Admitted = TRUE;
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS, "vsync iso 1c pub setup");
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+        registers[otg1Gss] = 0u;
+        before0 = attempts[otg0Gss];
+
+        if (fmode == 0u) {
+            failRead = otg1Gss;
+            readNumber = reads[otg1Gss] + 1u;
+        } else if (fmode == 1u) {
+            failWrite = otg1Gss;
+            writeNumber = attempts[otg1Gss] + 1u;
+        } else if (fmode == 2u) {
+            failWrite = otg1Gss;
+            failWriteMutate = TRUE;
+            writeNumber = attempts[otg1Gss] + 1u;
+        } else {
+            failRead = otg1Gss;
+            readNumber = reads[otg1Gss] + 2u;
+        }
+        check(!NT_SUCCESS(PhoenixDcn314VsyncReconcile(&dev)) &&
+                  attempts[otg0Gss] == before0 &&
+                  (registers[otg0Gss] & enBit) == enBit &&
+                  (registers[otg1Gss] & enBit) == 0u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 1ul &&
+                  display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u,
+              "vsync iso 1c publish: OTG1 fail keeps OTG0 armed with 0 writes and OTG1 HW bit 0");
+    }
+
+    for (fmode = 0u; fmode < 3u; ++fmode) {
+        /* Teardown failure modes: 0=initial read, 1=write fail, 2=readback fail. */
+        setup_panel(0x000c0fa0u, 24320u);
+        timing_pair(PASSIVE_LEVEL, 12u);
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        dev.DcnWriteEnabled = TRUE;
+        display.Admitted = TRUE;
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 3ul,
+              "vsync iso 1c teardown setup");
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 1u);
+        before0 = attempts[otg0Gss];
+
+        if (fmode == 0u) {
+            failRead = otg1Gss;
+            readNumber = reads[otg1Gss] + 1u;
+        } else if (fmode == 1u) {
+            failWrite = otg1Gss;
+            writeNumber = attempts[otg1Gss] + 1u;
+        } else {
+            failRead = otg1Gss;
+            readNumber = reads[otg1Gss] + 2u;
+        }
+        check(!NT_SUCCESS(PhoenixDcn314VsyncReconcile(&dev)) &&
+                  attempts[otg0Gss] == before0 &&
+                  (registers[otg0Gss] & enBit) == enBit &&
+                  (dev.DisplayLifecycle.VsyncArmedMask & 1ul) == 1ul &&
+                  display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u,
+              "vsync iso 1c teardown: OTG1 fail keeps OTG0 armed with 0 writes");
+        if (fmode == 2u) {
+            check((registers[otg1Gss] & enBit) == 0u,
+                  "vsync iso 1c teardown readback fail: OTG1 write cleared HW bit");
+        }
+    }
+
+    /* 1d. OS ControlInterrupt(FALSE) before AND mid-flight during reconcile: 0 VSync writes, both disarmed. */
+    setup_panel(0x000c0fa0u, 24320u);
+    timing_pair(PASSIVE_LEVEL, 12u);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.DcnWriteEnabled = TRUE;
+    display.Admitted = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    check(PhoenixDcn314VsyncEnable(&dev, FALSE) == STATUS_SUCCESS &&
+              dev.DcnVsyncArmed == 0u,
+          "vsync iso 1d before: OS disables VSync");
+    before0 = attempts[otg0Gss];
+    before1 = attempts[otg1Gss];
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              attempts[otg0Gss] == before0 && attempts[otg1Gss] == before1 &&
+              (registers[otg0Gss] & enBit) == 0u && (registers[otg1Gss] & enBit) == 0u &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+              display.VsyncArmed == 0L && dev.DcnVsyncArmed == 0u,
+          "vsync iso 1d before: reconcile performs 0 HW writes when OS disabled VSync");
+
+    check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+              dev.DisplayLifecycle.VsyncArmedMask == 3ul,
+          "vsync iso 1d mid-flight setup: both OTGs armed");
+    before0 = attempts[otg0Gss];
+    before1 = attempts[otg1Gss];
+    dev.Dxgk.DxgkCbSynchronizeExecution = disable_before_reconcile;
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              attempts[otg0Gss] == before0 + 1u && attempts[otg1Gss] == before1 + 1u &&
+              (registers[otg0Gss] & enBit) == 0u && (registers[otg1Gss] & enBit) == 0u &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+              display.VsyncArmed == 0L && dev.DcnVsyncArmed == 0u,
+          "vsync iso 1d mid-flight: OS disable before lock leaves 0 reconcile writes and both OTGs disarmed");
+
+    /* 2. Hidden D0 -> Visible(TRUE) PWM failure arms retry (transient & persistent) for LEN0001 + Generic. */
+    for (m = 0u; m < 2u; ++m) {
+        const unsigned mode = (m == 0u) ? D0M_T0_LEN_PWM : D0M_T0_GEN_PWM;
+
+        /* 2a. Transient failure: D3 -> Hide -> D0 -> Show -> worker recovers to lit + DPMS=1 + retry=0. */
+        d0_matrix_setup(mode, TRUE);
+        check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS, "hidden D0 PWM transient: Hide");
+        if (mode == D0M_T0_LEN_PWM) {
+            check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      display.MonitorD0RetryState == 0L && active_duty() == 0u,
+                  "hidden D0 PWM transient LEN0001: hidden D0 succeeds with panel dark");
+            d0_arm_fault(mode, 1u, FALSE);
+            beforeReq = panelRequests;
+            check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+                      !display.Blanked && active_duty() == 0u &&
+                      display.MonitorD0RetryState == 1L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                      panelRequests == beforeReq + 1u && panelPending == 1u,
+                  "hidden D0 PWM transient LEN0001: Show PWM fail rolls back DPMS=0, arms retry=1, queues worker");
+            d0_clear_fault();
+            run_panel();
+            check(d0_target_lit_ok(mode) && panelPending == 0u,
+                  "hidden D0 PWM transient LEN0001: worker recovers to lit, DPMS=1, retry=0");
+        } else {
+            /* Generic 1x fail on hidden D0: arms retry=1 + DPMS=0; Show recovers synchronously! */
+            d0_arm_fault(mode, 1u, FALSE);
+            check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      display.MonitorD0RetryState == 1L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                      active_duty() == 0u,
+                  "hidden D0 PWM transient Generic (1x): hidden D0 PWM fail rolls back DPMS=0 and arms retry=1");
+            d0_clear_fault();
+            check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS && d0_target_lit_ok(mode),
+                  "hidden D0 PWM transient Generic (1x): Show recovers synchronously to lit + DPMS=1 + retry=0");
+
+            /* Generic 2x fail (hidden D0 + Show): Show keeps DPMS=0 + retry=1 and queues worker -> recovers. */
+            d0_matrix_setup(mode, TRUE);
+            check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS, "hidden D0 PWM transient Generic (2x): Hide");
+            d0_arm_fault(mode, 2u, FALSE);
+            check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                      display.MonitorD0RetryState == 1L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0,
+                  "hidden D0 PWM transient Generic (2x): hidden D0 arms retry=1");
+            beforeReq = panelRequests;
+            check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+                      display.MonitorD0RetryState == 1L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                      active_duty() == 0u &&
+                      panelRequests == beforeReq + 1u && panelPending == 1u,
+                  "hidden D0 PWM transient Generic (2x): Show PWM fail keeps retry=1 and queues worker");
+            d0_clear_fault();
+            run_panel();
+            check(d0_target_lit_ok(mode) && panelPending == 0u,
+                  "hidden D0 PWM transient Generic (2x): worker recovers to lit + DPMS=1 + retry=0");
+        }
+
+        /* 2b. Persistent 10x failure: D3 -> Hide -> D0 -> Show -> worker exhausts cleanly into state 2. */
+        d0_matrix_setup(mode, TRUE);
+        scanMock.capturePanelLog = 1u;
+        check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS, "hidden D0 PWM persistent: Hide");
+        d0_arm_fault(mode, 10u, FALSE);
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS,
+              "hidden D0 PWM persistent: hidden D0");
+        beforeReq = panelRequests;
+        check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+                  display.MonitorD0RetryState == 1L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                  panelRequests == beforeReq + 1u && panelPending == 1u,
+              "hidden D0 PWM persistent: Show arms retry=1 and queues worker");
+        run_panel();
+        check(display.MonitorD0RetryState == 2L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                  display.Blanked && dev.DcnBlanked && active_duty() == 0u &&
+                  scanMock.exhaustedLogs == 1u && panelPending == 0u,
+              "hidden D0 PWM persistent: worker exhausts to state 2, DPMS=0, blanked, dark, exhausted log");
+        d0_clear_fault();
+        beforeReq = panelRequests;
+        check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+                  panelRequests == beforeReq && panelPending == 0u &&
+                  display.MonitorD0RetryState == 2L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                  display.Blanked && dev.DcnBlanked && active_duty() == 0u,
+              "hidden D0 PWM persistent: Show in state 2 does not re-arm or wake worker");
+    }
+
+    /* 3. External D0 retry on IDLE / CONNECTED port: 0 SetPipe1Blank calls, 0 "recovered" logs, DPMS1 unchanged. */
+    for (m = 0u; m < 2u; ++m) {
+        d0_matrix_setup(D0M_T1_EXT, TRUE);
+        d0_arm_fault(D0M_T1_EXT, 1u, FALSE);
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.ExtD0RetryState == 1L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0 &&
+                  panelPending == 1u,
+              "ext idle worker: failed Target 1 D0 sets ExtD0RetryState=1 and rolls back DPMS1=0");
+        d0_clear_fault();
+        display.ExtPipe.State = (m == 0u) ? PHX_EXT_STATE_IDLE : PHX_EXT_STATE_CONNECTED;
+        scanMock.capturePanelLog = 1u;
+        scanMock.recoveredLogs = 0u;
+        beforePipe1 = pipe1BlankCalls;
+        run_panel();
+        check(pipe1BlankCalls == beforePipe1 &&
+                  scanMock.recoveredLogs == 0u &&
+                  display.ExtD0RetryState == 0L &&
+                  display.ExtD0LastError == (ULONG)STATUS_SUCCESS &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0,
+              "ext idle/connected worker: 0 SetPipe1Blank calls, 0 recovered logs, ExtD0RetryState=0, DPMS1 untouched");
+    }
+    /* Explicit Target 1 D3 clears ExtD0RetryState while keeping DPMS1=0 so reset never overrides OS D3. */
+    d0_matrix_setup(D0M_T1_EXT, TRUE);
+    d0_arm_fault(D0M_T1_EXT, 1u, FALSE);
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              display.ExtD0RetryState == 1L,
+          "ext D3 clear: failed D0 arms ExtD0RetryState=1");
+    d0_clear_fault();
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              display.ExtD0RetryState == 0L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0,
+          "ext D3 clear: explicit OS D3 clears ExtD0RetryState while keeping DPMS1=0");
+
+    /* 4. 2-monitor suppressed VSync restored on panel recovery (worker + Show) and Target 1 recovery. */
+    /* 4a. Worker recovery restores suppressed OTG0 VSync. */
+    d0_matrix_setup(D0M_T0_LEN_DPG, FALSE);
+    timing_pair(PASSIVE_LEVEL, 12u);
+    registers[otg0Gss] = 0u;
+    registers[otg1Gss] = 0u;
+    check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+              dev.DisplayLifecycle.VsyncArmedMask == 3ul &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == enBit,
+          "vsync recovery 4a: 2-monitor both OTGs armed");
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS,
+          "vsync recovery 4a: Target 0 D3");
+    d0_arm_fault(D0M_T0_LEN_DPG, 1u, FALSE);
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              display.MonitorD0RetryState == 1L &&
+              Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0,
+          "vsync recovery 4a: Target 0 D0 DPG fail rolls back DPMS0=0, arms retry=1");
+    d0_clear_fault();
+    check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+              (registers[otg0Gss] & enBit) == 0u &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 2ul &&
+              display.VsyncArmed == 0L &&
+              display.OsVsyncWanted == TRUE,
+          "vsync recovery 4a: OS ControlInterrupt(TRUE) suppresses OTG0 while DPMS0=0");
+    run_panel();
+    check(d0_target_lit_ok(D0M_T0_LEN_DPG) &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 3ul &&
+              display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u &&
+              display.OsVsyncWanted == TRUE,
+          "vsync recovery 4a: worker recovery restores suppressed OTG0 VSync");
+
+    /* 4b. Visible(TRUE) synchronous recovery restores suppressed OTG0 VSync (LEN0001 + Generic). */
+    for (m = 0u; m < 2u; ++m) {
+        const unsigned mode = (m == 0u) ? D0M_T0_LEN_PWM : D0M_T0_GEN_DPG;
+        d0_matrix_setup(mode, FALSE);
+        timing_pair(PASSIVE_LEVEL, 12u);
+        registers[otg0Gss] = 0u;
+        registers[otg1Gss] = 0u;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 3ul,
+              "vsync recovery 4b: 2-monitor armed");
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS,
+              "vsync recovery 4b: Target 0 D3");
+        d0_arm_fault(mode, 1u, FALSE);
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.MonitorD0RetryState == 1L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0,
+              "vsync recovery 4b: Target 0 D0 fail arms retry=1");
+        d0_clear_fault();
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 2ul &&
+                  display.OsVsyncWanted == TRUE,
+              "vsync recovery 4b: ControlInterrupt(TRUE) suppresses OTG0");
+        check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS, "vsync recovery 4b: Hide");
+        run_panel(); /* skips while hidden */
+        check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+                  d0_target_lit_ok(mode) &&
+                  (registers[otg0Gss] & enBit) == enBit &&
+                  (registers[otg1Gss] & enBit) == enBit &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 3ul &&
+                  display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u &&
+                  display.OsVsyncWanted == TRUE,
+              "vsync recovery 4b: Show synchronous recovery restores suppressed OTG0 VSync");
+    }
+
+    /* 4c. Target 1 worker recovery reconciles OTG1 VSync without writing OTG0. */
+    d0_matrix_setup(D0M_T1_EXT, FALSE);
+    timing_pair(PASSIVE_LEVEL, 12u);
+    registers[otg0Gss] = enBit;
+    registers[otg1Gss] = 0u;
+    dev.DisplayLifecycle.VsyncArmedMask = 1ul;
+    display.OsVsyncWanted = TRUE;
+    display.VsyncArmed = 1L;
+    dev.DcnVsyncArmed = 1u;
+    d0_arm_fault(D0M_T1_EXT, 1u, FALSE);
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              display.ExtD0RetryState == 1L,
+          "vsync recovery 4c: Target 1 D0 fail arms retry=1");
+    d0_clear_fault();
+    before0 = attempts[otg0Gss];
+    run_panel();
+    check(d0_target_lit_ok(D0M_T1_EXT) &&
+              attempts[otg0Gss] == before0 &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 3ul,
+          "vsync recovery 4c: Target 1 worker recovery reconciles OTG1 VSync with 0 OTG0 writes");
+
+    /* 5. PWM exhaustion re-blanks DPG0 and SetBrightness refuses to light panel while DPMS=0 / retry != 0. */
+    for (m = 0u; m < 2u; ++m) {
+        const unsigned mode = (m == 0u) ? D0M_T0_LEN_PWM : D0M_T0_GEN_PWM;
+        d0_matrix_setup(mode, TRUE);
+        d0_arm_fault(mode, 1u, FALSE);
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.MonitorD0RetryState == 1L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                  !display.Blanked && active_duty() == 0u,
+              "brightness guard 5: D0 PWM fail enters state 1 with DPMS=0, unblanked DPG0, duty=0");
+        d0_clear_fault();
+        beforePwm = attempts[PWM_CNTL];
+        check(PhxDcnBrightnessSet(&dev, 60u) == STATUS_DEVICE_NOT_READY &&
+                  attempts[PWM_CNTL] == beforePwm && active_duty() == 0u,
+              "brightness guard 5: SetBrightness in state 1 returns NOT_READY with 0 PWM writes");
+
+        d0_arm_fault(mode, 10u, FALSE);
+        run_panel();
+        check(display.MonitorD0RetryState == 2L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                  display.Blanked && dev.DcnBlanked &&
+                  (registers[dpgCtrl] & DCN(DPG_CONTROL_EN_MASK)) != 0u &&
+                  active_duty() == 0u,
+              "brightness guard 5: PWM exhaustion re-blanks DPG0 in state 2 with DPMS=0 and duty=0");
+        d0_clear_fault();
+        beforePwm = attempts[PWM_CNTL];
+        check(PhxDcnBrightnessSet(&dev, 60u) == STATUS_DEVICE_NOT_READY &&
+                  attempts[PWM_CNTL] == beforePwm && active_duty() == 0u,
+              "brightness guard 5: SetBrightness in state 2 returns NOT_READY with 0 PWM writes");
+    }
+
+    /* 6. PhxPwmGeneric D3 -> D0(DPG error) clears MonitorOff and recovers synchronously on Hide -> Show. */
+    {
+        UCHAR br = 0u;
+        d0_matrix_setup(D0M_T0_GEN_DPG, TRUE);
+        d0_arm_fault(D0M_T0_GEN_DPG, 1u, FALSE);
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.MonitorD0RetryState == 1L &&
+                  Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0 &&
+                  display.Blanked && active_duty() == 0u &&
+                  !PhxDcnMonitorOff(&display),
+              "generic DPG sync 6: D3 -> D0(DPG error) clears MonitorOff while keeping panel dark and retry=1");
+        check(PhxDcnBrightnessGet(&dev, &br) == STATUS_SUCCESS && br == display.CurrentBrightness && br != 0u,
+              "generic DPG sync 6: BrightnessGet does not overwrite CurrentBrightness with 0 before PWM restore");
+        d0_clear_fault();
+        check(d0_vis_ddi(0u, FALSE) == STATUS_SUCCESS && display.MonitorD0RetryState == 1L,
+              "generic DPG sync 6: Hide preserves retry=1");
+        run_panel(); /* skips while hidden */
+        check(panelPending == 0u && display.MonitorD0RetryState == 1L,
+              "generic DPG sync 6: worker skips while hidden");
+        beforeReq = panelRequests;
+        check(d0_vis_ddi(0u, TRUE) == STATUS_SUCCESS &&
+                  d0_target_lit_ok(D0M_T0_GEN_DPG) &&
+                  panelRequests == beforeReq && panelPending == 0u,
+              "generic DPG sync 6: Hide -> Show recovers synchronously without queueing worker");
+    }
+
+    reset();
+}
+
+static unsigned midSleepAction;
+static void ext_d0_delay_hook(void)
+{
+    if (midSleepAction == 1u) {
+        /* Concurrent HPD unplug clears ExtD0RetryState under ExtPipeLock. */
+        PhxDualKmdExtLock(&display);
+        display.ExtPipe.State = PHX_EXT_STATE_IDLE;
+        PhxDualKmdResetExternalD0Retry(&dev, &display, TRUE);
+        PhxDualKmdExtUnlock(&display);
+    } else if (midSleepAction == 2u) {
+        /* Concurrent explicit OS Target 1 D3 clears ExtD0RetryState under ExtPipeLock. */
+        BOOLEAN q = FALSE;
+        (void)PhoenixDcn314ApplyExternalPowerState(&dev, FALSE, TRUE, &q);
+    } else if (midSleepAction == 3u) {
+        /* Concurrent hardware fault during teardown latches PHX_EXT_STATE_FAULT. */
+        PhxDualKmdExtLock(&display);
+        display.ExtPipe.State = PHX_EXT_STATE_FAULT;
+        PhxDualKmdExtUnlock(&display);
+    }
+}
+
+static void os_vsync_intent_and_ext_lock_tests(void)
+{
+    const ULONG otg0Gss = DCN(OTG0_GLOBAL_SYNC_STATUS);
+    const ULONG otg1Gss = DCN(OTG0_GLOBAL_SYNC_STATUS) + DCN(OTG_STRIDE);
+    const ULONG enBit = DCN(GSS_VUPDATE_NO_LOCK_INT_EN);
+    ULONG before0, before1, beforePipe1, beforeAcq;
+    unsigned c;
+
+    /* Case A1: Single-monitor eDP (VSync ON) -> T0 D3 -> plug/commit Ext -> T0 D0.
+     * Both OTG1 on publish and OTG0+OTG1 after T0 D0 must be armed. */
+    setup_panel(0x000c0fa0u, 24320u);
+    timing_pair(PASSIVE_LEVEL, 12u);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dev.DcnWriteEnabled = TRUE;
+    display.Admitted = TRUE;
+    Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 1u);
+    dev.SourceVisible = TRUE;
+    dev.DisplayLifecycle.TargetVisibleMask = 2ul;
+    check(!PhxDcnSourceVisible(&dev, 0u) && PhxDcnSourceVisible(&dev, 1u),
+          "Panel visibility on source 1 does not leak to source 0");
+    dev.DisplayLifecycle.TargetVisibleMask = 0x3ul;
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+    check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+              display.OsVsyncWanted == TRUE &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 1ul &&
+              dev.DcnVsyncArmed == 1u,
+          "Case A1 setup: single-monitor eDP VSync armed");
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              display.OsVsyncWanted == TRUE &&
+              (registers[otg0Gss] & enBit) == 0u &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+              dev.DcnVsyncArmed == 0u,
+          "Case A1: T0 D3 disarms OTG0 while preserving OsVsyncWanted=TRUE");
+    /* External monitor plugged and committed while T0 is in D3. */
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    before0 = attempts[otg0Gss];
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              attempts[otg0Gss] == before0 &&
+              (registers[otg0Gss] & enBit) == 0u &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 2ul &&
+              display.VsyncArmed == 0L && dev.DcnVsyncArmed == 1u &&
+              display.OsVsyncWanted == TRUE,
+          "Case A1: Ext publish during T0 D3 arms OTG1 with 0 OTG0 writes");
+    /* T0 wakes to D0: arms OTG0 without writing OTG1. */
+    before1 = attempts[otg1Gss];
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              attempts[otg1Gss] == before1 &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 3ul &&
+              display.VsyncArmed == 1L && dev.DcnVsyncArmed == 1u &&
+              display.OsVsyncWanted == TRUE,
+          "Case A1: T0 D0 arms OTG0 and leaves OTG1 armed with 0 OTG1 writes");
+
+    /* Case A2: 2-monitor -> T0 D3 -> unplug Ext -> replug Ext (while T0 still in D3). */
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              dev.DisplayLifecycle.VsyncArmedMask == 2ul &&
+              (registers[otg1Gss] & enBit) == enBit,
+          "Case A2: T0 D3 leaves OTG1 armed");
+    Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 1u);
+    display.ExtPipe.State = PHX_EXT_STATE_IDLE;
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+              (registers[otg0Gss] & enBit) == 0u &&
+              (registers[otg1Gss] & enBit) == 0u &&
+              dev.DcnVsyncArmed == 0u &&
+              display.OsVsyncWanted == TRUE,
+          "Case A2: Ext unplug during T0 D3 disarms OTG1 while preserving OsVsyncWanted=TRUE");
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    before0 = attempts[otg0Gss];
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              attempts[otg0Gss] == before0 &&
+              (registers[otg0Gss] & enBit) == 0u &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 2ul &&
+              dev.DcnVsyncArmed == 1u,
+          "Case A2: Ext replug during T0 D3 re-arms OTG1 with 0 OTG0 writes");
+
+    /* Case A3: OS calls ControlInterrupt(FALSE) while in D3 -> Ext publish & T0 D0 perform 0 VSync HW writes. */
+    check(PhoenixDcn314VsyncEnable(&dev, FALSE) == STATUS_SUCCESS &&
+              display.OsVsyncWanted == FALSE &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+              (registers[otg0Gss] & enBit) == 0u &&
+              (registers[otg1Gss] & enBit) == 0u,
+          "Case A3: OS ControlInterrupt(FALSE) in D3 clears OsVsyncWanted");
+    before0 = attempts[otg0Gss];
+    before1 = attempts[otg1Gss];
+    check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+              PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              attempts[otg0Gss] == before0 && attempts[otg1Gss] == before1 &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+              dev.DcnVsyncArmed == 0u &&
+              display.OsVsyncWanted == FALSE,
+          "Case A3: Ext reconcile and T0 D0 perform 0 VSync HW writes after OS disable in D3");
+
+    /* Case B: Active eDP -> empty topology detaches OTG0 -> re-commit eDP (both VSync ON and OS disable). */
+    for (c = 0u; c < 2u; ++c) {
+        setup_panel(0x000c0fa0u, 24320u);
+        timing_pair(PASSIVE_LEVEL, 12u);
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        dev.DcnWriteEnabled = TRUE;
+        display.Admitted = TRUE;
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+                  (registers[otg0Gss] & enBit) == enBit &&
+                  display.OsVsyncWanted == TRUE,
+              "Case B setup: eDP VSync armed");
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 0u);
+        check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+                  (registers[otg0Gss] & enBit) == 0u &&
+                  dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+                  dev.DcnVsyncArmed == 0u &&
+                  display.OsVsyncWanted == TRUE,
+              "Case B: empty topology disarms OTG0 while preserving OsVsyncWanted=TRUE");
+        if (c == 1u) {
+            check(PhoenixDcn314VsyncEnable(&dev, FALSE) == STATUS_SUCCESS &&
+                      display.OsVsyncWanted == FALSE,
+                  "Case B: OS ControlInterrupt(FALSE) while detached clears OsVsyncWanted");
+        }
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        before0 = attempts[otg0Gss];
+        check(PhoenixDcn314VsyncReconcile(&dev) == STATUS_SUCCESS &&
+                  (registers[otg0Gss] & enBit) == (c == 0u ? enBit : 0u) &&
+                  attempts[otg0Gss] == before0 + (c == 0u ? 1u : 0u) &&
+                  dev.DisplayLifecycle.VsyncArmedMask == (c == 0u ? 1ul : 0ul) &&
+                  dev.DcnVsyncArmed == (c == 0u ? 1u : 0u),
+              "Case B: eDP re-commit restores OTG0 VSync when wanted and performs 0 writes when OS disabled");
+    }
+
+    /* Target 1 D3/D0 VSync reconciliation & dual-D3 wake isolation. */
+    d0_matrix_setup(D0M_T1_EXT, FALSE);
+    timing_pair(PASSIVE_LEVEL, 12u);
+    check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS &&
+              dev.DisplayLifecycle.VsyncArmedMask == 3ul,
+          "T1 VSync setup: both OTGs armed");
+    before0 = attempts[otg0Gss];
+    beforeAcq = extPipeLockAcquires;
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              extPipeLockAcquires == beforeAcq + 1u &&
+              extPipeLockDepth == 0u && extPipeLockViolations == 0u &&
+              attempts[otg0Gss] == before0 &&
+              (registers[otg0Gss] & enBit) == enBit &&
+              (registers[otg1Gss] & enBit) == 0u &&
+              dev.DisplayLifecycle.VsyncArmedMask == 1ul &&
+              display.OsVsyncWanted == TRUE,
+          "T1 D3 holds ExtPipeLock, releases before VsyncReconcile, disarms OTG1 with 0 OTG0 writes");
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0) == STATUS_SUCCESS &&
+              dev.DisplayLifecycle.VsyncArmedMask == 0ul &&
+              dev.DcnVsyncArmed == 0u &&
+              display.OsVsyncWanted == TRUE,
+          "T0 D3 after T1 D3 leaves both OTGs disarmed while preserving OsVsyncWanted");
+    before0 = attempts[otg0Gss];
+    check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+              extPipeLockDepth == 0u && extPipeLockViolations == 0u &&
+              attempts[otg0Gss] == before0 &&
+              (registers[otg0Gss] & enBit) == 0u &&
+              (registers[otg1Gss] & enBit) == enBit &&
+              dev.DisplayLifecycle.VsyncArmedMask == 2ul &&
+              dev.DcnVsyncArmed == 1u,
+          "T1 D0 while T0 still D3 arms OTG1 alone with 0 OTG0 writes");
+
+    /* Mid-sleep concurrent races during PhxDcnPanelRetryExternalD0:
+     *   1 = HPD unplug during sleep (clears ExtD0RetryState=0, restores DPMS1=1, IDLE)
+     *   2 = Explicit OS Target 1 D3 during sleep (clears ExtD0RetryState=0, keeps DPMS1=0)
+     *   3 = Hardware fault latches PHX_EXT_STATE_FAULT during sleep (aborts to 2L, DPMS1=0) */
+    for (c = 1u; c <= 3u; ++c) {
+        d0_matrix_setup(D0M_T1_EXT, TRUE);
+        timing_pair(PASSIVE_LEVEL, 12u);
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS, "ext mid-sleep VSync setup");
+        scanMock.capturePanelLog = 1u;
+        scanMock.recoveredLogs = 0u;
+        scanMock.exhaustedLogs = 0u;
+        d0_arm_fault(D0M_T1_EXT, 10u, FALSE);
+        check(PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0) == STATUS_SUCCESS &&
+                  display.ExtD0RetryState == 1L && panelPending == 1u,
+              "ext mid-sleep: D0 failure arms retry=1");
+        midSleepAction = c;
+        delayHook = ext_d0_delay_hook;
+        beforePipe1 = pipe1BlankCalls;
+        run_panel();
+        check(extPipeLockDepth == 0u && extPipeLockViolations == 0u &&
+                  scanMock.extRecoveredLogs == 0u &&
+                  scanMock.exhaustedLogs == 0u &&
+                  pipe1BlankCalls == beforePipe1 + (c == 2u ? 2u : 1u),
+              "ext mid-sleep: 0 lock violations, 0 recovered/exhausted logs, stopped after first failed try");
+        if (c == 1u) {
+            check(display.ExtD0RetryState == 0L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) == 0,
+                  "ext mid-sleep HPD unplug: retry stays 0L (not 2L) and driver-rolled-back DPMS1 restored");
+        } else if (c == 2u) {
+            check(display.ExtD0RetryState == 0L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0,
+                  "ext mid-sleep OS D3: retry stays 0L (not 2L) and explicit OS DPMS1=0 preserved");
+        } else {
+            check(display.ExtD0RetryState == 2L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0,
+                  "ext mid-sleep FAULT: aborts to 2L with DPMS1=0 and 0 SetPipe1Blank on second try");
+            /* Teardown in FAULT clears retry without restoring DPMS1=1. */
+            PhxDualKmdExtLock(&display);
+            PhxDualKmdResetExternalD0Retry(&dev, &display, FALSE);
+            PhxDualKmdExtUnlock(&display);
+            check(display.ExtD0RetryState == 0L &&
+                      Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0,
+                  "ext FAULT teardown reset clears ExtD0RetryState without restoring DPMS1=1");
+        }
+    }
+    reset();
+}
+
+static void d0_retry_visibility_matrix_1440(void)
+{
+    static const unsigned modes[5] = {
+        D0M_T0_LEN_DPG, D0M_T0_LEN_PWM, D0M_T0_GEN_DPG, D0M_T0_GEN_PWM, D0M_T1_EXT
+    };
+    unsigned startD3, m, total = 0u, fails = 0u;
+
+    for (startD3 = 0u; startD3 < 2u; ++startD3) {
+        for (m = 0u; m < 5u; ++m) {
+            const unsigned mode = modes[m];
+            const ULONG uid = (mode == D0M_T1_EXT) ? (BC250_CHILD_UID + 1u) : BC250_CHILD_UID;
+            const ULONG srcId = (mode == D0M_T1_EXT) ? 1u : 0u;
+            unsigned hasD3;
+
+            for (hasD3 = 0u; hasD3 < 2u; ++hasD3) {
+                unsigned ops[5] = { D0OP_D0, D0OP_HIDE, D0OP_SHOW, D0OP_WORK, D0OP_D3 };
+                unsigned len = hasD3 ? 5u : 4u;
+                do {
+                    BOOLEAN curD0 = (startD3 == 0u) ? TRUE : FALSE;
+                    BOOLEAN curVis = TRUE;
+                    BOOLEAN ok = TRUE;
+                    unsigned i, drain;
+
+                    d0_matrix_setup(mode, startD3 != 0u);
+                    timing_pair(PASSIVE_LEVEL, 12u);
+                    if (PhoenixDcn314VsyncEnable(&dev, TRUE) != STATUS_SUCCESS) ok = FALSE;
+                    for (i = 0u; i < len; ++i) {
+                        if (ops[i] == D0OP_D0) {
+                            if (curVis) d0_arm_fault(mode, 1u, FALSE);
+                            if (PhoenixDcn314SetPowerState(&dev, uid, PowerDeviceD0, 0) != STATUS_SUCCESS) ok = FALSE;
+                            d0_clear_fault();
+                            curD0 = TRUE;
+                        } else if (ops[i] == D0OP_D3) {
+                            if (PhoenixDcn314SetPowerState(&dev, uid, PowerDeviceD3, 0) != STATUS_SUCCESS) ok = FALSE;
+                            curD0 = FALSE;
+                        } else if (ops[i] == D0OP_HIDE) {
+                            if (d0_vis_ddi(srcId, FALSE) != STATUS_SUCCESS) ok = FALSE;
+                            curVis = FALSE;
+                        } else if (ops[i] == D0OP_SHOW) {
+                            if (d0_vis_ddi(srcId, TRUE) != STATUS_SUCCESS) ok = FALSE;
+                            curVis = TRUE;
+                        } else if (ops[i] == D0OP_WORK) {
+                            if (panelPending != 0u) run_panel();
+                        }
+                    }
+                    for (drain = 0u; drain < 4u && panelPending != 0u; ++drain) {
+                        run_panel();
+                    }
+                    if (panelPending != 0u || extPipeLockDepth != 0u || extPipeLockViolations != 0u) ok = FALSE;
+                    if (!curD0) {
+                        if (!d0_target_d3_ok(mode)) ok = FALSE;
+                    } else if (curVis) {
+                        if (!d0_target_lit_ok(mode)) ok = FALSE;
+                    } else {
+                        BOOLEAN blankOk = (mode == D0M_T1_EXT) ? pipe1PhysBlank
+                                                               : (display.Blanked && dev.DcnBlanked);
+                        if (!blankOk) ok = FALSE;
+                        if (d0_vis_ddi(srcId, TRUE) != STATUS_SUCCESS) ok = FALSE;
+                        for (drain = 0u; drain < 4u && panelPending != 0u; ++drain) {
+                            run_panel();
+                        }
+                        if (panelPending != 0u || !d0_target_lit_ok(mode)) ok = FALSE;
+                    }
+                    if (!ok) ++fails;
+                    ++total;
+                } while (d0_next_perm(ops, len));
+            }
+        }
+    }
+    printf("phoenix_dcn314_d0_vis_1440: pass=%u/%u fail=%u\n", total - fails, total, fails);
+    check(total == 1440u && fails == 0u,
+          "full 1440-permutation D0/visibility/VSync matrix: 0 failures");
+    reset();
+}
+
+/* Exhaustive length-5 state-machine invariant verifier over all 14 real-C events
+ * (hide, show, T0 D3, T0 D0, T1 D3, T1 D0, plug, unplug, empty topology, commit,
+ * VSync on, VSync off, PWM fail + worker tick, OTG/Pipe1 fail/FAULT + worker tick). */
+enum {
+    SM_EV_HIDE = 0,
+    SM_EV_SHOW = 1,
+    SM_EV_T0_D3 = 2,
+    SM_EV_T0_D0 = 3,
+    SM_EV_T1_D3 = 4,
+    SM_EV_T1_D0 = 5,
+    SM_EV_PLUG = 6,
+    SM_EV_UNPLUG = 7,
+    SM_EV_EMPTY = 8,
+    SM_EV_COMMIT = 9,
+    SM_EV_VSYNC_ON = 10,
+    SM_EV_VSYNC_OFF = 11,
+    SM_EV_PWM_FAIL = 12,
+    SM_EV_OTG_FAIL_OR_TICK = 13,
+    SM_EV_COUNT = 14
+};
+
+typedef struct {
+    BOOLEAN osVsync;
+    BOOLEAN osT0D3;
+    BOOLEAN osT1D3;
+    BOOLEAN t0Attached;
+    BOOLEAN extPlugged;
+    BOOLEAN t1Attached;
+    BOOLEAN extFaulted;
+    BOOLEAN t0Vis;
+    BOOLEAN t1Vis;
+    BOOLEAN t0Dark;
+} SM_MODEL;
+
+typedef struct {
+    BC250_DEVICE devSnap;
+    PHOENIX_DCN314_STATE dcnSnap;
+    SM_MODEL modelSnap;
+    ULONG regOtg0Gss;
+    ULONG regOtg1Gss;
+    ULONG regDpgCtrl;
+    ULONG regDpgStatus;
+    ULONG regPwmCntl;
+    ULONG regPwmPeriod;
+    ULONG regPwmCntl2;
+    ULONG regHubp0Cntl;
+    BOOLEAN pipe1BlankSnap;
+    unsigned panelPendingSnap;
+    unsigned panelRequestsSnap;
+} SM_FRAME;
+
+static SM_FRAME smStack[6];
+static unsigned smTotalTransitions;
+static unsigned smInv1Fails, smInv2Fails, smInv3Fails, smInv4Fails, smLockFails;
+
+static void sm_save(unsigned depth, const SM_MODEL *m)
+{
+    SM_FRAME *f = &smStack[depth];
+    f->devSnap = dev;
+    f->dcnSnap = display;
+    f->modelSnap = *m;
+    f->regOtg0Gss = registers[DCN(OTG0_GLOBAL_SYNC_STATUS)];
+    f->regOtg1Gss = registers[DCN(OTG0_GLOBAL_SYNC_STATUS) + DCN(OTG_STRIDE)];
+    f->regDpgCtrl = registers[DCN(DPG0_CONTROL)];
+    f->regDpgStatus = registers[DCN(DPG0_STATUS)];
+    f->regPwmCntl = registers[PWM_CNTL];
+    f->regPwmPeriod = registers[PWM_PERIOD];
+    f->regPwmCntl2 = registers[PWM_CNTL2];
+    f->regHubp0Cntl = registers[DCN(HUBP0_DCHUBP_CNTL)];
+    f->pipe1BlankSnap = pipe1PhysBlank;
+    f->panelPendingSnap = panelPending;
+    f->panelRequestsSnap = panelRequests;
+}
+
+static void sm_restore(unsigned depth, SM_MODEL *m)
+{
+    const SM_FRAME *f = &smStack[depth];
+    dev = f->devSnap;
+    display = f->dcnSnap;
+    *m = f->modelSnap;
+    registers[DCN(OTG0_GLOBAL_SYNC_STATUS)] = f->regOtg0Gss;
+    registers[DCN(OTG0_GLOBAL_SYNC_STATUS) + DCN(OTG_STRIDE)] = f->regOtg1Gss;
+    registers[DCN(DPG0_CONTROL)] = f->regDpgCtrl;
+    registers[DCN(DPG0_STATUS)] = f->regDpgStatus;
+    registers[PWM_CNTL] = f->regPwmCntl;
+    registers[PWM_PERIOD] = f->regPwmPeriod;
+    registers[PWM_CNTL2] = f->regPwmCntl2;
+    registers[DCN(HUBP0_DCHUBP_CNTL)] = f->regHubp0Cntl;
+    pipe1PhysBlank = f->pipe1BlankSnap;
+    panelPending = f->panelPendingSnap;
+    panelRequests = f->panelRequestsSnap;
+    d0_clear_fault();
+    stalls = 0u;
+    logs = 0u;
+}
+
+static void sm_publish_pipe1(SM_MODEL *m)
+{
+    BOOLEAN wantBlank;
+    PhxDualKmdExtLock(&display);
+    PhxDualKmdResetExternalD0Retry(&dev, &display, TRUE);
+    display.ExtPipe.State = PHX_EXT_STATE_ACTIVE;
+    wantBlank = PhxDualKmdWantPipe1Blank(&dev, 1u, -1);
+    (void)PhxDualKmdSetPipe1BlankUnderExtLock(&dev, &testKmd, &display, wantBlank);
+    PhxDualKmdExtUnlock(&display);
+    Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 1u, BC250_CHILD_UID + 1u, 1u);
+    (void)PhoenixDcn314VsyncReconcile(&dev);
+    m->t1Attached = TRUE;
+}
+
+static void sm_teardown_pipe1(SM_MODEL *m, BOOLEAN clearConn)
+{
+    if (Bc250OtgIsBound(&dev.Otg[1])) {
+        Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 1u);
+        (void)PhoenixDcn314VsyncReconcile(&dev);
+    }
+    PhxDualKmdExtLock(&display);
+    if (display.ExtPipe.State != PHX_EXT_STATE_FAULT) {
+        display.ExtPipe.State = clearConn ? PHX_EXT_STATE_IDLE : PHX_EXT_STATE_CONNECTED;
+        PhxDualKmdResetExternalD0Retry(&dev, &display, TRUE);
+    } else {
+        PhxDualKmdResetExternalD0Retry(&dev, &display, FALSE);
+    }
+    PhxDualKmdExtUnlock(&display);
+    m->t1Attached = FALSE;
+    if (clearConn) {
+        m->extPlugged = FALSE;
+    }
+}
+
+static void sm_check_invariants(const SM_MODEL *m, BOOLEAN ranWorkerOffActive,
+                                ULONG pipe1CallsBefore, ULONG extRecBefore)
+{
+    const ULONG otg0Gss = DCN(OTG0_GLOBAL_SYNC_STATUS);
+    const ULONG otg1Gss = DCN(OTG0_GLOBAL_SYNC_STATUS) + DCN(OTG_STRIDE);
+    const ULONG enBit = DCN(GSS_VUPDATE_NO_LOCK_INT_EN);
+    const BOOLEAN dpms0Off = (Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 0ul) != 0) ? TRUE : FALSE;
+    const BOOLEAN dpms1Off = (Bc250DisplayTargetIsDpmsOff(&dev.DisplayLifecycle, 1ul) != 0) ? TRUE : FALSE;
+    const BOOLEAN want0 = (m->osVsync && m->t0Attached && !dpms0Off) ? TRUE : FALSE;
+    const BOOLEAN want1 = (m->osVsync && m->t1Attached && !dpms1Off) ? TRUE : FALSE;
+    const ULONG expectMask = (want0 ? 1ul : 0ul) | (want1 ? 2ul : 0ul);
+
+    /* Lock discipline. */
+    if (extPipeLockDepth != 0u || extPipeLockViolations != 0u || panelLock != 0u || display.BacklightLock != 0u) {
+        ++smLockFails;
+    }
+
+    /* Invariant 1: VSync HW bits match EXACTLY active non-DPMS-off OTGs iff OsVsyncWanted. */
+    if (display.OsVsyncWanted != m->osVsync ||
+        (registers[otg0Gss] & enBit) != (want0 ? enBit : 0u) ||
+        (registers[otg1Gss] & enBit) != (want1 ? enBit : 0u) ||
+        dev.DisplayLifecycle.VsyncArmedMask != expectMask ||
+        display.VsyncArmed != (want0 ? 1u : 0u) ||
+        dev.DcnVsyncArmed != ((want0 || want1) ? 1u : 0u)) {
+        ++smInv1Fails;
+    }
+
+    /* Invariant 2: Screen stays dark/blanked while Target 0 DPMS is off (when D3 or failed wake from dark),
+     * SetBrightness writes 0 PWM whenever DPMS0 is off, and returns NOT_READY during retry/exhaustion. */
+    if (dpms0Off) {
+        ULONG beforePwm = attempts[PWM_CNTL];
+        UCHAR saveCur = display.CurrentBrightness;
+        UCHAR saveSav = display.SavedBrightness;
+        PHX_DCN_PWM_WAKE saveWake = display.PwmWake;
+        NTSTATUS brSt = PhxDcnBrightnessSet(&dev, 60u);
+        BOOLEAN okDark = (attempts[PWM_CNTL] == beforePwm) ? TRUE : FALSE;
+        if (m->osT0D3 || m->t0Dark) {
+            if (active_duty() != 0u) okDark = FALSE;
+        }
+        if (m->osT0D3 || display.MonitorD0RetryState == 2L) {
+            if (!display.Blanked || !dev.DcnBlanked) okDark = FALSE;
+        }
+        if (!PhxDcnMonitorOff(&display) && brSt != STATUS_DEVICE_NOT_READY) {
+            okDark = FALSE;
+        }
+        display.CurrentBrightness = saveCur;
+        display.SavedBrightness = saveSav;
+        display.PwmWake = saveWake;
+        if (!okDark) {
+            ++smInv2Fails;
+        }
+    }
+
+    /* Invariant 3: Explicit OS D3 on Target 0 or Target 1 is never rolled back. */
+    if (m->osT0D3 && (!dpms0Off || display.MonitorD0RetryState != 0L)) {
+        ++smInv3Fails;
+    }
+    if (m->osT1D3 && (!dpms1Off || display.ExtD0RetryState != 0L)) {
+        ++smInv3Fails;
+    }
+
+    /* Invariant 4: Zero Pipe 1 blank/recovery work or external recovered logs on IDLE/CONNECTED/FAULT. */
+    if (ranWorkerOffActive &&
+        (pipe1BlankCalls != pipe1CallsBefore || scanMock.extRecoveredLogs != extRecBefore)) {
+        ++smInv4Fails;
+    }
+}
+
+static void sm_step_event(SM_MODEL *m, unsigned ev)
+{
+    BOOLEAN ranWorkerOffActive = FALSE;
+    ULONG pipe1Before = pipe1BlankCalls;
+    ULONG recBefore = scanMock.extRecoveredLogs;
+
+    stalls = 0u;
+    logs = 0u;
+    switch (ev) {
+    case SM_EV_HIDE:
+        (void)d0_vis_ddi(0u, FALSE);
+        (void)d0_vis_ddi(1u, FALSE);
+        m->t0Vis = FALSE;
+        m->t1Vis = FALSE;
+        break;
+    case SM_EV_SHOW:
+        (void)d0_vis_ddi(0u, TRUE);
+        (void)d0_vis_ddi(1u, TRUE);
+        m->t0Vis = TRUE;
+        m->t1Vis = TRUE;
+        break;
+    case SM_EV_T0_D3:
+        (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD3, 0);
+        m->osT0D3 = TRUE;
+        break;
+    case SM_EV_T0_D0:
+        (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0);
+        m->osT0D3 = FALSE;
+        break;
+    case SM_EV_T1_D3:
+        (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD3, 0);
+        m->osT1D3 = TRUE;
+        break;
+    case SM_EV_T1_D0:
+        (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0);
+        m->osT1D3 = FALSE;
+        break;
+    case SM_EV_PLUG:
+        if (!m->extFaulted) {
+            m->extPlugged = TRUE;
+            if (!m->t1Attached) {
+                sm_publish_pipe1(m);
+            }
+        }
+        break;
+    case SM_EV_UNPLUG:
+        if (m->extPlugged || m->t1Attached) {
+            sm_teardown_pipe1(m, TRUE);
+        }
+        break;
+    case SM_EV_EMPTY:
+        if (m->t1Attached) {
+            sm_teardown_pipe1(m, FALSE);
+        }
+        if (m->t0Attached) {
+            Bc250OtgUnbind(dev.Otg, &dev.OtgActiveMask, 0u);
+            (void)PhoenixDcn314SetVisibility(&dev, FALSE);
+            (void)PhoenixDcn314VsyncReconcile(&dev);
+            m->t0Attached = FALSE;
+        }
+        break;
+    case SM_EV_COMMIT:
+        if (!m->t0Attached) {
+            Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+            if (dev.SourceVisible) {
+                (void)PhoenixDcn314SetVisibility(&dev, TRUE);
+            }
+            (void)PhoenixDcn314VsyncReconcile(&dev);
+            m->t0Attached = TRUE;
+        }
+        if (m->extPlugged && !m->extFaulted && !m->t1Attached) {
+            sm_publish_pipe1(m);
+        }
+        break;
+    case SM_EV_VSYNC_ON:
+        (void)PhoenixDcn314VsyncEnable(&dev, TRUE);
+        m->osVsync = TRUE;
+        break;
+    case SM_EV_VSYNC_OFF:
+        (void)PhoenixDcn314VsyncEnable(&dev, FALSE);
+        m->osVsync = FALSE;
+        break;
+    case SM_EV_PWM_FAIL:
+        failWrite = PWM_CNTL;
+        failWriteZeroOnly = FALSE;
+        failWriteMutate = FALSE;
+        writeNumber = attempts[PWM_CNTL] + 1u;
+        failWriteCount = 1u;
+        (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID, PowerDeviceD0, 0);
+        d0_clear_fault();
+        m->osT0D3 = FALSE;
+        break;
+    case SM_EV_OTG_FAIL_OR_TICK:
+        if (panelPending != 0u || display.ExtD0RetryState == 1L || display.MonitorD0RetryState == 1L) {
+            if (display.ExtPipe.State != PHX_EXT_STATE_ACTIVE) {
+                ranWorkerOffActive = TRUE;
+            }
+            panelPending = 0u;
+            PhoenixDcn314PanelWake(&dev);
+        } else if (m->t1Attached && !m->extFaulted) {
+            pipe1BlankFailStatus = STATUS_DEVICE_HARDWARE_ERROR;
+            pipe1BlankFailUnblankOnly = FALSE;
+            pipe1BlankFailCount = 1u;
+            (void)PhoenixDcn314SetPowerState(&dev, BC250_CHILD_UID + 1u, PowerDeviceD0, 0);
+            d0_clear_fault();
+            m->osT1D3 = FALSE;
+        } else if (m->extPlugged && !m->extFaulted) {
+            PhxDualKmdExtLock(&display);
+            display.ExtPipe.State = PHX_EXT_STATE_FAULT;
+            PhxDualKmdExtUnlock(&display);
+            m->extFaulted = TRUE;
+            ranWorkerOffActive = TRUE;
+            PhoenixDcn314PanelWake(&dev);
+        }
+        break;
+    default:
+        break;
+    }
+
+    ++smTotalTransitions;
+    sm_check_invariants(m, ranWorkerOffActive, pipe1Before, recBefore);
+    m->t0Dark = (active_duty() == 0u) ? TRUE : FALSE;
+}
+
+static void sm_dfs(unsigned depth, unsigned maxDepth, SM_MODEL *m)
+{
+    unsigned ev;
+
+    if (depth >= maxDepth) {
+        return;
+    }
+    sm_save(depth, m);
+    for (ev = 0u; ev < SM_EV_COUNT; ++ev) {
+        sm_restore(depth, m);
+        sm_step_event(m, ev);
+        sm_dfs(depth + 1u, maxDepth, m);
+    }
+    sm_restore(depth, m);
+}
+
+static void exhaustive_state_machine_length5(void)
+{
+    unsigned prof;
+
+    smTotalTransitions = 0u;
+    smInv1Fails = smInv2Fails = smInv3Fails = smInv4Fails = smLockFails = 0u;
+
+    for (prof = 0u; prof < 2u; ++prof) {
+        SM_MODEL model;
+
+        if (prof == 0u) {
+            setup_panel(0x000c0fa0u, 24320u);
+        } else {
+            reset();
+            dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            dev.VidPnFlipEnabled = TRUE;
+            panelBusy = panelClosed = panelRequests = panelPending = 0u;
+        }
+        timing_pair(PASSIVE_LEVEL, 12u);
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        dev.DcnWriteEnabled = TRUE;
+        display.Admitted = TRUE;
+        dev.SourceVisible = TRUE;
+        Bc250DisplayLifecycleReset(&dev.DisplayLifecycle);
+        Bc250DisplaySetSourceVisible(&dev.DisplayLifecycle, 0ul, 1);
+        Bc250DisplaySetSourceVisible(&dev.DisplayLifecycle, 1ul, 1);
+        Bc250OtgBind(dev.Otg, &dev.OtgActiveMask, 0u, BC250_CHILD_UID, 0u);
+        display.ExtPipe.State = PHX_EXT_STATE_IDLE;
+        scanMock.capturePanelLog = 1u;
+        scanMock.recoveredLogs = 0u;
+        scanMock.exhaustedLogs = 0u;
+        check(PhoenixDcn314VsyncEnable(&dev, TRUE) == STATUS_SUCCESS,
+              "exhaustive SM setup: initial eDP VSync ON");
+
+        model.osVsync = TRUE;
+        model.osT0D3 = FALSE;
+        model.osT1D3 = FALSE;
+        model.t0Attached = TRUE;
+        model.extPlugged = FALSE;
+        model.t1Attached = FALSE;
+        model.extFaulted = FALSE;
+        model.t0Vis = TRUE;
+        model.t1Vis = TRUE;
+        model.t0Dark = (active_duty() == 0u) ? TRUE : FALSE;
+
+        sm_check_invariants(&model, FALSE, pipe1BlankCalls, scanMock.extRecoveredLogs);
+        sm_dfs(0u, 5u, &model);
+    }
+
+    printf("phoenix_dcn314_exhaustive_sm5: transitions=%u inv1=%u inv2=%u inv3=%u inv4=%u lock=%u\n",
+           smTotalTransitions, smInv1Fails, smInv2Fails, smInv3Fails, smInv4Fails, smLockFails);
+    check(smTotalTransitions == 1158388u &&
+              smInv1Fails == 0u && smInv2Fails == 0u &&
+              smInv3Fails == 0u && smInv4Fails == 0u && smLockFails == 0u,
+          "exhaustive length-5 14-event real-C state machine (LEN0001 + Generic): 0 invariant violations");
+    reset();
 }
 
 void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
@@ -3937,6 +7058,15 @@ void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
     monitor_dpg_faults();
     monitor_passive_retry();
     monitor_vsync_retry();
+    otg_invalidation_fail_closed_and_recovery();
+    smu_apc_yield_and_irql();
+    external_dpms_and_suppress_otg0();
+    dpms_d0_retry_and_no_cable_probe();
+    d0_retry_visibility_matrix();
+    vsync_isolation_and_d0_dpms_hardening();
+    os_vsync_intent_and_ext_lock_tests();
+    d0_retry_visibility_matrix_1440();
+    exhaustive_state_machine_length5();
     brightness_contract(20u, 0x000c0fa0u, 0u, 64000u);
     brightness_contract(62u, 0x000a03ffu, DCN(BL_PWM_FRACTIONAL_EN_MASK), 65472u);
     brightness_contract(86u, 0x000003e8u, 0u, 1000u);

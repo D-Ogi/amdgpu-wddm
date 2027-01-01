@@ -103,7 +103,8 @@ NEUTRAL = {
     "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "AcquireSRWLockShared", "ReleaseSRWLockShared",
     "ExAcquireFastMutex", "ExReleaseFastMutex", "lock", "unlock",
     # reads of state and handle lookups
-    "WddmOf", "WddmObject", "load", "KeGetCurrentIrql", "UNREFERENCED_PARAMETER", "NT_SUCCESS", "SUCCEEDED",
+    "WddmOf", "WddmObject", "Bc250DisplayChildIndex", "Bc250DisplayChildIndexForCount", "Bc250DisplayHasChild",
+    "load", "KeGetCurrentIrql", "UNREFERENCED_PARAMETER", "NT_SUCCESS", "SUCCEEDED",
     "FAILED", "device_status",
     # error reports
     "report_device_error", "report_list_error", "queue_failure", "remove", "SetErrorCb", "pfnSetErrorCb",

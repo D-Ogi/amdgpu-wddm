@@ -8,7 +8,7 @@ import sys
 
 
 def body(source, name):
-    found = list(re.finditer(r"(?m)^(?:static )?(?:NTSTATUS|void|LONG|int|BOOLEAN|CONNECTOR_DISABLE_NEXT) " + name +
+    found = list(re.finditer(r"(?m)^(?:static )?(?:NTSTATUS|void|LONG|int|BOOLEAN|CONNECTOR_DISABLE_NEXT|BC250_CONNECTOR_SNAPSHOT\*) " + name +
                              r"\([^;]*?\)\s*\{", source))
     if len(found) != 1:
         raise SystemExit(f"Expected one definition of {name}, found {len(found)}")
@@ -37,7 +37,8 @@ def main():
         raise SystemExit("\n".join(errors))
     names = {c["name"] for c in commands}
     checks = (here.parent / "escape_commands.h").read_text(encoding="utf-8")
-    covered = set(re.findall(r"case (BC250_\w+):", checks))
+    # One numeric namespace holds both prefixes: a NAGI_ESCAPE_* command counts as covered too.
+    covered = set(re.findall(r"case ((?:BC250|NAGI)_\w+):", checks))
     if names != covered:
         raise SystemExit(f"Escape namespace check differs: missing {sorted(names-covered)}, extra {sorted(covered-names)}")
     # BD-195: the disable re-arm bound and its result type come with the decision, so that the test reads the
@@ -56,7 +57,9 @@ def main():
         decision = decision.replace(needle, needle + "\n    if (Status != STATUS_DEVICE_BUSY) return CONNECTOR_DISABLE_STOPPED;")
     actual = "\n\n".join([bound[0], kinds[0]] + [body(connector, name) for name in ("ReadAtomic",)] + [decision] +
                          [body(connector, name) for name in
-                          ("ConnectorDiscoveryRetryable", "Indicate", "ConnectorDpc", "ConnectorReplug")])
+                          ("ConnectorGenerationCurrent", "DiscoveryCurrent", "ConnectorInterrupt",
+                           "ConnectorSnapshotAcquire", "ConnectorSnapshotRelease", "Publish",
+                           "ConnectorDiscoveryRetryable", "Indicate", "ConnectorDpc", "ConnectorReplug")])
     actual += "\n\n" + body(display, "ConnectorReplugEscape")
     template = (here / "connector_replug_test.c").read_text(encoding="utf-8")
     if template.count("/* ACTUAL_SOURCE */") != 1:
@@ -66,7 +69,10 @@ def main():
     # guards. Only hardware/token endpoints are mocked by the host fixture.
     cli = (here.parents[2] / "tools/win/bc250kmd_cli/bc250kmd_cli.c").read_text(encoding="utf-8")
     dispatch = (here / "connector_dispatch_test.c").read_text(encoding="utf-8")
-    actual_dispatch = body(display, "WddmDiagnosticAllowed") + "\n\n" + body(display, "Bc250Escape")
+    # The variable-size commands are routed ahead of the fixed-size check, in a helper of the dispatcher, so the
+    # complete dispatcher is both functions.
+    actual_dispatch = "\n\n".join(body(display, name) for name in
+                                  ("WddmDiagnosticAllowed", "Bc250VariableEscape", "Bc250Escape"))
     # SendEscapeFlags reads the adapter handle of the current action: take its declaration from the client too.
     handle = re.findall(r"(?m)^static [^;(]*(?:\([^;)]*\)[^;(]*)?\bg_ActionHandle;$", cli)
     if len(handle) != 1:

@@ -2,23 +2,29 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The settings the kernel driver reads against driver/state/catalog.json (the 'driver-state-settings' gate).
 
+Also check direct DriverStateNumber, GuardStoreSetting, GuardDeleteSetting and batches in MarkedStore.
+Production macros must not call these interfaces. Check calls outside driver/kmd as well as inside it.
+The service parameters use a separate list in driver/state/boot-parameters.json. All are DWORD values
+read at DriverEntry. Only ParameterOrDefaultDword can use Parameters/DefaultsV2 as a fallback.
+
 Every GuardReadSetting, GuardConsumeSetting and GuardQuerySetting call under driver/kmd (test/ excluded: the host
 fixtures mock the function) names a root DWORD entry of the catalog, and a literal default in a GuardReadSetting or
 GuardConsumeSetting call equals the catalog's code default. A name outside the catalog reads as 0 (or
 STATUS_INVALID_PARAMETER for GuardQuerySetting) at run time (DriverStateNumber returns STATUS_INVALID_PARAMETER,
 guard.c maps it to 0 for GuardReadSetting), which is how BD-190 turned the boot logo and the lab diagnostics off
 without a line in any log. The sweep is a small scanner, not a regex: comments are removed, every occurrence of the
-names is classified, and a call whose first argument is not a wide string literal, or whose parentheses do not
+names is classified, and a call whose name cannot be resolved, or whose parentheses do not
 balance, is a failure, never a silent skip. The default accepts decimal, hex and octal literals with integer
 suffixes, redundant parentheses, TRUE/FALSE and a macro defined with such a literal anywhere under driver/; the name
-may be a macro defined as a wide literal, an indexed const PCWSTR table of wide literals, or (for GuardQuerySetting)
-a file-local static wrapper whose own callers are swept the same way. A computed default is reported in the count
+may be a macro defined as a wide literal, an indexed const PCWSTR table of wide literals, or a file-local static wrapper
+with a PCWSTR parameter whose own callers are swept the same way. GuardReadSetting and GuardConsumeSetting
+require direct calls so the scanner can check their default arguments. A computed default is reported in the count
 and left to the catalog.
 
 The "source" references of the catalog are checked too: each one is a file of this repository, without a line
-number, that names the value as a quoted string. A line number goes stale at the next edit of the file, and the
-catalog identity (AMDGPU_STATE_CATALOG_ID) hashes this field, so a correction of a stale number alone changes the
-state generation. Exit 1 on any failure.
+number, that names the value as a quoted string or a generated DWORD key. A line number goes stale at the next
+edit of the file. The catalog identity (AMDGPU_STATE_CATALOG_ID) hashes this field, so a correction of a stale
+number alone changes the state generation. Exit 1 on any failure.
 """
 import argparse
 import json
@@ -27,9 +33,17 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-NAMES = ('GuardReadSetting', 'GuardConsumeSetting', 'GuardQuerySetting')
-QUERY_NAME = 'GuardQuerySetting'
-IDENT = re.compile(r'\b(GuardReadSetting|GuardConsumeSetting|GuardQuerySetting)\b')
+# Function -> (number of arguments, index of the name).
+CALLS = {
+    'GuardReadSetting': (2, 0), 'GuardConsumeSetting': (2, 0), 'GuardQuerySetting': (2, 0),
+    'GuardReadDword': (2, 0), 'DriverStateReadDword': (2, 0),
+    'GuardStoreSetting': (2, 0), 'GuardDeleteSetting': (1, 0), 'DriverStateNumber': (4, 1),
+    'ParameterDword': (3, 1), 'ParameterOrDefaultDword': (4, 1), 'MarkedStore': (5, 0),
+}
+READS = ('GuardReadSetting', 'GuardConsumeSetting', 'GuardQuerySetting')
+BOOT = ('ParameterDword', 'ParameterOrDefaultDword')
+IDENT = re.compile(r'\b(' + '|'.join(CALLS) + r')\b')
+SUFFIXES = ('.c', '.h', '.inc', '.cpp', '.hpp', '.cc', '.cxx', '.inl')     # .inc: a fragment that a source file includes
 WIDE = re.compile(r'^L"([A-Za-z0-9]+)"$')
 # a typed parameter of the definition or a prototype: optional SAL annotation, type words, then whitespace or a
 # pointer declarator as the separator, then the name (a lone identifier is not a parameter)
@@ -132,8 +146,8 @@ def parse_table(body, names):
     return resolved
 
 
-def static_wrappers(text):
-    """Top-level static functions whose first parameter is PCWSTR: (body_start, body_end, name, param, arity)."""
+def functions(text):
+    """Find enclosing functions so that values with the same local name stay separate."""
     out, depth, i, n = [], 0, 0, len(text)
     body_start, header_start = -1, 0
     while i < n:
@@ -161,12 +175,11 @@ def static_wrappers(text):
                 depth -= 1
                 if depth == 0 and body_start >= 0:
                     header = re.sub(r'(?m)^\s*#(?:\\\n|[^\n])*$', '', text[header_start:body_start]).strip()
-                    m = re.match(r'^static\b[\s\S]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\(([^()]*)\)\s*$', header)
+                    m = re.match(r'^[\s\S]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\(([^()]*)\)\s*$', header)
                     if m:
                         params = split_args(m.group(2))
-                        pm = PCWSTR_PARAM.match(params[0]) if params else None
-                        if pm and all(PARAM.match(p) for p in params):
-                            out.append((body_start, i, m.group(1), pm.group(1), len(params)))
+                        local = re.match(r'^(?:_[A-Za-z_]+_\s+)*static\b', header) is not None
+                        out.append((body_start, i, m.group(1), params, local))
                     body_start, header_start = -1, i + 1
         i += 1
     return out
@@ -186,16 +199,17 @@ def resolve_names(arg, names, tables):
     return None
 
 
-def scan_calls(text, where, pattern, expected_arity, names, tables, wrappers=None):
-    """Every occurrence matching pattern: ('call', fn, line, names, default), ('forward', ...), ('decl', ...), or ('bad', ...)."""
+def scan_calls(text, where, pattern, signatures, failures):
+    """Classify every occurrence as a call, a declaration or an error."""
     for m in pattern.finditer(text):
         fn = m.group(1)
+        expected_arity, index = signatures[fn]
         line = text.count('\n', 0, m.start()) + 1
         j = m.end()
         while j < len(text) and text[j] in ' \t\r\n':
             j += 1
         if j >= len(text) or text[j] != '(':
-            yield ('bad', fn, line, f'{where}:{line}: {fn} used without a call', None)
+            failures.append(f'{where}:{line}: {fn} used without a call')
             continue
         depth, k = 0, j
         while k < len(text):
@@ -207,104 +221,225 @@ def scan_calls(text, where, pattern, expected_arity, names, tables, wrappers=Non
                     break
             k += 1
         if depth != 0:
-            yield ('bad', fn, line, f'{where}:{line}: unbalanced parentheses after {fn}', None)
+            failures.append(f'{where}:{line}: unbalanced parentheses after {fn}')
             continue
         args = split_args(text[j + 1:k])
         after = text[k + 1:k + 64].lstrip()
-        if len(args) == expected_arity and args[0] in names:
-            args = [names[args[0]]] + args[1:]      # the name behind a macro, before any classification
-        if len(args) == expected_arity and all(PARAM.match(a) for a in args) and (after.startswith('{') or after.startswith(';')):
-            yield ('decl', fn, line, args, None)    # the definition or a prototype: typed parameters
-            continue
         if len(args) != expected_arity:
-            yield ('bad', fn, line, f'{where}:{line}: {fn} call not understood: ({", ".join(args)})', None)
+            failures.append(f'{where}:{line}: {fn} call not understood: ({", ".join(args)})')
+        elif all(PARAM.match(a) for a in args) and after.startswith(('{', ';')):
             continue
-        resolved = resolve_names(args[0], names, tables)
-        if resolved is not None:
-            yield ('call', fn, line, resolved, args[1] if len(args) > 1 else None)
-            continue
-        if fn == QUERY_NAME and wrappers:
-            arg0 = unwrap(args[0])
-            enclosing = next((w for w in wrappers if w[0] < m.start() < w[1] and w[3] == arg0), None)
-            if enclosing is not None:
-                yield ('forward', enclosing[2], line, enclosing[4], None)
+        else:
+            yield fn, m.start(), line, args, index
+
+
+def boot_parameters(root, failures):
+    file = root / 'driver/state/boot-parameters.json'
+    if not file.exists():
+        return set(), set()   # A small test tree may have no parameter calls.
+    try:
+        data = json.loads(file.read_text(encoding='utf-8'))
+        groups = data['groups']
+        fallback = data['defaults_v2']
+        if (data['scope'], data['read'], data['type']) != ('service', 'DriverEntry', 'REG_DWORD'):
+            raise ValueError('expected service DWORD values at DriverEntry')
+        if not isinstance(groups, dict) or set(groups) != {'all', 'lab'}:
+            raise ValueError('invalid build groups')
+        for group in [*groups.values(), fallback]:
+            if not isinstance(group, list) or not all(isinstance(s, str) and re.fullmatch('[A-Za-z0-9]+', s) for s in group):
+                raise ValueError('invalid name list')
+        names = [name for group in groups.values() for name in group]
+        if len(set(names)) != len(names) or len(set(fallback)) != len(fallback) or set(fallback) - set(names):
+            raise ValueError('duplicate or unknown name')
+        return set(names), set(fallback)
+    except (ValueError, KeyError, TypeError) as error:
+        failures.append(f'boot-parameters.json: {error}')
+        return set(), set()
+
+
+def marked_names(prefix, array, names, tables):
+    """MarkedStore consumes a local array. CPU uses initializers, DPM assigns each Name."""
+    if not re.fullmatch(r'\w+', array):
+        return None
+    local = rf'\b{array}\s*\[[^]]*\]'
+    decl = re.search(rf'\bBC250_STORED_VALUE\s+{local}\s*(?:=\s*\{{(.*?)\}}\s*)?;', prefix, re.S)
+    if not decl:
+        return None
+    items = []
+    if decl[1] is not None:
+        for row in split_args(decl[1]):
+            if not row:
                 continue
-        yield ('bad', fn, line, f'{where}:{line}: {fn} call not understood: ({", ".join(args)})', None)
+            if not row.startswith('{') or not row.endswith('}'):
+                return None
+            parts = split_args(row[1:-1])
+            if len(parts) != 3:
+                return None
+            items.append(parts[0])
+    for m in re.finditer(local + r'\s*(?:\.\s*(\w+)\s*)?=\s*([^;]+);', prefix[decl.end():]):
+        if not m[1]:
+            return None
+        if m[1] == 'Name':
+            items.append(m[2])
+    result = []
+    for item in items:
+        resolved = resolve_names(item, names, tables)
+        if not resolved:
+            return None
+        result.extend(resolved)
+    return result or None
+
+
+def resolved_calls(text, where, names, tables, failures):
+    """Resolve the actual argument at each call of a static forwarding function."""
+    scopes = functions(text)
+    forwarded = {}
+    for fn, pos, line, args, index in scan_calls(text, where, IDENT, CALLS, failures):
+        key = unwrap(args[index])
+        site = f'{where}:{line}'
+        if fn == 'DriverStateNumber' and unwrap(args[0]) != 'L""':
+            failures.append(f'{site}: unsupported DriverStateNumber path {args[0]}')
+            continue
+        scope = next((f for f in scopes if f[0] < pos < f[1]), None)
+        resolved = resolve_names(key, names, tables)
+        if fn in ('GuardReadDword', 'DriverStateReadDword'):
+            if (fn == 'DriverStateReadDword' and where == 'driver/kmd/guard.c' and scope and
+                    scope[2] == 'GuardReadDword' and scope[4] and len(scope[3]) == 2 and
+                    re.fullmatch(r'const\s+AMDGPU_STATE_SPEC\s*\*\s*' + re.escape(key), scope[3][0])):
+                continue  # The wrapper takes its key from the call sites checked below.
+            match = re.fullmatch(r'AmdgpuDword_([A-Za-z0-9]+)', key)
+            resolved = [match[1]] if match else None
+        elif fn == 'MarkedStore':
+            values = marked_names(text[scope[0]:pos], args[2], names, tables) if scope else None
+            resolved = resolved + values if resolved and values else None
+        elif not resolved and scope:
+            _, _, parent, params, local = scope
+            if (where == 'driver/kmd/marked_store.h' and parent == 'MarkedStore' and
+                    fn in ('GuardStoreSetting', 'GuardDeleteSetting') and key in ('Pending', 'Values[i].Name')):
+                continue  # Both arguments are checked at every MarkedStore call.
+            for i, param in enumerate(params):
+                match = PCWSTR_PARAM.match(param)
+                if match and match[1] == key:
+                    break
+            else:
+                i = None
+            if (where == 'driver/kmd/guard.c' and parent in READS and fn == 'DriverStateNumber' and i == 0):
+                continue  # All callers of these three public entry points are scanned.
+            if local and i is not None and fn in (*BOOT, 'GuardQuerySetting', 'GuardStoreSetting', 'GuardDeleteSetting'):
+                forwarded[parent, fn, i] = (len(params), line)
+                continue
+        if not resolved:
+            failures.append(f'{site}: {fn} call not understood: ({", ".join(args)})')
+        else:
+            yield fn, line, resolved, args[1] if fn in (*READS[:2], 'GuardReadDword') else None
+    for (wrapper, fn, index), (arity, origin) in forwarded.items():
+        pattern = re.compile(rf'\b({re.escape(wrapper)})\b')
+        seen = False
+        for _, _, line, args, i in scan_calls(text, where, pattern, {wrapper: (arity, index)}, failures):
+            seen = True
+            resolved = resolve_names(args[i], names, tables)
+            if not resolved:
+                failures.append(f'{where}:{line}: {wrapper} call not understood: {args[i]}')
+            else:
+                yield fn, line, resolved, None
+        if not seen:
+            failures.append(f'{where}:{origin}: {fn} wrapper {wrapper} has no calls')
+
+
+def check_macro_bodies(text, where, failures):
+    """Forbid settings calls at their definition instead of tracking macro users."""
+    logical = text.replace('\\\n', '')
+    for m in re.finditer(r'^[ \t]*#[ \t]*define[ \t]+(\w+)(?:\([^)\n]*\))?([^\n]*)', logical, re.M):
+        body = re.sub(r'"(?:\\.|[^"\\])*"', '""', m[2])
+        if any(body[fn.end():].lstrip().startswith('(') for fn in IDENT.finditer(body)):
+            failures.append(f'{where}: settings call in macro {m[1]}')
 
 
 def sweep(root):
     catalog = json.loads((root / 'driver/state/catalog.json').read_text(encoding='utf-8'))
     settings = {s['name']: s for s in catalog['values'] if s['path'] == ''}
-    sources = sorted(p for p in (root / 'driver/kmd').rglob('*.[ch]') if 'test' not in p.relative_to(root / 'driver/kmd').parts)
+    failures, checked, computed = [], 0, 0
+    sources = []
     macros, names, tables = {}, {}, {}
     raw_tables = []
-    for p in sorted((root / 'driver').rglob('*.[ch]')):
+    for p in sorted(p for p in (root / 'driver').rglob('*') if p.suffix in SUFFIXES):
+        relative = p.relative_to(root / 'driver')
+        if {'test', 'tests'}.intersection(relative.parts) or (relative.parts[0] != 'kmd' and p.stem.endswith(('_test', '_mock'))):
+            continue
         text = strip_comments(p.read_text(encoding='utf-8', errors='replace'))
+        if '#' in text and 'define' in text:
+            check_macro_bodies(text, p.relative_to(root).as_posix(), failures)
+        if IDENT.search(text):
+            sources.append((p, text))
         for m in DEFINE.finditer(text):
             v = literal(unwrap(m.group(2)))
             if v is not None:
-                macros.setdefault(m.group(1), v)
+                macros.setdefault(m.group(1), set()).add(v)
         for m in NAME_DEFINE.finditer(text):
-            names.setdefault(m.group(1), m.group(2))    # a setting name behind a macro (fan.c, hwmon.c)
+            if names.setdefault(m[1], m[2]) != m[2]:
+                failures.append(f'{relative.as_posix()}: conflicting setting names for {m[1]}')
         for m in TABLE_DEFINE.finditer(text):
             raw_tables.append((m.group(1), m.group(2)))
     for tname, tbody in raw_tables:
         parsed = parse_table(tbody, names)
-        if parsed is not None:
-            tables.setdefault(tname, parsed)
-    failures, checked, computed = [], 0, 0
-    for p in sources:
+        if tables.setdefault(tname, parsed) != parsed:
+            failures.append(f'{tname}: conflicting setting name tables')
+    parameters, fallback = boot_parameters(root, failures)
+    used, used_fallback = set(), set()
+    for p, text in sources:
         where = p.relative_to(root).as_posix()
-        text = strip_comments(p.read_text(encoding='utf-8', errors='replace'))
-        wrappers = static_wrappers(text) if p.suffix == '.c' else []
-        forwarded = {}
-        for kind, fn, line, payload, default_arg in scan_calls(text, where, IDENT, 2, names, tables, wrappers):
-            if kind == 'decl':
+        for fn, line, payload, default_arg in resolved_calls(text, where, names, tables, failures):
+            if not where.startswith('driver/kmd/'):
+                failures.append(f'{where}: settings access outside driver/kmd at line {line}')
                 continue
-            if kind == 'bad':
-                failures.append(payload)
-                continue
-            if kind == 'forward':
-                forwarded.setdefault(fn, (payload, line))
-                continue
-            default = unwrap(default_arg) if default_arg is not None else ''
             for name in payload:
+                if fn in BOOT:
+                    used.add(name)
+                    if fn == 'ParameterOrDefaultDword':
+                        used_fallback.add(name)
+                    if name not in parameters or (fn == 'ParameterOrDefaultDword' and name not in fallback):
+                        failures.append(f'{where}:{line}: {name} not listed for {fn} in boot-parameters.json')
+                    continue
                 spec = settings.get(name)
+                if fn == 'GuardDeleteSetting':
+                    if spec is None:
+                        failures.append(f'{where}:{line}: {name} is not a root entry of the catalog')
+                    else:
+                        checked += 1
+                    continue
                 if spec is None or spec['type'] != 'dword':
                     failures.append(f'{where}:{line}: {name} is not a root DWORD entry of the catalog')
                     continue
                 checked += 1
-                if fn == QUERY_NAME:
+                if default_arg is None:
                     continue
+                default = unwrap(default_arg)
                 value = literal(default)
                 if value is None and default in ('TRUE', 'FALSE'):
                     value = 1 if default == 'TRUE' else 0
                 if value is None and default in macros:
-                    value = macros[default]
+                    if len(macros[default]) != 1:
+                        failures.append(f'{where}:{line}: conflicting values for {default}')
+                        continue
+                    value = next(iter(macros[default]))
                 if value is None:
                     computed += 1       # a computed default: the catalog code default still decides at run time
                     continue
                 if spec['kind'] == 'setting' and spec['code'] is not None and spec['code'] != value:
                     failures.append(f'{where}:{line}: {name} default {value} in the call, {spec["code"]} in the catalog')
-        for w_name, (w_arity, def_line) in forwarded.items():
-            w_pattern = re.compile(rf'\b({re.escape(w_name)})\b')
-            seen = 0
-            for kind, fn, line, payload, _ in scan_calls(text, where, w_pattern, w_arity, names, tables):
-                if kind == 'decl':
-                    continue
-                seen += 1
-                if kind == 'bad':
-                    failures.append(payload)
-                    continue
-                for name in payload:
-                    spec = settings.get(name)
-                    if spec is None or spec['type'] != 'dword':
-                        failures.append(f'{where}:{line}: {name} is not a root DWORD entry of the catalog')
-                        continue
-                    checked += 1
-            if seen == 0:
-                failures.append(f'{where}:{def_line}: {QUERY_NAME} wrapper {w_name} has no calls')
+    for name in sorted(parameters - used):
+        failures.append(f'boot-parameters.json: unused parameter {name}')
+    for name in sorted(fallback - used_fallback):
+        failures.append(f'boot-parameters.json: unused DefaultsV2 entry {name}')
     return checked, computed, failures
+
+
+def names_dword(text, name):
+    """Match the generated key itself, outside comments and quoted text."""
+    if 'AmdgpuDword_' not in text:
+        return False
+    code = re.sub(r'"(?:\\.|[^"\\])*"', ' ', strip_comments(text))
+    return re.search(r'\bAmdgpuDword_' + re.escape(name) + r'\b', code) is not None
 
 
 def check_sources(root):
@@ -324,7 +459,8 @@ def check_sources(root):
             if texts[ref] is None:
                 failures.append(f'catalog {where}: source {ref} is not a file of the repository')
             elif not re.search(r'''(?<![A-Za-z0-9_])L?(["']){}\1'''.format(re.escape(s['name'])), texts[ref]):
-                failures.append(f'catalog {where}: source {ref} does not name the value')
+                if s['path'] or s['type'] != 'dword' or not names_dword(texts[ref], s['name']):
+                    failures.append(f'catalog {where}: source {ref} does not name the value')
     return checked, failures
 
 
@@ -337,7 +473,7 @@ def main():
     refs, source_failures = check_sources(root)
     for line in failures + source_failures:
         print('FAIL ' + line)
-    print(f'driver-state-settings: {checked} reads match the catalog ({computed} with a computed default), '
+    print(f'driver-state-settings: {checked} accesses match the catalog ({computed} with a computed default), '
           f'{len(failures)} failures')
     print(f'driver-state-settings: {refs} catalog source references, {len(source_failures)} failures')
     sys.exit(1 if failures or source_failures else 0)

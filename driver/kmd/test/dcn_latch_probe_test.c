@@ -7,6 +7,7 @@
 #include <string.h>
 #include "dcn_latch_probe.h"
 #include "display_backend.h"
+#include "display_lifecycle.h"
 #include "regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "flip_state.h"
@@ -139,27 +140,33 @@ static NTSTATUS MmioDcnWriteEx(BC250_DEVICE *d,ULONG offset,ULONG value,BOOLEAN 
     }
     return writes==fail_write?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS;
 }
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE *d,ULONG kind,ULONG *g)
+#ifndef BC250_SCANOUT_SOURCE_UNBOUND
+#define BC250_SCANOUT_SOURCE_UNBOUND 0u
+#endif
+static BOOLEAN WddmPrimaryExclusiveBeginClaim(BC250_DEVICE *d,ULONG sourceId,ULONG kind,BC250_WRITER_CLAIM *claim,BOOLEAN *untouched)
 {
-    CHECK(kind==BC250_WRITER_LATCH_PROBE);if(begin_fail)return FALSE;owner=1;*g=12;
+    if(untouched)*untouched=FALSE;
+    CHECK(claim!=NULL && sourceId==BC250_SCANOUT_SOURCE_UNBOUND && kind==BC250_WRITER_LATCH_PROBE);
+    if(begin_fail){memset(claim,0,sizeof(*claim));if(untouched)*untouched=TRUE;return FALSE;}
+    owner=1;claim->SourceId=sourceId;claim->Generation=12;claim->Epoch=1ul;
     if(refuse_after_begin==1)otg=0;
     if(refuse_after_begin==2) {d->RuntimeDisplayChanged=1;d->RuntimePostValid=0;}
     if(refuse_after_begin==3) {d->RuntimeDisplayChanged=1;d->RuntimePost.Height++;}
     if(refuse_after_begin==4)d->InheritedSignal.VSyncFreq.Numerator=0;
     return TRUE;
 }
-static NTSTATUS WddmWriterResume(BC250_DEVICE *d)
-{ (void)d;if(resume_fail)return STATUS_IO_DEVICE_ERROR;resumed=1;return STATUS_SUCCESS; }
-static NTSTATUS WddmLatchProbeCheck(BC250_DEVICE *d,ULONG gen,BOOLEAN fail)
+static NTSTATUS WddmWriterResumeClaim(BC250_DEVICE *d,const BC250_WRITER_CLAIM *claim)
+{ (void)d;CHECK(claim!=NULL && claim->SourceId==BC250_SCANOUT_SOURCE_UNBOUND && claim->Generation==12 && claim->Epoch==1ul);if(resume_fail)return STATUS_IO_DEVICE_ERROR;resumed=1;return STATUS_SUCCESS; }
+static NTSTATUS WddmLatchProbeCheck(BC250_DEVICE *d,const BC250_WRITER_CLAIM *claim,BOOLEAN fail)
 {
-    (void)d;++guards;CHECK(gen==12);
+    (void)d;++guards;CHECK(claim!=NULL && claim->SourceId==BC250_SCANOUT_SOURCE_UNBOUND && claim->Generation==12 && claim->Epoch==1ul);
     if(fail)fault=1;
     if(guards==fail_guard || !owner || !resumed || fault)return STATUS_INVALID_DEVICE_STATE;
     return STATUS_SUCCESS;
 }
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE *d,ULONG gen,BOOLEAN invalidate)
+static NTSTATUS WddmPrimaryExclusiveEndClaim(BC250_DEVICE *d,const BC250_WRITER_CLAIM *claim,BOOLEAN invalidate)
 {
-    (void)d;CHECK(gen==12 && !invalidate && owner);ended++;owner=0;
+    (void)d;CHECK(claim!=NULL && claim->SourceId==BC250_SCANOUT_SOURCE_UNBOUND && claim->Generation==12 && claim->Epoch==1ul && !invalidate && owner);ended++;owner=0;
     return end_fail || fault?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS;
 }
 static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG card,ULONG pitch,ULONG format,

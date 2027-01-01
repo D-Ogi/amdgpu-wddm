@@ -123,6 +123,21 @@ $package = Split-Path -Parent $here
 . (Join-Path $here 'rocm-venvs.ps1')
 . (Join-Path $here 'efi-stage.ps1')
 . (Join-Path $here 'tpm-servicer.ps1')
+
+$script:TargetFamilyId = 'cyan-skillfish'
+$script:TargetInfName  = 'bc250kmd.inf'
+$script:TargetCatName  = 'bc250kmd.cat'
+
+function Get-TargetInfPath([string]$Root) {
+    $name = if ($script:TargetInfName) { $script:TargetInfName } else { 'bc250kmd.inf' }
+    return (Join-Path $Root ("payload\kmd\$name"))
+}
+
+function Get-TargetFirmware($Firmware) {
+    if (-not $Firmware) { return $null }
+    $fid = if ($script:TargetFamilyId) { $script:TargetFamilyId } else { 'cyan-skillfish' }
+    return (Get-FamilyFirmware -Firmware $Firmware -FamilyId $fid)
+}
 $enginePackage=$package
 $engineHere=$here
 $legacyRollback=[bool]$RollbackPackage
@@ -202,6 +217,14 @@ if (-not $DryRun) {
 Write-Host "amdgpu-wddm tester installer$(if ($Plan) { ' - PLAN, nothing will be changed' } elseif ($DryRun) { ' - DRY RUN, nothing will be changed' })" -ForegroundColor White
 Write-Info "package: $package"
 $early = Read-InstallState
+# Classify EFI recovery before setup changes the phase
+# Keep the decision for this run. The next state write must preserve any conflict,
+# even if setup or verification has already advanced the driver phase.
+$efiRecovery = Get-EfiRecoveryState -State $early
+if (-not $efiRecovery.Valid) {
+    Set-StateValue $early 'efi_recovery_inconsistent' $true
+}
+# End of EFI classification
 if ($early -and $early.install_root) { $InstallRoot = $early.install_root }
 Write-Info "install root: $InstallRoot"
 $script:EnginePhaseBefore = $(if ($early) { [string]$early.phase } else { $null })
@@ -255,9 +278,11 @@ function Invoke-Preflight {
     }
 
     $dev = @(Get-Bc250Device)
-    $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue)
-    $bios = @(Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue)
-    $boardText = if ($board.Count -gt 0) { "$($board[0].Manufacturer) $($board[0].Product)".Trim() } else { 'unknown board' }
+    try { $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction Stop) } catch { $board = @() }
+    try { $bios = @(Get-CimInstance Win32_BIOS -ErrorAction Stop) } catch { $bios = @() }
+    $script:EfiBoardDecision = Get-EfiBoardDecision -Devices $dev -Board $board -Bios $bios
+    $boardText = if ($board.Count -eq 1 -and $board[0] -and $board[0].PSObject.Properties['Manufacturer'] -and
+        $board[0].PSObject.Properties['Product']) { "$($board[0].Manufacturer) $($board[0].Product)".Trim() } else { 'unknown board' }
     $script:BoardFeaturesAllowed = $false
     if ($dev.Count -eq 0 -and $DryRun -and $DryRunIgnoreBoard) {
         $script:BoardFeaturesAllowed = $true
@@ -272,6 +297,24 @@ function Invoke-Preflight {
         $script:DeviceService = $svc
         Add-Check 'BC-250 GPU' 'ok' "found ($boardText), current driver service: $(if ($svc) { $svc } else { 'none' })" 'gpu.ok'
         $script:DriverOwner = Read-DeviceDriverOwner -InstanceId $dev[0].DeviceID
+    }
+    # A family can restrict the functions of a confirmed board. Only a dry run can simulate a missing device.
+    $script:BoardFunctions = @()
+    if ($script:BoardFeaturesAllowed) {
+        $id = if ($dev.Count -eq 1) { [string]$dev[0].DeviceID } else { $script:HardwareIdPrefix }
+        $script:BoardFunctions = @((Get-DriverFamilyEntryForDeviceId -DeviceId $id).functions)
+    }
+    $script:TargetFamilyId = 'cyan-skillfish'
+    $script:TargetInfName  = 'bc250kmd.inf'
+    $script:TargetCatName  = 'bc250kmd.cat'
+    $targetDevId = if ($dev.Count -eq 1) { [string]$dev[0].DeviceID } else { $script:HardwareIdPrefix }
+    $targetFam = Get-DriverFamilyInfForDeviceId -DeviceId $targetDevId
+    if ($targetFam) {
+        $script:TargetFamilyId = [string]$targetFam.family_id
+        $script:TargetInfName  = [string]$targetFam.inf_name
+        $script:TargetCatName  = [string]$targetFam.cat_name
+    } elseif ($dev.Count -eq 1) {
+        Add-Check 'BC-250 GPU' 'fail' "detected device '$targetDevId' does not map to a release driver family" 'gpu.family-unknown'
     }
 
     # The detail names the source that decided; a firmware without Secure Boot reads "off (not built into the firmware)".
@@ -322,7 +365,7 @@ function Invoke-Preflight {
     $freeGb = [math]::Round($drive.FreeSpace / 1GB, 1)
     if ($freeGb -lt 2) { Add-Check 'free space' 'fail' "$freeGb GB free on $($env:SystemDrive); 2 GB needed" 'space.low' } else { Add-Check 'free space' 'ok' "$freeGb GB free on $($env:SystemDrive)" 'space.ok' }
 
-    $fw = if ($script:Manifest) { $script:Manifest.firmware } else { $null }
+    $fw = if ($script:Manifest) { Get-TargetFirmware $script:Manifest.firmware } else { $null }
     if (-not $fw) { Add-Check 'GPU firmware' 'fail' 'manifest.json has no firmware list' 'firmware.no-list' }
     elseif ($FirmwareDir) {
         $bad = Test-FirmwareFolder $fw $FirmwareDir
@@ -331,7 +374,7 @@ function Invoke-Preflight {
     } else {
         $h = Test-FirmwareHosts -Firmware $fw
         if ($h.ok.Count) { Add-Check 'GPU firmware' 'ok' ("download from linux-firmware $($fw.commit): $($h.ok -join ', ') reachable" + $(if ($h.bad.Count) { "; not reachable: $($h.bad -join '; ')" } else { '' })) 'firmware.download-ok' }
-        else { Add-Check 'GPU firmware' 'fail' "no download host answers ($($h.bad -join '; ')). The installer downloads the GPU firmware: connect this computer to the internet, or download the 9 files on another computer (INSTALL.md, section 'GPU firmware') and run install.cmd -FirmwareDir <folder>." 'firmware.unreachable' }
+        else { Add-Check 'GPU firmware' 'fail' "no download host answers ($($h.bad -join '; ')). The installer downloads the GPU firmware: connect this computer to the internet, or download the $(@($fw.files).Count) files on another computer (INSTALL.md, section 'GPU firmware') and run install.cmd -FirmwareDir <folder>." 'firmware.unreachable' }
     }
 
     $lab = @(Get-LabInstallPaths)
@@ -339,8 +382,7 @@ function Invoke-Preflight {
         if ($Force) { Add-Check 'existing installation' 'warn' "a development-lab installation ($($lab -join ', ')) is present; -Force given" 'lab-install.forced' }
         else { Add-Check 'existing installation' 'fail' "a development-lab installation ($($lab -join ', ')) is present. The release installer does not change a lab machine." 'lab-install.present' }
     }
-    $st = Read-InstallState
-    $script:state = $st
+    $st = $early
     if ($st) { Add-Check 'installer state' 'ok' "phase $($st.phase) since $($st.updated_utc)" 'state.ok' }
     elseif ($script:DriverOwner -and $script:DriverOwner.state -eq 'ours') { Add-Check 'existing installation' 'warn' 'bc250kmd is already installed without installer state; setup adopts it and rebuilds installer records' 'existing.no-state' }
 
@@ -380,7 +422,7 @@ function Invoke-Preflight {
 # not install, or a driver set that is staged already (the binding check after the restart owns it).
 function Test-DriverSetRank($InstallState) {
     if ($legacyRollback -or -not $script:Device -or $action.action -notin @('install', 'upgrade', 'repair', 'resume')) { return $null }
-    $inf = Join-Path $package 'payload\kmd\bc250kmd.inf'
+    $inf = Get-TargetInfPath $package
     if (-not (Test-Path -LiteralPath $inf -PathType Leaf)) { return $null }
     $sha = Get-Sha256 $inf
     $receipt = $null
@@ -426,7 +468,7 @@ function Initialize-Closure {
     $script:Closure = Get-ClosureDir $packageVersion
     if (Test-SamePath $package $script:Closure) { Write-Info "this run starts from its continuation closure $($script:Closure)" }
     Invoke-Change "stage the continuation closure: every file of this package and $(if ($FirmwareDir) { "the firmware folder $FirmwareDir" } else { 'no firmware folder (downloaded in phase 2)' }) into $($script:Closure), each SHA256 checked there" {
-        [void](Save-ContinuationClosure -PackageRoot $package -Manifest $script:Manifest -FirmwareDir $FirmwareDir -Destination $script:Closure)
+        [void](Save-ContinuationClosure -PackageRoot $package -Manifest $script:Manifest -FirmwareDir $FirmwareDir -Destination $script:Closure -FamilyId $script:TargetFamilyId)
     } | Out-Null
     if ($FirmwareDir -and -not $script:DryRunMode) {
         $script:FirmwareDir = Join-Path $script:Closure 'firmware'
@@ -593,7 +635,7 @@ if ($failed.Count) {
     Exit-Engine -Code 2 -Outcome 'refused' -MessageId 'result.preflight-refused' -Detail (($failed | ForEach-Object { "$($_.check): $($_.detail)" }) -join ' | ')
 }
 
-$state = $script:state
+$state = $early
 if (-not $state) { $state = [pscustomobject]@{ schema = 1; phase = 'new'; created_utc = [DateTime]::UtcNow.ToString('o'); updated_utc = $null } }
 }
 function Save-Phase([string]$Phase) {
@@ -693,6 +735,7 @@ function Invoke-VerifyDiagnostics {
 $script:VerifyComplete = $false
 function Invoke-Verify {
     param([switch]$PreSettings)
+    $script:EfiBoardDecision = Get-EfiBoardDecision -Devices @() -Board @() -Bios @()
     if ($script:VerifyAttempt -gt 1) { Write-Step "Verify (attempt $($script:VerifyAttempt))" }
     $results = New-Object System.Collections.ArrayList
     function Add-Result([string]$Name, [bool]$Ok, [string]$Detail) {
@@ -728,6 +771,8 @@ function Invoke-Verify {
         $n = (Remove-OldCopies -Directory $InstallRoot -Recurse) + (Remove-OldCopies -Directory (Join-Path $env:windir 'System32') -Filter 'bc250umd.dll.old-*') + (Remove-OldCopies -Directory (Join-Path $env:windir 'SysWOW64') -Filter 'bc250umd.dll.old-*')
         if ($n) { Write-Info "removed $n old copies of replaced files" }
     }
+    # Verification after a restart skips Invoke-Preflight. Do not reuse its decision.
+    $script:BoardFunctions = @()
     $dev = @(Get-Bc250Device)
     if ($dev.Count -ne 1) {
         Add-Result 'device' $false 'BC-250 GPU not found'
@@ -738,6 +783,13 @@ function Invoke-Verify {
         return $results
     }
     $id = $dev[0].DeviceID
+    # A verify run after restart skips preflight. Check the current machine again.
+    try { $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction Stop) } catch { $board = @() }
+    try { $bios = @(Get-CimInstance Win32_BIOS -ErrorAction Stop) } catch { $bios = @() }
+    $script:EfiBoardDecision = Get-EfiBoardDecision -Devices $dev -Board $board -Bios $bios
+    if ($script:EfiBoardDecision.Allowed -or $script:EfiBoardDecision.Reason -eq 'disabled') {
+        $script:BoardFunctions = @((Get-DriverFamilyEntryForDeviceId -DeviceId $id).functions)
+    }
     $svc = Get-DeviceServiceName -InstanceId $id
     $pnp = Get-PnpDevice -InstanceId $id
     $owner = Read-DeviceDriverOwner -InstanceId $id
@@ -1112,7 +1164,9 @@ function Invoke-Verify {
             else { Add-Warning 'H.264 encoder' "the registration is not right: $($mftState.detail). $mftWhere. Remedy: run install.cmd -Repair, and send the support report if it stays. The driver itself is not affected." }
         }
     } catch { Add-Info 'H.264 encoder' "not checked: $($_.Exception.Message)" }
-    if ($state -and (($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) -or ($state.PSObject.Properties['tpm_servicer'] -and $state.tpm_servicer))) {
+    if ($script:BoardFunctions -ccontains 'tpm' -and $state -and
+        (($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) -or
+         ($state.PSObject.Properties['tpm_servicer'] -and $state.tpm_servicer))) {
         if ($PreSettings) {
             Add-Info 'TPM servicer' 'skipped: installation stopped before the settings/finish stages because the driver did not start'
         } else {
@@ -1222,20 +1276,29 @@ if ($script:VerifyOnly) {
         $why = Write-RunningReleaseWitness -InstallRoot $InstallRoot -RecordedBy 'verify' -Boot (Get-BootIdentity) -StatePath $script:StatePath -LockHeld
         if ($why) { Write-Log "   running-release witness not written: $why" } else { Write-Log "   running-release witness written: $($script:WitnessPath)" }
         Write-EngineEvent 'witness' ([ordered]@{ written = (-not $why); reason = $why })
-        if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
+        # Verify the pending EFI action
+        if ($efiRecovery.Valid -and $efiRecovery.HasStage) {
             Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$state.efi_stage.media_route })
         }
-        if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and $state.efi_stage.boot_entry_pending) {
-            if ([string]$state.efi_stage.media_route -eq 'mbr-usb') {
-                Set-StateValue $state.efi_stage 'boot_entry_pending' $false
-                Save-InstallState $state
+        if (-not $efiRecovery.Valid) {
+            Write-Warn2 $efiRecovery.Warning
+        } elseif ($efiRecovery.Action -eq 'rollback') {
+            Write-Warn2 'EFI removal is pending. Run setup again on the original ASRock BC-250. The boot entry was not promoted.'
+        } elseif ($efiRecovery.HasStage -and $state.efi_stage.boot_entry_pending) {
+            if (-not $script:EfiBoardDecision.Allowed) {
+                Write-Warn2 $script:EfiBoardDecision.Warning
+                if ($state.efi_stage.media_route -ne 'mbr-usb' -and -not $efiRecovery.Action) {
+                    Set-StateValue $state 'efi_deferred' 'promote'
+                    Save-InstallState $state
+                }
             } else {
                 try {
                     $promo = Invoke-EfiStageConfirmAndPromote -DryRun $false
-                    if ($promo.Ok) {
+                    if ($promo -and $promo.Ok -is [bool] -and $promo.Ok) {
                         Write-Info "EFI stage: confirmed through TPM servicer witness; firmware boot entry $($promo.StageGuid) promoted to permanent"
                         Set-StateValue $state.efi_stage 'boot_entry_pending' $false
                         Set-StateValue $state.efi_stage 'boot_entry_permanent' $true
+                        Set-StateValue $state 'efi_deferred' $null
                         Save-InstallState $state
                     } else {
                         Write-Warn2 "EFI stage: one-time boot entry not promoted to permanent ($($promo.Refusal))"
@@ -1243,6 +1306,7 @@ if ($script:VerifyOnly) {
                 } catch { Write-Warn2 "EFI stage confirmation failed: $($_.Exception.Message)" }
             }
         }
+        # End of EFI verification
     }
     if ($bad.Count) {
         Write-Host "Verification: $($bad.Count) check(s) failed. See INSTALL.md, section 'If something fails'." -ForegroundColor Red
@@ -1305,18 +1369,63 @@ $consents = @()
 $script:EfiStagePayload = $null
 $script:HasFullCksKit = $false
 $script:EfiStageSelected = $false
+$script:EfiStagePhase2 = $false
+$script:ResetWarningShown = $false
+$script:EfiStagePlan = [pscustomobject]@{ selected = $false; stage_in_phase2 = $false; cks_code52 = $false; requires_reset_warning = $false; reason = 'not-evaluated' }
 $script:EfiDiskChoices = @()
 $script:EfiSelectedDisk = $EfiTargetDisk
 $script:EfiStageProbeEspRoot = ''
+# EFI status uses the TPM witness to identify the target volume. Check both
+# functions before discovery or a takeover that can revert a pending stage.
+$canStageEfi = $script:BoardFunctions -ccontains 'efi-stage' -and $script:BoardFunctions -ccontains 'tpm'
 try {
-    if ($script:BoardFeaturesAllowed) {
+    if (-not $efiRecovery.Valid) {
+        Write-Warn2 $efiRecovery.Warning
+    } elseif ($efiRecovery.Action) {
+        Write-Info "EFI recovery pending ($($efiRecovery.Action)). Do not replace the stage."
+    } elseif ($canStageEfi) {
         $script:EfiStagePayload = Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest
         if ($script:EfiStagePayload) {
             $script:HasFullCksKit = [bool]($script:EfiStagePayload.PkEslPath -and $script:EfiStagePayload.KekEslPath -and
                 $script:EfiStagePayload.DbEslPath -and $script:EfiStagePayload.DbxEslPath -and $script:EfiStagePayload.CksPolicyPath)
         }
-        $efiDefaultOn = ($script:HasFullCksKit -and -not $NoEfiStage -and -not $SkipEfiStage)
-        $script:EfiStageSelected = [bool](($EfiStage -or $EnableEfiStageBoot -or $efiDefaultOn) -and -not $NoEfiStage -and -not $SkipEfiStage)
+        $hasPriorEfiStage = $false
+        if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
+            $es0 = $state.efi_stage
+            $hasPriorEfiStage = if ($es0 -is [Collections.IDictionary]) {
+                [bool](($es0.Contains('boot_entry_permanent') -and $es0['boot_entry_permanent']) -or
+                       ($es0.Contains('cks_policy_staged') -and $es0['cks_policy_staged']))
+            } else {
+                [bool](($es0.PSObject.Properties['boot_entry_permanent'] -and $es0.boot_entry_permanent) -or
+                       ($es0.PSObject.Properties['cks_policy_staged'] -and $es0.cks_policy_staged))
+            }
+        }
+        $deviceProblemCode = 0
+        $discDev = Get-Variable -Scope Script -Name Device -ValueOnly -ErrorAction SilentlyContinue
+        $discSvc = [string](Get-Variable -Scope Script -Name DeviceService -ValueOnly -ErrorAction SilentlyContinue)
+        $discExpectedSvc = [string](Get-Variable -Scope Script -Name ServiceName -ValueOnly -ErrorAction SilentlyContinue)
+        if ($discDev -and $discExpectedSvc -and $discSvc -eq $discExpectedSvc -and
+            $discDev.PSObject.Properties['ConfigManagerErrorCode'] -and $null -ne $discDev.ConfigManagerErrorCode) {
+            $deviceProblemCode = [int]$discDev.ConfigManagerErrorCode
+        }
+        $script:EfiStagePlan = Resolve-EfiStagePlan `
+            -Action ([string]$action.action) `
+            -Phase ([string]$state.phase) `
+            -KernelTrustRoute ([string]$script:KernelTrust.route) `
+            -DeviceProblemCode $deviceProblemCode `
+            -TestSigningActive ([bool]$script:TestSigningActive) `
+            -TestSigningConfigured ([bool]$script:TestSigningConfigured) `
+            -HasPriorEfiStage $hasPriorEfiStage `
+            -HasFullCksKit ([bool]$script:HasFullCksKit) `
+            -HasEfiPayload ([bool]($null -ne $script:EfiStagePayload)) `
+            -EfiStage ([bool]$EfiStage) `
+            -EnableEfiStageBoot ([bool]$EnableEfiStageBoot) `
+            -InstallCksPolicy ([bool]$InstallCksPolicy) `
+            -EnrollSecureBootKeys ([bool]$EnrollSecureBootKeys) `
+            -NoEfiStage ([bool]$NoEfiStage) `
+            -SkipEfiStage ([bool]$SkipEfiStage)
+        $script:EfiStageSelected = [bool]$script:EfiStagePlan.selected
+        $script:EfiStagePhase2 = [bool]$script:EfiStagePlan.stage_in_phase2
         if ($script:EfiStagePayload) {
             $probeStatus = Get-EfiStageStatus -TargetDisk $EfiTargetDisk
             if ($probeStatus -and $probeStatus.esp) {
@@ -1341,13 +1450,13 @@ try {
             }
         }
     } else {
-        Write-Log '   EFI stage discovery skipped: board features require positive BC-250 board identification'
+        Write-Log '   EFI stage discovery skipped: the board identity or family does not allow EFI staging'
     }
 } catch { Write-Log "   EFI stage discovery skipped: $($_.Exception.Message)" }
 $restarts = 0
 if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
     $restarts = 2 # driver-set activation, then configuration
-    $planInf = Join-Path $package 'payload\kmd\bc250kmd.inf'
+    $planInf = Get-TargetInfPath $package
     if ((Test-Path -LiteralPath $planInf) -and
         (Get-DriverSetAction $state.driver_set (Get-Sha256 $planInf) ([string](Get-BootIdentity).boot_id)) -eq 'verify-binding') {
         $restarts = 1 # this driver set has already crossed its shutdown boundary
@@ -1371,10 +1480,10 @@ $notes = @(Get-ChildItem -LiteralPath $package -File -Filter 'RELEASE-NOTES*.md'
 # only when it verifies (G-RB, Ph 3).
 $compat = $null
 if ($action.action -ne 'verify' -and $script:Manifest) {
-    try { $cv = Test-CompatibilityRecord -PackageRoot $package -CheckedManifest $script:Manifest; $compat = [ordered]@{ ok = $cv.ok; reasons = @($cv.reasons) }; if (-not $cv.ok) { Write-Log "   compatibility record: $($cv.detail)" } } catch { Write-Log "   compatibility record: $($_.Exception.Message)" }
+    try { $cv = Test-CompatibilityRecord -PackageRoot $package -CheckedManifest $script:Manifest -FamilyId $script:TargetFamilyId; $compat = [ordered]@{ ok = $cv.ok; reasons = @($cv.reasons) }; if (-not $cv.ok) { Write-Log "   compatibility record: $($cv.detail)" } } catch { Write-Log "   compatibility record: $($_.Exception.Message)" }
 }
 if($legacyRollback) {
-    $script:RollbackTarget=Get-LegacyRollbackTarget -PackageRoot $package -FirmwareDir $FirmwareDir
+    $script:RollbackTarget=Get-LegacyRollbackTarget -PackageRoot $package -FirmwareDir $FirmwareDir -FamilyId $script:TargetFamilyId
     $refusal = if ($early) { Get-LegacyRollbackStateRefusal $early } else { Get-LegacyRollbackStateRefusal ([pscustomobject]@{}) }
     if (-not $refusal -and -not $script:DryRunMode) { $refusal = Get-LegacyRollbackOwnerRefusal $script:DriverOwner $early }
     if ($refusal) { throw $refusal }
@@ -1383,7 +1492,8 @@ Write-EngineEvent 'decision' ([ordered]@{ action = $action.action; message = $ac
     consents = @($consents); consents_given = [ordered]@{ test_signing = [bool]$AcceptTestSigning; bitlocker = $BitLocker }; restarts = $restarts
     firmware_source = $firmwareSource; firmware_dir = $FirmwareDir; notes = @($notes); secure_boot = $script:SecureBoot; bitlocker = $script:BitLockerState
     compatibility = $compat; system_tuning = [bool]$ApplySystemTuning; driver_owner = (Get-DriverOwnerKey $script:DriverOwner)
-    efi_stage = [bool]$script:EfiStageSelected; efi_disks = @($script:EfiDiskChoices); efi_selected_disk = [int]$script:EfiSelectedDisk
+    efi_stage = [bool]$script:EfiStageSelected; efi_cks_code52 = [bool]$script:EfiStagePlan.cks_code52; efi_requires_reset_warning = [bool]$script:EfiStagePlan.requires_reset_warning
+    efi_route_reason = [string]$script:EfiStagePlan.reason; efi_disks = @($script:EfiDiskChoices); efi_selected_disk = [int]$script:EfiSelectedDisk
     # The two shortcut answers this run would act on (the command line, or the answer an earlier run of the same
     # install saved). The setup window opens its two boxes on them, so the run after a restart and a repair run
     # state the answer the tester gave, not the default (interfaces-setup.md A2).
@@ -1435,16 +1545,27 @@ $script:EngineConsents = @($consents)
 if ($Plan) {
     Write-Host ''
     Write-Host "Plan: $($action.action); restarts: $restarts; firmware: $firmwareSource. Nothing was changed." -ForegroundColor Green
-    if ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and $script:KernelTrust.route -eq 'custom-kernel-signers') {
-        Write-Host '      Windows test mode stays off: the signed Code Integrity policy of this PC lets Windows load the driver.' -ForegroundColor White
-    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and $script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
-        Write-Host '      Nagi EFI starts before Windows to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores. Windows test mode stays off.' -ForegroundColor White
-        Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
-    } elseif ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $state.phase -in @('new', 'recovered-for-uninstall') -and -not $script:TestSigningActive) {
-        # What the install changes about the way Windows starts, as information: the console says the same as the
-        # setup window's plan screen, and neither asks for an answer.
-        Write-Host '      Windows test mode is turned on, and "Test Mode" then shows on the desktop. Uninstall turns it off again.' -ForegroundColor White
-        Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
+    if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) {
+        if ($script:KernelTrust.route -eq 'custom-kernel-signers') {
+            if ($script:EfiStagePlan -and ($script:EfiStagePlan.cks_code52 -or $script:EfiStagePlan.requires_reset_warning)) {
+                Write-Host '      WARNING: Custom Kernel Signers is active, but the driver is blocked with Code 52. On an existing Windows installation, run "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode (or disable Nagi EFI and turn Secure Boot off to return to Test Mode).' -ForegroundColor Yellow
+            } else {
+                Write-Host '      Windows test mode stays off: the signed Code Integrity policy of this PC lets Windows load the driver.' -ForegroundColor White
+            }
+        } elseif ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload) {
+            Write-Host '      Nagi EFI starts before Windows to enable TPM 2.0, Secure Boot, IOMMU, and full CPU cores. Windows test mode stays off.' -ForegroundColor White
+            if ($script:EfiStagePlan -and ($script:EfiStagePlan.cks_code52 -or $script:EfiStagePlan.requires_reset_warning)) {
+                Write-Host '      WARNING: on an existing Windows installation, switching to Nagi EFI + Custom Kernel Signers requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode.' -ForegroundColor Yellow
+            }
+            Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
+        } elseif ($script:TestSigningActive) {
+            Write-Host '      Windows test mode stays on: Nagi EFI and the Code Integrity policy are not staged.' -ForegroundColor White
+        } elseif ($state.phase -in @('new', 'recovered-for-uninstall')) {
+            # What the install changes about the way Windows starts, as information: the console says the same as the
+            # setup window's plan screen, and neither asks for an answer.
+            Write-Host '      Windows test mode is turned on, and "Test Mode" then shows on the desktop. Uninstall turns it off again.' -ForegroundColor White
+            Write-Host ('      ' + (Get-BitLockerPlan -State $script:BitLockerState -Requested $BitLocker -Restarts $restarts).message) -ForegroundColor White
+        }
     }
     # Smart App Control on or in evaluation: the run turns it off (Invoke-SmartAppControlOff), and the plan says so.
     if ($action.action -in @('install', 'upgrade', 'repair', 'resume') -and $script:SacState -in @('on', 'evaluation')) {
@@ -1560,11 +1681,32 @@ function Invoke-SmartAppControlOff {
     $script:EngineFailedChecks = @('smartappcontrol.not-off')
     Exit-Engine -Code 2 -Outcome 'refused' -MessageId 'result.preflight-refused' -Detail "Smart App Control: the change to off did not hold ($($off.detail)). Turn it off by hand: $($script:SacSteps)."
 }
+function Write-EfiResetWarningOnce {
+    if ([bool](Get-Variable -Scope Script -Name ResetWarningShown -ValueOnly -ErrorAction SilentlyContinue)) { return }
+    $efiPlan = Get-Variable -Scope Script -Name EfiStagePlan -ValueOnly -ErrorAction SilentlyContinue
+    if (-not $efiPlan) { return }
+    $isCks52 = ($efiPlan.PSObject.Properties['cks_code52'] -and [bool]$efiPlan.cks_code52)
+    $needsWarn = ($efiPlan.PSObject.Properties['requires_reset_warning'] -and [bool]$efiPlan.requires_reset_warning)
+    if (-not ($needsWarn -or $isCks52)) { return }
+    if ($isCks52) {
+        Write-Warn2 'Custom Kernel Signers is active, but the driver is blocked with Code 52. On an existing Windows installation, run "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode (or disable Nagi EFI and turn Secure Boot off to return to Test Mode).'
+    } else {
+        Write-Warn2 'Nagi EFI + Custom Kernel Signers on an existing Windows installation requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode.'
+    }
+    $script:ResetWarningShown = $true
+}
+if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) { Write-EfiResetWarningOnce }
 if ($action.action -in @('install', 'upgrade', 'repair', 'resume')) { Invoke-SmartAppControlOff }
 
 $efiCksTakeover = $false
 switch ($action.action) {
-    'already' { Write-Host $action.message -ForegroundColor White; Exit-Engine -Code 0 -Outcome 'already' -MessageId 'result.already' }
+    'already' {
+        if ($efiRecovery.Action -ne 'rollback') {
+            if ($efiRecovery.Action -eq 'promote') { Write-Info 'Run verify.cmd on the original ASRock BC-250 to confirm the pending EFI stage.' }
+            Write-Host $action.message -ForegroundColor White
+            Exit-Engine -Code 0 -Outcome 'already' -MessageId 'result.already'
+        }
+    }
     'verify' { Write-Host "[dry run] $packageVersion is installed and waits for its restart: a real run verifies it (verify.cmd)." -ForegroundColor DarkYellow; Exit-Engine -Code 0 -Outcome 'completed' -MessageId 'result.dry-run-verify' }
     { $_ -in @('upgrade', 'repair') } {
         # Phase 2 again over the installed release: unchanged files are kept, the rest replaced, registry values,
@@ -1627,19 +1769,37 @@ if ($state.phase -eq 'efi-revert-pending') {
 }
 
 $revertedPendingEfiStage = $false
-$abandonPendingEfiCks = ($state.phase -eq 'efi-cks-pending') -and (
+$pendingCks = $state.phase -eq 'efi-cks-pending'
+$abandonPendingEfiCks = $efiRecovery.Action -eq 'rollback' -or ($pendingCks -and -not $efiRecovery.Action -and (
     [bool]$NoEfiStage -or
     ($efiCksTakeover -and -not ($script:EfiStageSelected -and $script:HasFullCksKit -and $script:EfiStagePayload))
-)
-if ($abandonPendingEfiCks) {
-    $abandonWhy = $(if ([bool]$NoEfiStage) { '-NoEfiStage requested' } else { 'takeover package does not stage EFI+CKS' })
-    Write-Info "EFI stage: $abandonWhy while in efi-cks-pending; resetting Phase 1 to test-signing path"
-    if ($state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
-        $revertDisk = -1
-        if ($state.efi_stage -is [Collections.IDictionary] -and $state.efi_stage.Contains('disk_number') -and $null -ne $state.efi_stage['disk_number']) {
-            try { $revertDisk = [int]$state.efi_stage['disk_number'] } catch { $revertDisk = -1 }
-        } elseif ($state.efi_stage.PSObject.Properties['disk_number'] -and $null -ne $state.efi_stage.disk_number) {
-            try { $revertDisk = [int]$state.efi_stage.disk_number } catch { $revertDisk = -1 }
+))
+if (-not $efiRecovery.Valid) {
+    Write-Warn2 $efiRecovery.Warning
+    $script:EfiStageSelected = $false
+    $script:EfiStagePhase2 = $false
+    if ($pendingCks) { Save-Phase 'new' }
+} elseif (($pendingCks -or $efiRecovery.Action) -and -not $script:EfiBoardDecision.Allowed) {
+    Write-Warn2 $script:EfiBoardDecision.Warning
+    if (-not $efiRecovery.Action) {
+        if ($abandonPendingEfiCks) { Set-StateValue $state 'efi_deferred' 'rollback' }
+        elseif ($state.efi_stage.boot_entry_pending -and $state.efi_stage.media_route -ne 'mbr-usb') {
+            Set-StateValue $state 'efi_deferred' 'promote'
+        }
+    }
+    $script:EfiStageSelected = $false
+    $script:EfiStagePhase2 = $false
+    if ($pendingCks) { Save-Phase 'new' }
+} elseif ($abandonPendingEfiCks) {
+    $abandonWhy = $(if ($efiRecovery.Action) { 'deferred removal' } elseif ([bool]$NoEfiStage) { '-NoEfiStage requested' } else { 'takeover package does not stage EFI+CKS' })
+    Write-Info "EFI stage: $abandonWhy"
+    if ($efiRecovery.HasStage) {
+        $revertDisk = [int]$state.efi_stage.disk_number
+        # A retry must use the recorded disk and the same operation, even if a
+        # restart interrupts cleanup after it starts but before the next save.
+        if (-not $script:DryRunMode -and $efiRecovery.Action -ne 'rollback') {
+            Set-StateValue $state 'efi_deferred' 'rollback'
+            Save-InstallState $state
         }
         $revRes = $null
         $revErr = $null
@@ -1656,30 +1816,39 @@ if ($abandonPendingEfiCks) {
         } catch {
             $revErr = $_.Exception.Message
         }
-        if ($revErr -or -not $revRes -or -not $revRes.ok) {
+        if ($revErr -or -not $revRes -or $revRes.ok -isnot [bool] -or -not $revRes.ok) {
             $whyRev = $(if ($revErr) { $revErr } elseif ($revRes -and $revRes.refusal) { [string]$revRes.refusal } else { 'EFI stage revert did not succeed' })
             Write-Fail "EFI stage revert failed while abandoning efi-cks-pending: $whyRev"
             Exit-Engine -Code 5 -Outcome 'failed' -MessageId 'result.efi-stage-failed' -Detail $whyRev
         }
-        Set-StateValue $state 'efi_stage' $null
+        if (-not $script:DryRunMode) {
+            Set-StateValue $state 'efi_stage' $null
+            Set-StateValue $state 'efi_deferred' $null
+            if (-not $pendingCks) { Save-InstallState $state }
+        }
     }
-    $revertedPendingEfiStage = $true
+    $revertedPendingEfiStage = $pendingCks
     $NoEfiStage = [switch]$true
     $EfiStage = [switch]$false
     $script:EfiStageSelected = $false
-    if ($null -ne $installInputs) {
+    $script:EfiStagePhase2 = $false
+    if ($pendingCks -and $null -ne $installInputs) {
         $nextSwitches = @(@($installInputs.switches) | Where-Object { $_ -ne 'EfiStage' })
         if ($nextSwitches -notcontains 'NoEfiStage') { $nextSwitches += 'NoEfiStage' }
         $installInputs.switches = $nextSwitches
         Save-InstallInputs $state $installInputs
     }
-    Save-Phase 'new'
+    if ($pendingCks) { Save-Phase 'new' }
 } elseif ($state.phase -eq 'efi-cks-pending' -and $efiCksTakeover) {
     Save-Phase 'new'
 }
 
 # A person who starts setup has seen whose driver it replaces. A run after a restart replaces only that one
 # (Get-DriverOwnerCheck), until a person answers again on the plan screen.
+if ($action.action -eq 'already') {
+    Write-Host $action.message -ForegroundColor White
+    Exit-Engine -Code 0 -Outcome 'already' -MessageId 'result.already'
+}
 if ($SeenDriverOwner -or -not $LogonContinuation) { Set-StateValue $state 'accepted_driver_owner' (Get-DriverOwnerKey $script:DriverOwner) }
 if ($state.phase -in @('new', 'recovered-for-uninstall')) {
     Enter-Stage 'test-signing' 'Phase 1: save state, restore point, kernel trust'
@@ -1736,11 +1905,17 @@ if ($state.phase -in @('new', 'recovered-for-uninstall')) {
             # directly into Secure Boot + CKS with Windows test signing OFF.
             Write-Host ''
             Write-Host '   Setting up Nagi EFI with TPM 2.0, Secure Boot, IOMMU and Custom Kernel Signers (no Windows Test Mode).' -ForegroundColor White
-            Write-Host '   Note: on an existing Windows installation, Custom Kernel Signers requires "Reset this PC" or a fresh Nagi USB install before Windows trusts the driver without Test Mode.' -ForegroundColor Yellow
+            $p1ResetShown = [bool](Get-Variable -Scope Script -Name ResetWarningShown -ValueOnly -ErrorAction SilentlyContinue)
+            $p1EfiPlan = Get-Variable -Scope Script -Name EfiStagePlan -ValueOnly -ErrorAction SilentlyContinue
+            if (-not $p1ResetShown -and $p1EfiPlan -and (($p1EfiPlan.PSObject.Properties['requires_reset_warning'] -and [bool]$p1EfiPlan.requires_reset_warning) -or ($p1EfiPlan.PSObject.Properties['cks_code52'] -and [bool]$p1EfiPlan.cks_code52))) {
+                Write-Warn2 'Nagi EFI + Custom Kernel Signers on an existing Windows installation requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode.'
+                $script:ResetWarningShown = $true
+            }
             $resolvedSbMode = if ($EfiSbMode) { $EfiSbMode } else { 'enforce' }
             $resolvedSbWindows = Resolve-EfiSbWindowsValue -ExplicitSbWindows $EfiSbWindows -EfiEnableBoot $true `
                 -HasFullSbKit $true -SecureBoot ([string]$script:SecureBoot) -State $state -EspRoot $script:EfiStageProbeEspRoot
-            $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
+            $efiOpts = New-EfiStageOptions -CoreUnlock ($script:BoardFunctions -ccontains 'cores' -and -not [bool]$DisableCoreUnlock) `
+                -PreOsTpm ($script:BoardFunctions -ccontains 'tpm' -and -not [bool]$DisablePreOsTpm) `
                 -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
             $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
             Initialize-Closure
@@ -1878,8 +2053,8 @@ Enter-Stage 'firmware' 'GPU firmware'
 # The firmware comes first: every install downloads it again (or takes it from -FirmwareDir) into a staging folder and
 # checks each SHA256 before phase 2 changes anything, so a failed download leaves the computer and the phase as they
 # were.
-$fw = $script:Manifest.firmware
-$driverStoreFirmware = Test-DriverStoreFirmware $fw
+$fw = Get-TargetFirmware $script:Manifest.firmware
+$driverStoreFirmware = Test-DriverStoreFirmware -Firmware $script:Manifest.firmware -FamilyId $script:TargetFamilyId
 $driverStoreUmd = Test-DriverStoreUmdPackage $script:Manifest
 $fwStaging = Join-Path $script:StateDir 'firmware-staging'
 $fwFrom = $(if ($FirmwareDir) { "from $FirmwareDir" } else { "from linux-firmware $($fw.commit)" })
@@ -1894,7 +2069,8 @@ $fwStaged = Invoke-Change "get the $(@($fw.files).Count) GPU firmware files $fwF
 }
 $hydrated = $null
 if ($driverStoreFirmware -and -not $script:DryRunMode) {
-    $hydrated = New-HydratedDriverPackage -Manifest $script:Manifest -PackageRoot $package -FirmwareDir $fwStaging -Parent $script:StateDir
+    $hydrated = New-HydratedDriverPackage -Manifest $script:Manifest -PackageRoot $package -FirmwareDir $fwStaging -Parent $script:StateDir `
+        -FamilyId $script:TargetFamilyId -InfName $script:TargetInfName -CatName $script:TargetCatName
 }
 try {
 # The closure before the driver package, which can end this run in a restart (driver-pending-restart).
@@ -1940,11 +2116,11 @@ Invoke-Change "add the release test certificate $($cert.Thumbprint) to LocalMach
 
 # Files. Each payload directory goes to the same name under the install root; wow64 holds the x86 builds (BD-064).
 # One decision, in one tested function (Get-InstallPayloadDirs, BD-183): a one-element list must stay a list.
-$hasTpmPayload = ($script:BoardFeaturesAllowed -and (Test-TpmServicerPayload -PackageRoot $package))
+$hasTpmPayload = ($script:BoardFunctions -ccontains 'tpm' -and (Test-TpmServicerPayload -PackageRoot $package))
 $dirs = Get-InstallPayloadDirs -DriverStoreUmd $driverStoreUmd `
     -HasSystemTuning (Test-Path -LiteralPath (Join-Path $package 'payload\system-tuning')) `
     -HasControl (-not $NoControlApp -and (Test-Path -LiteralPath (Join-Path $package 'payload\control'))) `
-    -HasEfi ($script:BoardFeaturesAllowed -and (Test-Path -LiteralPath (Join-Path $package 'payload\efi'))) `
+    -HasEfi ($canStageEfi -and (Test-Path -LiteralPath (Join-Path $package 'payload\efi'))) `
     -HasTpm $hasTpmPayload
 # The H.264 encoder Media Foundation transform (M15.11, driver/umd/mft-h264/INSTALL.md): the release decides whether
 # it is installed at all (manifest.json "mft_h264"). The decision is taken here, before the first change of this
@@ -2163,7 +2339,7 @@ if($legacyRollback){$stateWorker=$script:RollbackWorker}
 # install from staging forever; a different, known boot permits the exact image checks below (BD-150).
 # No Reboot directive, live GPU rebind, or DWM restart. The KMD's session markers (BD-059) remain under its
 # ownership.
-$infFile = Join-Path $package 'payload\kmd\bc250kmd.inf'
+$infFile = Get-TargetInfPath $package
 # Observations around the driver package, in the log and in the state (dwm_observations, the last 12 of every run of
 # this install): the session's DWM instances (process ID and creation time) before it, right after it and at the end
 # of phase 2, with the boot they were made in. The device's own outcome after it is a separate field: a device-loss
@@ -2217,8 +2393,8 @@ if ($driverSetAction -eq 'stage' -or $script:DryRunMode) {
         $stageInf = $infFile
         if ($driverStoreFirmware) {
             if (-not $hydrated) { throw 'firmware package was not hydrated' }
-            Assert-DriverCatalogSigner -Directory $hydrated.DirectoryPath -Certificate $cer
-            $stageInf = Join-Path $hydrated.DirectoryPath 'bc250kmd.inf'
+            Assert-DriverCatalogSigner -Directory $hydrated.DirectoryPath -Certificate $cer -CatName $script:TargetCatName
+            $stageInf = Join-Path $hydrated.DirectoryPath $script:TargetInfName
         }
         $o = Invoke-DriverSetStage -InfFile $stageInf
         Set-StateValue $state 'driver_set' ([pscustomobject]@{ method = $o.method; inf_sha256 = $driverSetSha
@@ -2903,7 +3079,7 @@ Enter-Stage 'finish' 'Finish'
 # neither the downloaded folder nor the network.
 Invoke-Change "keep $($script:Closure) as the active repair set (with the installed firmware), the one before it as the previous set, remove older sets" {
     $repairFirmware = if ($driverStoreFirmware) { Join-Path $script:Closure 'firmware' } else { $script:FirmwareInstallDir }
-    [void](Complete-RepairSet -Manifest $script:Manifest -Closure $script:Closure -FirmwareFiles @(@($fw.files) | ForEach-Object { Join-Path $repairFirmware $_.name }))
+    [void](Complete-RepairSet -Manifest $script:Manifest -Closure $script:Closure -FirmwareFiles @(@($fw.files) | ForEach-Object { Join-Path $repairFirmware $_.name }) -FamilyId $script:TargetFamilyId)
 } | Out-Null
 # BD-089: our older driver packages in the store. Every release adds one bc250kmd.inf package, Windows binds the newest
 # one, and until this release every older one stayed. Kept: the package the GPU is bound to now, and the package of the
@@ -2945,7 +3121,7 @@ try {
     }
 } catch { Write-Warn2 "the temporary files of earlier versions were not removed ($($_.Exception.Message)); this changes nothing of this installation" }
 Invoke-SelectedSystemTuning -Selected ([bool]$ApplySystemTuning) -Action ApplyRecommended -PackageRoot $package
-if ($hasTpmPayload -and $script:BoardFeaturesAllowed) {
+if ($hasTpmPayload -and $script:BoardFunctions -ccontains 'tpm') {
     $tpmInstallDesc = "install Windows TPM 2.0 runtime servicer ($InstallRoot\tpm\driver\tpmserv.inf and Bc250TpmCore service)"
     $tpmRes = $null
     if ($script:DryRunMode) {
@@ -2974,7 +3150,7 @@ if ($hasTpmPayload -and $script:BoardFeaturesAllowed) {
         Write-Warn2 "TPM servicer installation did not complete: $($tpmRes.refusal). The GPU driver installation is not affected."
     }
 }
-$prevEfiStage = if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) { $state.efi_stage } else { $null }
+$prevEfiStage = if ($efiRecovery.Valid -and -not $efiRecovery.Action -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) { $state.efi_stage } else { $null }
 $prevEfiPerm = if ($prevEfiStage -is [Collections.IDictionary]) {
     $prevEfiStage.Contains('boot_entry_permanent') -and [bool]$prevEfiStage['boot_entry_permanent']
 } elseif ($prevEfiStage) {
@@ -2988,7 +3164,10 @@ $prevEfiGuid = if ($prevEfiStage -is [Collections.IDictionary]) {
 } else { $null }
 $phase2EfiRes = $null
 $phase2SbWindows = ''
-if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
+if ($canStageEfi -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage -and -not $script:EfiStagePhase2) {
+    Write-Info "EFI stage: skipped ($($script:EfiStagePlan.reason)); current Windows boot trust route stays unchanged"
+}
+if ($canStageEfi -and $script:EfiStagePhase2 -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
     $efiPayload = $(if ($script:EfiStagePayload) { $script:EfiStagePayload } else { Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest })
     $alreadyStagedInPhase1 = (-not $Repair -and $efiPayload -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
         [string]$state.efi_stage.version -eq [string]$efiPayload.Version -and [bool]$state.efi_stage.cks_policy_staged -and
@@ -2998,6 +3177,16 @@ if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -
         Write-Info "EFI stage: already staged ($($state.efi_stage.media_route) disk $($state.efi_stage.disk_number), $cksNote)"
         Write-EngineEvent 'efi-stage' ([ordered]@{ staged = $true; media_route = [string]$state.efi_stage.media_route })
     } elseif ($efiPayload) {
+        $p2ResetShown = [bool](Get-Variable -Scope Script -Name ResetWarningShown -ValueOnly -ErrorAction SilentlyContinue)
+        $p2EfiPlan = Get-Variable -Scope Script -Name EfiStagePlan -ValueOnly -ErrorAction SilentlyContinue
+        if (-not $p2ResetShown -and $p2EfiPlan -and (($p2EfiPlan.PSObject.Properties['requires_reset_warning'] -and [bool]$p2EfiPlan.requires_reset_warning) -or ($p2EfiPlan.PSObject.Properties['cks_code52'] -and [bool]$p2EfiPlan.cks_code52))) {
+            if ($p2EfiPlan.PSObject.Properties['cks_code52'] -and [bool]$p2EfiPlan.cks_code52) {
+                Write-Warn2 'Custom Kernel Signers is active, but the driver is blocked with Code 52. On an existing Windows installation, run "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode (or disable Nagi EFI and turn Secure Boot off to return to Test Mode).'
+            } else {
+                Write-Warn2 'Nagi EFI + Custom Kernel Signers on an existing Windows installation requires "Reset this PC" or a fresh install from Nagi Windows 11 USB before Windows trusts the driver without Test Mode.'
+            }
+            $script:ResetWarningShown = $true
+        }
         $efiEnableBoot = [bool]($EnableEfiStageBoot -or $EfiStage -or $script:EfiStageSelected)
         $efiInstallCks = [bool]($InstallCksPolicy -or ($efiEnableBoot -and $efiPayload.CksPolicyPath))
         $hasFullSbKit = [bool]($efiPayload.PkEslPath -and $efiPayload.KekEslPath -and $efiPayload.DbEslPath -and $efiPayload.DbxEslPath)
@@ -3014,7 +3203,8 @@ if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -
         $resolvedSbWindows = Resolve-EfiSbWindowsValue -ExplicitSbWindows $EfiSbWindows -EfiEnableBoot $efiEnableBoot `
             -HasFullSbKit $hasFullSbKit -SecureBoot ([string]$script:SecureBoot) -State $state -EspRoot $phase2EspRoot
         $phase2SbWindows = [string]$resolvedSbWindows
-        $efiOpts = New-EfiStageOptions -CoreUnlock (-not [bool]$DisableCoreUnlock) -PreOsTpm (-not [bool]$DisablePreOsTpm) `
+        $efiOpts = New-EfiStageOptions -CoreUnlock ($script:BoardFunctions -ccontains 'cores' -and -not [bool]$DisableCoreUnlock) `
+            -PreOsTpm ($script:BoardFunctions -ccontains 'tpm' -and -not [bool]$DisablePreOsTpm) `
             -Iommu (-not [bool]$DisableIommu) -SbMode $resolvedSbMode -SbWindows $resolvedSbWindows
         $efiKeys = Get-EfiSecureBootKeyPayloads -KeysDir $EfiKeysDir
         $efiDesc = "manage EFI stage bc250-stage.efi on ESP (Layer 1 files; boot entry=$efiEnableBoot, cks=$efiInstallCks, disk=$EfiTargetDisk, keys=$([bool]$EnrollSecureBootKeys))"
@@ -3079,7 +3269,7 @@ if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -
 }
 # Auto-repair on upgrade from 39v3: if an existing EFI stage entry is not yet permanent, mark it pending so
 # Phase 3 Verify (Invoke-EfiStageConfirmAndPromote) promotes it automatically once tpmserv + Bc250TpmCore run.
-if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
+if ($efiRecovery.Valid -and -not $efiRecovery.Action -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
     $efiSt = $state.efi_stage
     $efiStRoute = if ($efiSt -is [Collections.IDictionary]) {
         if ($efiSt.Contains('media_route')) { [string]$efiSt['media_route'] } else { '' }
@@ -3091,7 +3281,7 @@ if ($state -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage) {
     } else {
         $efiSt.PSObject.Properties['boot_entry_permanent'] -and [bool]$efiSt.boot_entry_permanent
     }
-    if ($efiStRoute -ne 'mbr-usb' -and -not $efiAlreadyPerm -and $prevEfiUnpromoted) {
+    if ($canStageEfi -and $efiStRoute -ne 'mbr-usb' -and -not $efiAlreadyPerm -and $prevEfiUnpromoted) {
         if ($efiSt -is [Collections.IDictionary]) {
             $efiSt['boot_entry_pending'] = $true
         } else {

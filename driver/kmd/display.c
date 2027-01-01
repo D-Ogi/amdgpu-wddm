@@ -3,6 +3,7 @@
 // Display side of the M3 miniport: one source, one target, one mode (the one the firmware left), present by
 // CPU copy into the firmware's framebuffer. No MMIO. Written against the documented display-only DDI.
 #include "bc250kmd.h"
+#include "display_ops.h"
 #include "bc250kmd_escape.h"
 #include "wave_snapshot.h"
 #include "hip_journal.h"
@@ -25,7 +26,7 @@
 #include "gdi_admission.h"          // BD-296 part (b): Bc250CompositorAccount, the caller check of the compositor report
 #include "dcn_caps.h"               // per-IP display promotion gates (Hdr10, Vrr)
 #include "hdr10_policy.h"           // 10-bit RGB / HDR10 wire format admission
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_dcn314.h"
 #endif
 
@@ -44,6 +45,23 @@ C_ASSERT(BC250_VPPR_UNPINNED == D3DKMDT_VPPR_UNPINNED && BC250_VPPR_NOTSPECIFIED
 static BOOLEAN IsPostFormatSupported(D3DDDIFORMAT Format)
 {
     return Format == D3DDDIFMT_X8R8G8B8 || Format == D3DDDIFMT_A8R8G8B8;
+}
+
+BOOLEAN DisplayRecordFirmwarePost(_Inout_ BC250_DEVICE* Device)
+{
+    BC250_POST_TARGET rec;
+    RtlZeroMemory(&rec, sizeof(rec));
+    rec.Flags = BC250_POST_TARGET_FLAG_CPU_VERIFIED;
+    rec.TargetId = Bc250PostTargetResolveFirmwareUid(
+        Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Children,
+        0ul, 0);
+    rec.Width = Device->Post.Width;
+    rec.Height = Device->Post.Height;
+    rec.Pitch = Device->Post.Pitch;
+    rec.ColorFormat = (ULONG)Device->Post.ColorFormat;
+    rec.PhysicalAddress = (ULONGLONG)Device->Post.PhysicAddress.QuadPart;
+    rec.CpuLength = (ULONGLONG)Device->FramebufferLength;
+    return (BOOLEAN)Bc250PostTargetRecord(&Device->DisplayLifecycle.PostTarget, &rec);
 }
 
 NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device)
@@ -68,7 +86,37 @@ NTSTATUS DisplayMapFramebuffer(_Inout_ BC250_DEVICE* Device)
         Device->FramebufferCacheProtect = 0;
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+    (void)DisplayRecordFirmwarePost(Device);
     return STATUS_SUCCESS;
+}
+
+void DisplayLifecycleStartReset(_Inout_ BC250_DEVICE* Device)
+{
+    ULONG k;
+
+    if (Device == NULL) return;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+        Bc250OtgUnbind(Device->Otg, &Device->OtgActiveMask, k);
+    InterlockedExchange(&Device->OtgActiveMask, 0);
+    RtlZeroMemory(Device->TargetColor, sizeof(Device->TargetColor));
+    Device->CommittedSourceFormat = 0;
+    Device->CommittedSourceWidth = 0;
+    Device->CommittedSourceHeight = 0;
+    InterlockedExchange(&Device->CommittedWireBpc, 0);
+    InterlockedExchange(&Device->CommittedHdr10, 0);
+    InterlockedExchange(&Device->CommittedVrrActive, 0);
+    InterlockedExchange(&Device->CommittedVrrMinVTotal, 0);
+    InterlockedExchange(&Device->CommittedVrrMaxVTotal, 0);
+    InterlockedExchange(&Device->LastProgrammedVTotalMin, 0);
+    InterlockedExchange(&Device->LastProgrammedVTotalMax, 0);
+    Device->PendingVrrVTotalMin = 0;
+    Device->PendingVrrVTotalMax = 0;
+    RtlZeroMemory(&Device->CommittedVrrRange, sizeof(Device->CommittedVrrRange));
+    RtlZeroMemory(&Device->CommittedVrrTiming, sizeof(Device->CommittedVrrTiming));
+    Device->SystemDisplayReady = FALSE;
+    Device->Rotation = D3DKMDT_VPPR_IDENTITY;
+    InterlockedExchange(&Device->DcnVsyncArmed, 0);
+    Bc250DisplayLifecycleReset(&Device->DisplayLifecycle);
 }
 
 // What the CPU can see in the firmware framebuffer at device start. M117 read the BAR0 mapping as zeros and
@@ -230,6 +278,7 @@ void DisplayUnmapFramebuffer(_Inout_ BC250_DEVICE* Device)
     Device->Framebuffer = NULL;
     Device->FramebufferLength = 0;
     Device->FramebufferCacheProtect = 0;
+    Bc250PostTargetDropCpuMap(&Device->DisplayLifecycle.PostTarget);
     if (mapping != NULL) MmUnmapIoSpace(mapping, length);
 }
 
@@ -436,8 +485,14 @@ static void LogSummaryNote(_Inout_ BC250_DEVICE* Device, ULONG First, ULONG Line
         GuardLog("log: summary of %lu lines beside the ring at seq %lu (%lu did not fit), read from %lu",
                  Lines, RingSeq, Dropped, First);
     else if (outcome == BC250_LOG_RATE_SUMMARY)
-        GuardLog("log: summary of %lu lines beside the ring at seq %lu: %lu taken in %llu ms, %lu of %lu silent",
-                 Lines, RingSeq, note.Pending, note.ElapsedMs, note.Skipped, note.Calls);
+    {
+        if (Dropped != 0)
+            GuardLog("log: summary of %lu lines beside the ring at seq %lu dropped=%lu: %lu in %llu ms, %lu/%lu silent",
+                     Lines, RingSeq, Dropped, note.Pending, note.ElapsedMs, note.Skipped, note.Calls);
+        else
+            GuardLog("log: summary of %lu lines beside the ring at seq %lu: %lu taken in %llu ms, %lu of %lu silent",
+                     Lines, RingSeq, note.Pending, note.ElapsedMs, note.Skipped, note.Calls);
+    }
 }
 
 // BC250_ESCAPE_GET_LOG and BC250_ESCAPE_LOG_SUMMARY. The driver's own log, a page of lines at a time. This is how an
@@ -451,10 +506,18 @@ static void LogSummaryNote(_Inout_ BC250_DEVICE* Device, ULONG First, ULONG Line
 static NTSTATUS LogEscape(_In_ BC250_DEVICE* device, _In_ const DXGKARG_ESCAPE* Escape, BOOLEAN summary)
 {
     BC250_ESCAPE_LOG* log = (BC250_ESCAPE_LOG*)Escape->pPrivateDriverData;
+    BC250_ESCAPE_LOG_EX* logEx = NULL;
     BC250_LOG_LINE* page;
     ULONG from, total, lost, above, next, returned, summaryFrom = 0;
+    ULONG summaryDropped = 0, summaryCapacity = 0;
 
     if (Escape->PrivateDriverDataSize < sizeof(BC250_ESCAPE_LOG)) return STATUS_INVALID_PARAMETER;
+    if (Escape->PrivateDriverDataSize >= sizeof(BC250_ESCAPE_LOG_EX))
+    {
+        logEx = (BC250_ESCAPE_LOG_EX*)Escape->pPrivateDriverData;
+        logEx->SummaryDropped = 0;
+        logEx->SummaryCapacity = 0;
+    }
     log->Version = BC250_KMD_VERSION;   // before any refusal, so that a refused caller still learns the build
     // BD-168: NtStatus as well, not Status alone. Bc250LogRead reports data->NtStatus when the reply is not
     // DONE and falls back to STATUS_DEVICE_NOT_READY when it is zero, so a support report taken without
@@ -510,6 +573,8 @@ static NTSTATUS LogEscape(_In_ BC250_DEVICE* device, _In_ const DXGKARG_ESCAPE* 
             GuardLogSummaryEnd(&first, &lines, &dropped, &ringSeq);
             summaryFrom = first;
             from = summaryFrom;
+            summaryDropped = dropped;
+            summaryCapacity = BC250_LOG_SUMMARY_LINES;
             LogSummaryNote(device, first, lines, dropped, ringSeq);
         }
         else
@@ -532,8 +597,15 @@ static NTSTATUS LogEscape(_In_ BC250_DEVICE* device, _In_ const DXGKARG_ESCAPE* 
         // whose own block was replaced by a newer summary reads that from the same escape instead of seeing an
         // empty page it cannot tell from the end of its block (BD-097).
         summaryFrom = GuardLogSummaryBase();
+        summaryDropped = GuardLogSummaryDropped(from);
+        summaryCapacity = BC250_LOG_SUMMARY_LINES;
     }
     log->SummaryFrom = summaryFrom;
+    if (logEx != NULL)
+    {
+        logEx->SummaryDropped = summaryDropped;
+        logEx->SummaryCapacity = summaryCapacity;
+    }
     log->NtStatus = 0;
     log->Flags = (device->FullWddm ? BC250_ESCAPE_FLAG_FULL_WDDM : 0) |
                  (device->Mmio != NULL ? BC250_ESCAPE_FLAG_MMIO_MAPPED : 0) |
@@ -684,6 +756,23 @@ static void LatchProbeEscape(BC250_DEVICE* Device, BC250_ESCAPE_LATCH_PROBE* Dat
 }
 #endif
 
+static NTSTATUS Bc250VariableEscape(BC250_DEVICE* Device, const DXGKARG_ESCAPE* Escape, BOOLEAN* Handled)
+{
+    const BC250_ESCAPE* data = (const BC250_ESCAPE*)Escape->pPrivateDriverData;
+    *Handled = FALSE;
+    if (Escape->PrivateDriverDataSize < 8 || data == NULL || data->Magic != BC250_ESCAPE_MAGIC)
+        return STATUS_SUCCESS;
+    if (data->Command == BC250_HIP_JOURNAL_COMMAND) {
+        *Handled = TRUE;
+        return HipJournalEscape(Device, Escape);
+    }
+    if (data->Command == NAGI_ESCAPE_GET_TELEMETRY) {
+        *Handled = TRUE;
+        return TelemetryEscapeDispatch(Device, Escape);
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Escape)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
@@ -693,9 +782,7 @@ NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Esca
 
     Bc250EscapeCommandsUnique();
 
-    if (Escape->PrivateDriverDataSize >= 8 && data != NULL && data->Magic == BC250_ESCAPE_MAGIC &&
-        data->Command == BC250_HIP_JOURNAL_COMMAND)
-        return HipJournalEscape(device, Escape);
+    { BOOLEAN handled = FALSE; NTSTATUS varStatus = Bc250VariableEscape(device, Escape, &handled); if (handled) return varStatus; }
     if (Escape->PrivateDriverDataSize < sizeof(BC250_ESCAPE) || data == NULL || data->Magic != BC250_ESCAPE_MAGIC)
         return STATUS_INVALID_PARAMETER;
     // GET_LOG and GET_PAGING_JOURNAL with NoAdapterSynchronization alone (0.7.184.1): driver-image state only, so
@@ -1106,8 +1193,8 @@ NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device)
     Signal->HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (PhoenixDcn314IsActive(Device)) {
             return PhoenixDcn314PrepareInheritedTiming(Device);
         }
@@ -1278,26 +1365,11 @@ static NTSTATUS OfferTargetMode(_In_ const BC250_DEVICE* Device, _In_ const DXGK
     status = VidPn->pfnCreateNewTargetModeSet(hVidPn, TargetId, &hSet, &set);
     if (!NT_SUCCESS(status)) return status;
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixDcn314RefreshModeCount(Device) > 1u) {
-        ULONG refreshCount = PhoenixDcn314RefreshModeCount(Device);
-        ULONG idx;
-        for (idx = 0u; idx < refreshCount && NT_SUCCESS(status); ++idx) {
-            mode = NULL;
-            status = set->pfnCreateNewModeInfo(hSet, &mode);
-            if (!NT_SUCCESS(status)) break;
-            status = PhoenixDcn314GetRefreshSignal(Device, idx, &mode->VideoSignalInfo);
-            mode->WireFormatAndPreference.Value = 0;
-            mode->WireFormatAndPreference.Preference = (idx == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
-            mode->WireFormatAndPreference.Rgb = D3DKMDT_BITS_PER_COMPONENT_08;
-            if (NT_SUCCESS(status)) status = set->pfnAddMode(hSet, mode);
-            if (!NT_SUCCESS(status)) set->pfnReleaseModeInfo(hSet, mode);
-        }
+    if (Bc250DisplayOpsOf(Device)->OfferTargetModes(Device, hSet, set, &status)) {
         if (NT_SUCCESS(status)) status = VidPn->pfnAssignTargetModeSet(hVidPn, TargetId, hSet);
         if (!NT_SUCCESS(status)) VidPn->pfnReleaseTargetModeSet(hVidPn, hSet);
         return status;
     }
-#endif
 
     status = set->pfnCreateNewModeInfo(hSet, &mode);
     if (NT_SUCCESS(status))
@@ -1377,13 +1449,29 @@ static void DisplayRecordRotation(BC250_DEVICE* Device, ULONG Angle, const char*
     DcnCursorRefresh(Device);       // the hardware pointer's image turns with the content (dcn_cursor.c)
 }
 
+static const char* DisplayTargetSignalRefusal(const D3DKMDT_VIDEO_SIGNAL_INFO* Target,
+    const D3DKMDT_VIDEO_SIGNAL_INFO* Actual)
+{
+    if (Target->ActiveSize.cx != Actual->ActiveSize.cx || Target->ActiveSize.cy != Actual->ActiveSize.cy)
+        return "target-active";
+    if (Target->TotalSize.cx != Actual->TotalSize.cx || Target->TotalSize.cy != Actual->TotalSize.cy)
+        return "target-total";
+    if (Target->PixelRate != Actual->PixelRate) return "target-clock";
+    if (Target->ScanLineOrdering != Actual->ScanLineOrdering) return "target-scan";
+    if (!Target->HSyncFreq.Denominator || !Target->VSyncFreq.Denominator ||
+        (ULONGLONG)Target->HSyncFreq.Numerator * Actual->HSyncFreq.Denominator !=
+            (ULONGLONG)Actual->HSyncFreq.Numerator * Target->HSyncFreq.Denominator ||
+        (ULONGLONG)Target->VSyncFreq.Numerator * Actual->VSyncFreq.Denominator !=
+            (ULONGLONG)Actual->VSyncFreq.Numerator * Target->VSyncFreq.Denominator) return "target-frequency";
+    return NULL;
+}
+
 // Exact inherited tuple only. The same check serves IsSupportedVidPn and the
 // final commit, so a saved OS mode cannot silently reprogram this pipeline.
 static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
     const D3DKMDT_VIDPN_SOURCE_MODE* Mode, const D3DKMDT_VIDPN_PRESENT_PATH* Path,
     const D3DKMDT_VIDEO_SIGNAL_INFO* Target)
 {
-    const D3DKMDT_VIDEO_SIGNAL_INFO* actual = &Device->InheritedSignal;
     ULONG scaling = ScalingFromPath(Path->ContentTransformation.Scaling);
     if (!Device->InheritedSignalValid) return "signal-invalid";
     if (Mode->Type != D3DKMDT_RMT_GRAPHICS) return "source-type";
@@ -1401,20 +1489,8 @@ static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
         Mode->Format.Graphics.VisibleRegionSize.cy != Device->Post.Height) return "source-visible";
     if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(Device),(ULONG)Mode->Format.Graphics.PixelFormat)) return "source-format";
     if (Mode->Format.Graphics.Stride != Bc250SourceModeStride((ULONG)Mode->Format.Graphics.PixelFormat,Device->Post.Pitch)) return "source-stride";
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixDcn314RefreshModeCount(Device) > 1u && PhoenixDcn314MatchRefreshSignal(Device, Target))
-        return NULL;
-#endif
-    if (Target->ActiveSize.cx != actual->ActiveSize.cx || Target->ActiveSize.cy != actual->ActiveSize.cy) return "target-active";
-    if (Target->TotalSize.cx != actual->TotalSize.cx || Target->TotalSize.cy != actual->TotalSize.cy) return "target-total";
-    if (Target->PixelRate != actual->PixelRate) return "target-clock";
-    if (Target->ScanLineOrdering != actual->ScanLineOrdering) return "target-scan";
-    if (!Target->HSyncFreq.Denominator || !Target->VSyncFreq.Denominator ||
-        (ULONGLONG)Target->HSyncFreq.Numerator * actual->HSyncFreq.Denominator !=
-            (ULONGLONG)actual->HSyncFreq.Numerator * Target->HSyncFreq.Denominator ||
-        (ULONGLONG)Target->VSyncFreq.Numerator * actual->VSyncFreq.Denominator !=
-            (ULONGLONG)actual->VSyncFreq.Numerator * Target->VSyncFreq.Denominator) return "target-frequency";
-    return NULL;
+    if (Bc250DisplayOpsOf(Device)->MatchRefreshSignal(Device, Target)) return NULL;
+    return DisplayTargetSignalRefusal(Target, &Device->InheritedSignal);
 }
 
 // Runtime connector modes are exact, progressive, unscaled EDID targets. The
@@ -1656,6 +1732,33 @@ static NTSTATUS ConnectorPivotModes(BC250_DEVICE* Device, const BC250_CONNECTOR_
     return status;
 }
 
+// Only the topology interfaces are borrowed here. The caller owns any path
+// it acquires and decides when it can release that path.
+static NTSTATUS DisplayReadTopology(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
+    const DXGK_VIDPN_INTERFACE** VidPn, D3DKMDT_HVIDPNTOPOLOGY* TopologyHandle,
+    const DXGK_VIDPNTOPOLOGY_INTERFACE** Topology, SIZE_T* Count)
+{
+    const DXGK_VIDPN_INTERFACE* vidpn = NULL;
+    NTSTATUS status;
+
+    *Count = 0;
+    if (!Handle) return STATUS_SUCCESS;
+    if (!Device->Dxgk.DxgkCbQueryVidPnInterface) return STATUS_NOT_SUPPORTED;
+    status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+    if (!NT_SUCCESS(status)) return status;
+    status = vidpn->pfnGetTopology(Handle, TopologyHandle, Topology);
+    if (!NT_SUCCESS(status)) return status;
+    *VidPn = vidpn;
+    return (*Topology)->pfnGetNumPaths(*TopologyHandle, Count);
+}
+
+static NTSTATUS ConnectorCommitDetach(BC250_DEVICE* Device, const BC250_CONNECTOR_SNAPSHOT* Snapshot,
+    ULONG PathFlags, BC250_PATH_RESULT* Result)
+{
+    if (!ConnectorGenerationCurrent(Device, Snapshot->Generation)) return STATUS_DEVICE_BUSY;
+    return ConnectorLinkCommitResult(Device, Snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
+}
+
 static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     const DXGKARG_ENUMVIDPNCOFUNCMODALITY* Enum, BOOLEAN Commit, BOOLEAN* Supported,
     ULONG PathFlags, BC250_PATH_RESULT* Result)
@@ -1668,7 +1771,8 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
     D3DKMDT_VIDPN_SOURCE_MODE source;
     D3DKMDT_VIDEO_SIGNAL_INFO target;
     const BC250_TARGET_TIMING* timing;
-    SIZE_T count = 0;
+    SIZE_T count;
+    BC250_TOPOLOGY_PLAN plan;
     BOOLEAN sourcePinned = FALSE, targetPinned = FALSE;
     ULONGLONG eligible = ~0ull;
     NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
@@ -1680,22 +1784,20 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
         Result->Picture = BC250_PATH_PICTURE_KEPT;
     }
     if (!snapshot || snapshot->Sink.TargetCount > BC250_EDID_MAX_MODES) goto done;
-    if (Handle) {
-        status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
-        if (!NT_SUCCESS(status)) goto done;
-        status = vidpn->pfnGetTopology(Handle, &topologyHandle, &topology);
-        if (!NT_SUCCESS(status)) goto done;
-        status = topology->pfnGetNumPaths(topologyHandle, &count);
-        if (!NT_SUCCESS(status)) goto done;
-    } else {
-        status = STATUS_SUCCESS;
+    status = DisplayReadTopology(Device, Handle, &vidpn, &topologyHandle, &topology, &count);
+    if (!NT_SUCCESS(status)) goto done;
+    plan = Bc250PlanTopology(count, snapshot->Sink.Kind != BC250_SINK_NONE, PathFlags);
+    if (plan == BC250_TOPOLOGY_MISSING) {
+        status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+        goto done;
     }
-    if (count == 0) {
-        if (Commit) status = ConnectorLinkCommitResult(Device, snapshot, NULL, 0, 0, D3DKMDT_VPPS_IDENTITY, PathFlags, Result);
+    PathFlags &= ~BC250_PATH_CHECK_MONITOR;
+    if (plan == BC250_TOPOLOGY_DETACH) {
+        if (Commit) status = ConnectorCommitDetach(Device, snapshot, PathFlags, Result);
         *Supported = NT_SUCCESS(status);
         goto done;
     }
-    if (count != 1 || snapshot->Sink.Kind == BC250_SINK_NONE) goto unsupported;
+    if (plan != BC250_TOPOLOGY_SINGLE) goto unsupported;
     status = topology->pfnAcquireFirstPathInfo(topologyHandle, &path);
     if (!NT_SUCCESS(status)) goto done;
     if (!path || !ConnectorPathValid(Device, path)) goto unsupported;
@@ -1713,14 +1815,16 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
             status = STATUS_SUCCESS; goto done;
         }
         if (!targetPinned) goto unsupported;
+        // A plug event may have arrived while Windows supplied the pinned modes.
+        if (!ConnectorGenerationCurrent(Device, snapshot->Generation)) {
+            status = STATUS_DEVICE_BUSY;
+            goto done;
+        }
         {
             const BOOLEAN active = (PathFlags & BC250_PATH_ACTIVE) != 0;
             ULONG linkFlags = PathFlags;
-            BC250_VRR_RANGE vrrRange;
             if (source.Format.Graphics.PixelFormat != D3DDDIFMT_A8R8G8B8 ||
-                (PathFlags & (BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10)) != 0 ||
-                (active && Bc250DcnCapsVrr(Device->DcnCaps) &&
-                 Bc250VrrComputeRange(&snapshot->Sink, timing, BC250_VRR_OPTC2_MAX_VTOTAL, &vrrRange)))
+                (PathFlags & (BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10)) != 0)
                 linkFlags &= ~BC250_PATH_PRESERVE_INHERITED;
             status = ConnectorLinkCommitResult(Device, snapshot, active ? timing : NULL,
                 active ? source.Format.Graphics.PrimSurfSize.cx : 0u,
@@ -2067,6 +2171,42 @@ static void DisplayRetainVisibility(_Inout_ BC250_DEVICE* Device,
     event->EndQpc=KeQueryPerformanceCounter(NULL).QuadPart;
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS DisplaySetVisibilityPhoenix(_Inout_ BC250_DEVICE* Device,
+                                            _In_ const DXGKARG_SETVIDPNSOURCEVISIBILITY* Visibility)
+{
+    if (!PhoenixDcn314IsActive(Device)) {
+        InterlockedExchange(&Device->StartVisibilityPending, 0);
+        return STATUS_SUCCESS;
+    }
+    if (Visibility->VidPnSourceId == 0u && !Bc250OtgIsBound(&Device->Otg[1]) &&
+        (!Bc250OtgIsBound(&Device->Otg[0]) || Device->Otg[0].SourceId == 0u)) {
+        return DcnSetSourceVisibility(Device, Visibility->Visible);
+    }
+    return PhoenixDcn314SetSourceVisibilityForSource(Device, Visibility->VidPnSourceId,
+                                                     Visibility->Visible);
+}
+#endif
+
+static void DisplayUpdateSourceVisible(_Inout_ BC250_DEVICE* Device,
+                                       _In_ const DXGKARG_SETVIDPNSOURCEVISIBILITY* Visibility)
+{
+    const ULONG panelSource = Bc250OtgIsBound(&Device->Otg[0]) ? Device->Otg[0].SourceId : 0u;
+    if (Visibility->VidPnSourceId == panelSource) {
+        Device->SourceVisible = Visibility->Visible;
+    }
+    Bc250DisplaySetSourceVisible(&Device->DisplayLifecycle, Visibility->VidPnSourceId,
+                                 Visibility->Visible ? 1 : 0);
+    // Visibility does not suppress requested VSync signals. A visible source
+    // can queue a flip immediately, so ensure its report source is armed.
+    WddmSourceVisibility(Device, Visibility->Visible);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Visibility->Visible && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        PhoenixDcn314NotifySourceVisible(Device, Visibility->VidPnSourceId);
+    }
+#endif
+}
+
 static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SETVIDPNSOURCEVISIBILITY* Visibility)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
@@ -2087,16 +2227,12 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
     // must remain usable at bugcheck without a logger, allocation or lock.
     if (logged) GuardLog("display visibility: call %ld source 0x%08X visible %u previous %u hardware %u blanked %u",
         call,Visibility->VidPnSourceId,Visibility->Visible,device->SourceVisible,device->VidPnFlipEnabled,device->DcnBlanked);
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend) || Visibility->VidPnSourceId != 0)
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend) ||
+        Visibility->VidPnSourceId >= Bc250DisplayStartInventory(device->DisplayBackend, device->DcnCaps).Sources)
         status=STATUS_INVALID_PARAMETER;
-    else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (PhoenixDcn314IsActive(device)) {
-            status = DcnSetSourceVisibility(device, Visibility->Visible);
-        } else {
-            InterlockedExchange(&device->StartVisibilityPending, 0);
-            status = STATUS_SUCCESS;
-        }
+    else if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend)) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        status = DisplaySetVisibilityPhoenix(device, Visibility);
 #else
         // Phase 1 DCN 3.1.4 inherited SDR: accept visibility without touching DCN 2.01 MMIO.
         InterlockedExchange(&device->StartVisibilityPending, 0);
@@ -2117,12 +2253,7 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
     else if (!Visibility->Visible && device->Framebuffer != NULL)
         RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy no-MMIO display-only fallback
     if (NT_SUCCESS(status))
-    {
-        device->SourceVisible = Visibility->Visible;
-        // Visibility does not suppress requested VSync signals. A visible source
-        // can queue a flip immediately, so ensure its report source is armed.
-        WddmSourceVisibility(device, Visibility->Visible);
-    }
+        DisplayUpdateSourceVisible(device, Visibility);
     DisplayRetainVisibility(device,Visibility,status,begin);
     if (logged) GuardLog("display visibility: call %ld status 0x%08X current %u blanked %u",
         call,status,device->SourceVisible,device->DcnBlanked);
@@ -2209,8 +2340,8 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
             Result->Outcome != BC250_PATH_INHERITED && device->ModeActive &&
             device->DcnWriteEnabled && device->VidPnFlipEnabled) {
             const BOOLEAN mutated = Result->Outcome == BC250_PATH_PLANE_PLAN;
-            ULONG primary = 0;
-            if (!WddmPrimaryExclusiveBegin(device, BC250_WRITER_MODESET_COMMIT, &primary)) {
+            BC250_WRITER_CLAIM claim;
+            if (!WddmPrimaryExclusiveBeginClaim(device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &claim, NULL)) {
                 status = STATUS_DEVICE_BUSY;
                 device->ModeActive = FALSE;
                 Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
@@ -2226,7 +2357,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Outcome = BC250_PATH_PLANE_PLAN;
                     Result->Picture = BC250_PATH_PICTURE_DRIVER;
                 }
-                finish = WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                finish = WddmPrimaryExclusiveEndClaim(device, &claim, TRUE);
                 if (!NT_SUCCESS(finish)) {
                     status = finish;
                     device->ModeActive = FALSE;
@@ -2234,7 +2365,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Status = status;
                 }
             } else {
-                (void)WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                (void)WddmPrimaryExclusiveEndClaim(device, &claim, TRUE);
                 device->ModeActive = FALSE;
                 Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                 Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
@@ -2246,18 +2377,11 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
 
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
-        unsigned wireBpc = 8u;
-        int hdr10 = 0;
-        ULONG commitFlags = Path->Flags;
-        (void)Bc250PathWireDecode(Bc250DcnCapsHdr10(device->DcnCaps),
-            Path->WireFormat, Path->OutputColorSpace, &wireBpc, &hdr10);
-        if (wireBpc == 10u) commitFlags |= BC250_PATH_WIRE_10BPC;
-        if (hdr10) commitFlags |= BC250_PATH_WIRE_HDR10;
         GuardLog("link: CommitVidPn affected-source %lu power-transition %u powered-off %u", Path->SourceId,
             powerOnly, poweredOff);
         // The connector owns the whole transaction and preserves the old mode
         // on admission or recovered mutation failure.
-        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported, commitFlags, Result);
+        status = ConnectorVidPn(device, VidPnHandle, NULL, TRUE, &supported, Path->Flags, Result);
         // A power-on whose kept path the new sink does not offer: the link stays off, and the transition succeeds.
         // Windows commits a full mode for the new sink after Indicate(TRUE).
         if (powerOnly && status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED) {
@@ -2326,15 +2450,15 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                 Result->Outcome != BC250_PATH_INHERITED &&
                 device->DcnWriteEnabled && device->VidPnFlipEnabled) {
                 const BOOLEAN mutated = Result->Outcome == BC250_PATH_PLANE_PLAN;
-                ULONG primary = 0;
-                if (!WddmPrimaryExclusiveBegin(device, BC250_WRITER_MODESET_COMMIT, &primary)) {
+                BC250_WRITER_CLAIM claim;
+                if (!WddmPrimaryExclusiveBeginClaim(device, BC250_SCANOUT_SOURCE_UNBOUND, BC250_WRITER_MODESET_COMMIT, &claim, NULL)) {
                     Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                     Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
                     return STATUS_DEVICE_BUSY;
                 }
                 status = DcnSetVisibility(device, FALSE);
                 if (!NT_SUCCESS(status)) {
-                    (void)WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                    (void)WddmPrimaryExclusiveEndClaim(device, &claim, TRUE);
                     Result->Outcome = mutated ? BC250_PATH_INCOMPLETE : BC250_PATH_REFUSED;
                     Result->Picture = BC250_PATH_PICTURE_UNKNOWN;
                     return status;
@@ -2344,7 +2468,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
                     Result->Outcome = BC250_PATH_PLANE_PLAN;
                     Result->Picture = BC250_PATH_PICTURE_DRIVER;
                 }
-                status = WddmPrimaryExclusiveEnd(device, primary, TRUE);
+                status = WddmPrimaryExclusiveEndClaim(device, &claim, TRUE);
                 if (!NT_SUCCESS(status)) {
                     Result->Outcome = BC250_PATH_INCOMPLETE;
                     return status;
@@ -2370,24 +2494,67 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
 
 // The commit of the display path (display_path.h). One call is one transaction: the start-health section, the
 // route work, the display state of the start-health record, and then the audio endpoint.
+static NTSTATUS DisplayPathValidateInputs(_In_ BC250_DEVICE* Device,
+    _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_ unsigned* WireBpc, _Out_ int* Hdr10)
+{
+    ULONG i, maxChildren;
+    *WireBpc = 8u;
+    *Hdr10 = 0;
+    if (!Bc250DisplayBackendHasDisplay(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    maxChildren = Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Children;
+    if (Count == 0u || Count > maxChildren) return STATUS_INVALID_PARAMETER;
+    for (i = 0u; i < Count; ++i) {
+        unsigned bpc = 8u;
+        int hdr = 0;
+        if (!Bc250DisplayHasChild(Device->DisplayBackend, Device->DcnCaps, Paths[i].TargetId) ||
+            !Bc250PathWireDecode(Bc250DcnCapsHdr10(Device->DcnCaps),
+                Paths[i].WireFormat, Paths[i].OutputColorSpace, &bpc, &hdr) ||
+            ((bpc != 8u || hdr) && !ConnectorIsEnabled(Device))) {
+            return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        }
+        if (i == 0u) { *WireBpc = bpc; *Hdr10 = hdr; }
+    }
+    return STATUS_SUCCESS;
+}
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN DisplayPhoenixUseMultiPath(_In_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
+    _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count)
+{
+    if (Device->DisplayBackend != BC250_DISPLAY_BACKEND_DCN_3_1_4 ||
+        !Device->Modeset.InheritedFixed || ConnectorIsEnabled(Device)) {
+        return FALSE;
+    }
+    if (Count > 1u || Paths[0].TargetId != BC250_CHILD_UID || Bc250OtgIsBound(&Device->Otg[1])) {
+        return TRUE;
+    }
+    if (VidPnHandle != NULL) {
+        const DXGK_VIDPN_INTERFACE* vidpn = NULL;
+        const DXGK_VIDPNTOPOLOGY_INTERFACE* topo = NULL;
+        D3DKMDT_HVIDPNTOPOLOGY hTopo = NULL;
+        SIZE_T numPaths = 0;
+        if (NT_SUCCESS(DisplayReadTopology(Device, VidPnHandle, &vidpn, &hTopo, &topo, &numPaths)) &&
+            numPaths > 1u) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+#endif
+
 NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHandle,
     _In_reads_(Count) const BC250_PATH_INPUT* Paths, ULONG Count, _Out_writes_(Count) BC250_PATH_RESULT* Results)
 {
-    NTSTATUS status = STATUS_SUCCESS;
+    NTSTATUS status;
     BOOLEAN first;
     ULONG i;
     unsigned wireBpc = 8u;
     int hdr10 = 0;
-    // The board has one source and one target, so one call has one path. Wire formats and color spaces beyond
-    // 8-bit SDR are admitted only when the display IP Hdr10 gate is open and the dynamic connector owns the link.
+    BC250_PATH_INPUT plan;
+    ULONG generation = 0;
+    BOOLEAN checkedPower;
     if (Device == NULL || Paths == NULL || Results == NULL) return STATUS_INVALID_PARAMETER;
-    if (!Bc250DisplayBackendHasDisplay(Device->DisplayBackend)) status = STATUS_NOT_SUPPORTED;
-    else if (Count != 1) status = STATUS_INVALID_PARAMETER;
-    else if (Paths->TargetId != BC250_CHILD_UID ||
-             !Bc250PathWireDecode(Bc250DcnCapsHdr10(Device->DcnCaps),
-                 Paths->WireFormat, Paths->OutputColorSpace, &wireBpc, &hdr10) ||
-             ((wireBpc != 8u || hdr10) && !ConnectorIsEnabled(Device)))
-        status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    status = DisplayPathValidateInputs(Device, Paths, Count, &wireBpc, &hdr10);
     for (i = 0; i < Count; ++i) {
         RtlZeroMemory(&Results[i], sizeof(Results[i]));
         Results[i].Status = status;
@@ -2396,13 +2563,48 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
         Results[i].Picture = BC250_PATH_PICTURE_KEPT;
     }
     if (!NT_SUCCESS(status)) return status;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (DisplayPhoenixUseMultiPath(Device, VidPnHandle, Paths, Count)) {
+        BOOLEAN supported = FALSE;
+        const BOOLEAN wholeTopo = (BOOLEAN)((Paths[0].Flags & BC250_PATH_WHOLE_TOPOLOGY) != 0u);
+        BC250_PHX_VIDPN_REQ mreq = {
+            VidPnHandle,
+            NULL,
+            wholeTopo ? NULL : Paths,
+            Count,
+            wholeTopo ? (Paths[0].Flags & ~BC250_PATH_WHOLE_TOPOLOGY) : 0u,
+            Results,
+            TRUE
+        };
+        StartHealthEnter(Device);
+        status = DisplayInheritedPhoenixMultiPath(Device, &mreq, &supported);
+        StartHealthDisplayLocked(Device, Device->SourceVisible, Device->ModeActive);
+        StartHealthLeave(Device);
+        return status;
+    }
+#endif
+    plan=Bc250PlanPath(Paths,wireBpc,hdr10);
+    plan.Flags &= ~BC250_PATH_WHOLE_TOPOLOGY;
+    checkedPower = (BOOLEAN)((plan.Flags & (BC250_PATH_CHECK_MONITOR | BC250_PATH_POWER_ONLY)) ==
+        (BC250_PATH_CHECK_MONITOR | BC250_PATH_POWER_ONLY) && ConnectorIsEnabled(Device));
+    if (checkedPower) {
+        status = ConnectorMonitorStatus(Device, &generation);
+        if (!NT_SUCCESS(status)) return Results->Status = status;
+    }
     first=!Device->CommitSeen;
     StartHealthEnter(Device);
-    status=DisplayPathCommitLocked(Device,VidPnHandle,Paths,Results);
+    // A replacement monitor can already be connected after the wait.
+    if (checkedPower && !ConnectorGenerationCurrent(Device, generation)) {
+        StartHealthLeave(Device);
+        return Results->Status = STATUS_DEVICE_BUSY;
+    }
+    status=DisplayPathCommitLocked(Device,VidPnHandle,&plan,Results);
     // Only one inherited mode is accepted. Redundant commits of it preserve
     // the epoch; detach, failed commit and path power-off close presentation.
     StartHealthDisplayLocked(Device,Device->SourceVisible,
-        (NT_SUCCESS(status) || ConnectorIsEnabled(Device)) && Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);
+        (NT_SUCCESS(status) || ConnectorIsEnabled(Device) ||
+         Bc250DisplayBackendIsPhoenix(Device->DisplayBackend)) &&
+        Device->ModeActive && (Paths->Flags & BC250_PATH_ACTIVE) != 0);
     StartHealthLeave(Device);
     if (first && Device->Modeset.InheritedFixed)
         GuardLog("display: first inherited commit status %08lX source %lux%lu pitch %u support %lX active %u power %u/%u",
@@ -2411,10 +2613,77 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
             (UINT)((Paths->Flags & BC250_PATH_POWER_ONLY) != 0),(UINT)((Paths->Flags & BC250_PATH_ACTIVE) == 0));
     // Outside the start-health mutex: the audio endpoint follows the monitor's power (DPMS off is an unplug for
     // audio, as Linux's az_disable), and takes only its own leaf lock (dpaudio.c).
+    if (NT_SUCCESS(status) && checkedPower && !ConnectorGenerationCurrent(Device, generation)) {
+        if (Results->Outcome == BC250_PATH_UNCHANGED) Results->Outcome = BC250_PATH_REFUSED;
+        else Results->Outcome = BC250_PATH_INCOMPLETE;
+        status = STATUS_DEVICE_BUSY;
+    }
     if (NT_SUCCESS(status) && (Paths->Flags & BC250_PATH_POWER_ONLY) != 0)
         DpAudioPathPower(Device,(BOOLEAN)((Paths->Flags & BC250_PATH_ACTIVE) != 0));
     Results->Status=status;
     return status;
+}
+
+// A power transition can bypass the mode reads. Check every endpoint even
+// when the caller ignores monitor connectivity. Do not retain any path.
+static NTSTATUS DisplayCheckCommitTarget(const BC250_DEVICE* Device,
+    const DXGK_VIDPNTOPOLOGY_INTERFACE* Topology, D3DKMDT_HVIDPNTOPOLOGY Handle)
+{
+    const BC250_DISPLAY_INVENTORY inv = Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps);
+    const D3DKMDT_VIDPN_PRESENT_PATH* target = NULL;
+    NTSTATUS status = Topology->pfnAcquireFirstPathInfo(Handle, &target);
+
+    if (!NT_SUCCESS(status)) return status;
+    if (!target) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    while (target != NULL) {
+        const D3DKMDT_VIDPN_PRESENT_PATH* next = NULL;
+        const BOOLEAN owned = (BOOLEAN)(target->VidPnSourceId < inv.Sources &&
+            Bc250DisplayHasChild(Device->DisplayBackend, Device->DcnCaps, target->VidPnTargetId));
+        if (!owned) {
+            Topology->pfnReleasePathInfo(Handle, target);
+            return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        }
+        status = Topology->pfnAcquireNextPathInfo(Handle, target, &next);
+        Topology->pfnReleasePathInfo(Handle, target);
+        if (status == STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET) return STATUS_SUCCESS;
+        if (!NT_SUCCESS(status)) return status;
+        target = next;
+    }
+    return STATUS_SUCCESS;
+}
+
+// An empty power transition has no endpoint. An ordinary detach still
+// needs a path commit, so report that decision separately from the status.
+static NTSTATUS DisplayCheckCommitTopology(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
+    BOOLEAN Display, BOOLEAN Power, BOOLEAN Enforce, BOOLEAN* Proceed)
+{
+    const DXGK_VIDPN_INTERFACE* vidpn = NULL;
+    const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
+    D3DKMDT_HVIDPNTOPOLOGY topologyHandle = NULL;
+    SIZE_T count;
+    ULONG maxPaths;
+    NTSTATUS status;
+
+    *Proceed = FALSE;
+    if (!Display) Device->ModeActive = FALSE;
+    if (!Handle) return STATUS_SUCCESS;
+    status = DisplayReadTopology(Device, Handle, &vidpn, &topologyHandle, &topology, &count);
+    if (!NT_SUCCESS(status)) return status;
+    if (!Display) return count == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+    if (!count) {
+        *Proceed = !Power;
+        return STATUS_SUCCESS;
+    }
+    maxPaths = Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps).Children;
+    if (count > maxPaths) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    status = DisplayCheckCommitTarget(Device, topology, topologyHandle);
+    if (!NT_SUCCESS(status)) return status;
+    if (Enforce && !ConnectorIsEnabled(Device)) {
+        status = ConnectorMonitorStatus(Device, NULL);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    *Proceed = TRUE;
+    return STATUS_SUCCESS;
 }
 
 // The DDI adapter of DxgkDdiCommitVidPn. The two power flags of this entry become the flags of the path, and
@@ -2424,31 +2693,72 @@ NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITV
     BC250_DEVICE* device=(BC250_DEVICE*)hAdapter;
     BC250_PATH_INPUT path;
     BC250_PATH_RESULT result;
+    BOOLEAN display, enforce;
+    BOOLEAN power;
     if (device == NULL || Commit == NULL) return STATUS_INVALID_PARAMETER;
-    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
-        const DXGK_VIDPN_INTERFACE* vidpn = NULL;
-        D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
-        const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
-        SIZE_T paths = 0;
-        NTSTATUS status;
-        device->ModeActive = FALSE;
-        if (Commit->hFunctionalVidPn == NULL) return STATUS_SUCCESS;
-        if (device->Dxgk.DxgkCbQueryVidPnInterface == NULL) return STATUS_NOT_SUPPORTED;
-        status = device->Dxgk.DxgkCbQueryVidPnInterface(Commit->hFunctionalVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
-        if (!NT_SUCCESS(status)) return status;
-        status = vidpn->pfnGetTopology(Commit->hFunctionalVidPn, &hTopology, &topology);
-        if (!NT_SUCCESS(status)) return status;
-        status = topology->pfnGetNumPaths(hTopology, &paths);
-        if (!NT_SUCCESS(status)) return status;
-        return paths == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+    display = (BOOLEAN)Bc250DisplayBackendHasDisplay(device->DisplayBackend);
+    enforce = Commit->MonitorConnectivityChecks == D3DKMDT_MCC_ENFORCE;
+    power = (BOOLEAN)(Commit->Flags.PathPowerTransition &&
+        (enforce || Commit->MonitorConnectivityChecks == D3DKMDT_MCC_IGNORE));
+    // Power shortcuts can bypass both the mode reads and the link writer.
+    // Even when connectivity is ignored, the path must be one we own.
+    if (!display || power || (enforce && Commit->hFunctionalVidPn && !ConnectorIsEnabled(device))) {
+        BOOLEAN proceed;
+        NTSTATUS status = DisplayCheckCommitTopology(device, Commit->hFunctionalVidPn, display, power, enforce, &proceed);
+        if (!NT_SUCCESS(status) || !proceed) return status;
     }
     RtlZeroMemory(&path,sizeof(path));
     path.SourceId=(ULONG)Commit->AffectedVidPnSourceId;
     path.TargetId=BC250_CHILD_UID;
     path.Flags=(Commit->Flags.PathPoweredOff ? 0u : BC250_PATH_ACTIVE) |
-        (Commit->Flags.PathPowerTransition ? BC250_PATH_POWER_ONLY : 0u);
+        (Commit->Flags.PathPowerTransition ? BC250_PATH_POWER_ONLY : 0u) |
+        BC250_PATH_WHOLE_TOPOLOGY;
+    if (enforce) path.Flags |= BC250_PATH_CHECK_MONITOR;
     DisplayRetainCommitPower(device,Commit);
     return DisplayPathCommit(device,Commit->hFunctionalVidPn,&path,1,&result);
+}
+
+static NTSTATUS DisplayUpdateConnectorPath(_Inout_ BC250_DEVICE* Device,
+                                           _In_ const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH* Update)
+{
+    BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(Device);
+    D3DKMDT_VIDEO_SIGNAL_INFO signal;
+    const BC250_TARGET_TIMING* timing;
+    NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+
+    if (!snapshot) return STATUS_DEVICE_NOT_READY;
+    if (ConnectorPathValid(Device, &Update->VidPnPresentPathInfo) && Device->ModeActive) {
+        status = ConnectorLinkCurrentSignal(Device, &signal);
+        timing = NT_SUCCESS(status) ? ConnectorFindTiming(Device, snapshot, NULL, &signal) : NULL;
+        if (!timing || timing->HActive != Device->CommittedSourceWidth ||
+            timing->VActive != Device->CommittedSourceHeight)
+            status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        if (!ConnectorGenerationCurrent(Device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
+    }
+    // Identity scaling only: updating the path cannot change the already selected
+    // timing. A timing change goes through CommitVidPN with both modes pinned.
+    // BD-247: the rotation can change here (smooth rotation); the timing and the plane stay as they are.
+    if (NT_SUCCESS(status))
+        DisplayRecordRotation(Device, Bc250RotationAngle(
+            (ULONG)Update->VidPnPresentPathInfo.ContentTransformation.Rotation, Device->FullWddm), "connector update");
+    ConnectorSnapshotRelease(snapshot);
+    return status;
+}
+
+static NTSTATUS DisplayUpdateActiveRouteStatus(_In_ const BC250_DEVICE* Device,
+                                               _In_ const D3DKMDT_VIDPN_PRESENT_PATH* Path)
+{
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250DisplayBackendIsPhoenix(Device->DisplayBackend) &&
+        Path->VidPnTargetId == BC250_CHILD_UID && Path->VidPnSourceId < 2u) {
+        D3DKMDT_VIDPN_PRESENT_PATH norm = *Path;
+        norm.VidPnSourceId = 0u;
+        return DisplayStaticRouteStatus(&norm);
+    }
+#else
+    UNREFERENCED_PARAMETER(Device);
+#endif
+    return DisplayStaticRouteStatus(Path);
 }
 
 NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH* const Update)
@@ -2463,29 +2773,12 @@ NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ cons
     scaling = Update->VidPnPresentPathInfo.ContentTransformation.Scaling;
 
     if (ConnectorIsEnabled(device)) {
-        BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(device);
-        D3DKMDT_VIDEO_SIGNAL_INFO signal;
-        const BC250_TARGET_TIMING* timing;
-        NTSTATUS status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-        if (!snapshot) return STATUS_DEVICE_NOT_READY;
-        if (ConnectorPathValid(device, &Update->VidPnPresentPathInfo) && device->ModeActive) {
-            status = ConnectorLinkCurrentSignal(device, &signal);
-            timing = NT_SUCCESS(status) ? ConnectorFindTiming(device, snapshot, NULL, &signal) : NULL;
-            if (!timing || timing->HActive != device->CommittedSourceWidth ||
-                timing->VActive != device->CommittedSourceHeight)
-                status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-            if (!ConnectorGenerationCurrent(device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
-        }
-        // Identity scaling only: updating the path cannot change the already selected
-        // timing. A timing change goes through CommitVidPN with both modes pinned.
-        // BD-247: the rotation can change here (smooth rotation); the timing and the plane stay as they are.
-        if (NT_SUCCESS(status))
-            DisplayRecordRotation(device, Bc250RotationAngle(
-                (ULONG)Update->VidPnPresentPathInfo.ContentTransformation.Rotation, device->FullWddm), "connector update");
-        ConnectorSnapshotRelease(snapshot);
-        return status;
+        return DisplayUpdateConnectorPath(device, Update);
     }
-    result = DisplayStaticRouteStatus(&Update->VidPnPresentPathInfo);
+    if (Bc250DisplayOpsOf(device)->UpdateExternalPath(device, &Update->VidPnPresentPathInfo, &result)) {
+        return result;
+    }
+    result = DisplayUpdateActiveRouteStatus(device, &Update->VidPnPresentPathInfo);
     if (!NT_SUCCESS(result)) return result;
     if (device->Modeset.InheritedFixed && !device->InheritedSignalValid)
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
@@ -2506,6 +2799,42 @@ NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ cons
     return result;
 }
 
+static NTSTATUS DisplayRecommendConnectorModes(_Inout_ BC250_DEVICE* Device,
+                                               _In_ const DXGKARG_RECOMMENDMONITORMODES* Recommend)
+{
+    BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(Device);
+    D3DKMDT_MONITOR_SOURCE_MODE* mode = NULL;
+    NTSTATUS status;
+    ULONG i;
+
+    if (Recommend->VideoPresentTargetId != BC250_CHILD_UID) {
+        ConnectorSnapshotRelease(snapshot);
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (!snapshot) return STATUS_DEVICE_NOT_READY;
+    status = STATUS_SUCCESS;
+    for (i = 0; i < snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
+        status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
+        if (!NT_SUCCESS(status)) break;
+        ConnectorSignal(&snapshot->Sink.Targets[i], &mode->VideoSignalInfo);
+        mode->ColorBasis = D3DKMDT_CB_SRGB;
+        mode->ColorCoeffDynamicRanges.FirstChannel = 8;
+        mode->ColorCoeffDynamicRanges.SecondChannel = 8;
+        mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
+        mode->ColorCoeffDynamicRanges.FourthChannel = 8;
+        mode->Origin = D3DKMDT_MCO_DRIVER;
+        mode->Preference = i ? D3DKMDT_MP_NOTPREFERRED : D3DKMDT_MP_PREFERRED;
+        status = Recommend->pMonitorSourceModeSetInterface->pfnAddMode(Recommend->hMonitorSourceModeSet, mode);
+        if (!NT_SUCCESS(status)) {
+            Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
+            if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) status = STATUS_SUCCESS;
+        }
+    }
+    if (!ConnectorGenerationCurrent(Device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
+    ConnectorSnapshotRelease(snapshot);
+    return status;
+}
+
 NTSTATUS Bc250RecommendMonitorModes(_In_ const HANDLE hAdapter, _In_ const DXGKARG_RECOMMENDMONITORMODES* const Recommend)
 {
     // Tell the OS that this monitor can do the mode it is showing right now. Without an EDID (EnableDisplayModes 0,
@@ -2518,65 +2847,11 @@ NTSTATUS Bc250RecommendMonitorModes(_In_ const HANDLE hAdapter, _In_ const DXGKA
     if (device == NULL || Recommend == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (ConnectorIsEnabled(device)) {
-        BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(device);
-        ULONG i;
-        if (Recommend->VideoPresentTargetId != BC250_CHILD_UID) {
-            ConnectorSnapshotRelease(snapshot);
-            return STATUS_INVALID_PARAMETER;
-        }
-        if (!snapshot) return STATUS_DEVICE_NOT_READY;
-        status = STATUS_SUCCESS;
-        for (i = 0; i < snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
-            status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
-            if (!NT_SUCCESS(status)) break;
-            ConnectorSignal(&snapshot->Sink.Targets[i], &mode->VideoSignalInfo);
-            mode->ColorBasis = D3DKMDT_CB_SRGB;
-            mode->ColorCoeffDynamicRanges.FirstChannel = 8;
-            mode->ColorCoeffDynamicRanges.SecondChannel = 8;
-            mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
-            mode->ColorCoeffDynamicRanges.FourthChannel = 8;
-            mode->Origin = D3DKMDT_MCO_DRIVER;
-            mode->Preference = i ? D3DKMDT_MP_NOTPREFERRED : D3DKMDT_MP_PREFERRED;
-            status = Recommend->pMonitorSourceModeSetInterface->pfnAddMode(Recommend->hMonitorSourceModeSet, mode);
-            if (!NT_SUCCESS(status)) {
-                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
-                if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) status = STATUS_SUCCESS;
-            }
-        }
-        if (!ConnectorGenerationCurrent(device, snapshot->Generation)) status = STATUS_DEVICE_BUSY;
-        ConnectorSnapshotRelease(snapshot);
+        return DisplayRecommendConnectorModes(device, Recommend);
+    }
+    if (Bc250DisplayOpsOf(device)->RecommendMonitorModes(device, Recommend, &status)) {
         return status;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixDcn314RefreshModeCount(device) > 1u) {
-        ULONG refreshCount = PhoenixDcn314RefreshModeCount(device);
-        ULONG idx;
-        status = STATUS_SUCCESS;
-        for (idx = 0u; idx < refreshCount && NT_SUCCESS(status); ++idx) {
-            mode = NULL;
-            status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
-            if (!NT_SUCCESS(status)) break;
-            status = PhoenixDcn314GetRefreshSignal(device, idx, &mode->VideoSignalInfo);
-            if (!NT_SUCCESS(status)) {
-                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
-                break;
-            }
-            mode->ColorBasis = D3DKMDT_CB_SRGB;
-            mode->ColorCoeffDynamicRanges.FirstChannel = 8;
-            mode->ColorCoeffDynamicRanges.SecondChannel = 8;
-            mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
-            mode->ColorCoeffDynamicRanges.FourthChannel = 8;
-            mode->Origin = D3DKMDT_MCO_DRIVER;
-            mode->Preference = (idx == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
-            status = Recommend->pMonitorSourceModeSetInterface->pfnAddMode(Recommend->hMonitorSourceModeSet, mode);
-            if (!NT_SUCCESS(status)) {
-                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
-                if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) status = STATUS_SUCCESS;
-            }
-        }
-        return status;
-    }
-#endif
     status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
     if (!NT_SUCCESS(status)) return status;
 
@@ -2663,6 +2938,33 @@ NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_
 
 // ---- system display (bugcheck screen): high IRQL, no pool, no registry ---------------------------------------
 
+static NTSTATUS SystemDisplayRestorePost(_Inout_ BC250_DEVICE* device, BOOLEAN runtime)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    // The serialized restore entry stays as on main: this callback is one of the OS's
+    // serialized bugcheck/reset entries and must not take the normal writer protocol.
+    // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
+    // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
+    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) {
+        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+    } else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
+            return STATUS_NOT_SUPPORTED;
+        // A closed flip path can also mean that an earlier restore failed.
+        status = PhoenixDcn314RestorePostDisplaySerialized(device);
+        if (!NT_SUCCESS(status)) return status;
+#else
+        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+#endif
+    } else {
+        status=DcnRestorePostDisplaySerialized(device);
+        if (!NT_SUCCESS(status)) return status;
+        if (!runtime) ModesetRestoreQuiet(device);
+    }
+    return status;
+}
+
 NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ const D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
                                   _In_ const PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS Flags, _Out_ UINT* Width, _Out_ UINT* Height,
                                   _Out_ D3DDDIFORMAT* ColorFormat)
@@ -2686,7 +2988,17 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
         return STATUS_DEVICE_NOT_READY;
     // A dynamic target must retain its current-size handoff surface. Boot's GOP
     // tuple is used only until a runtime timing has been committed.
-    if (TargetId!=BC250_CHILD_UID && TargetId!=D3DDDI_ID_UNINITIALIZED) return STATUS_NOT_SUPPORTED;
+    {
+        unsigned long verifiedTarget = 0ul;
+        const int admit = Bc250PostTargetAdmitSystemDisplay(
+            &device->DisplayLifecycle,
+            InterlockedCompareExchange(&device->RetainedPowerPhase, 0, 0),
+            (unsigned long)TargetId,
+            Bc250DisplayChildUid(device->DisplayBackend, device->DcnCaps),
+            &verifiedTarget);
+        if (admit == BC250_POST_HANDOVER_FENCED) return STATUS_DEVICE_NOT_READY;
+        if (admit != BC250_POST_HANDOVER_OK) return STATUS_NOT_SUPPORTED;
+    }
     if (!framebuffer || !IsPostFormatSupported(post->ColorFormat) ||
         !post->Width || !post->Height ||
         (ULONGLONG)post->Width*4>post->Pitch ||
@@ -2697,25 +3009,8 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     InterlockedExchange(&device->StartVisibilityPending,0);
     InterlockedExchange(&device->CommitBlankPending,0);
     DcnCursorOffQuiet(device);      // no pointer over the bugcheck screen
-    // The serialized restore entry stays as on main: this callback is one of the OS's
-    // serialized bugcheck/reset entries and must not take the normal writer protocol.
-    // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
-    // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        if (runtime || (device->VidPnFlipEnabled && !PhoenixDcn314IsActive(device)))
-            return STATUS_NOT_SUPPORTED;
-        // A closed flip path can also mean that an earlier restore failed.
-        status = PhoenixDcn314RestorePostDisplaySerialized(device);
-        if (!NT_SUCCESS(status)) return status;
-#else
-        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
-#endif
-    } else {
-        status=DcnRestorePostDisplaySerialized(device);
-        if (!NT_SUCCESS(status)) return status;
-        if (!runtime) ModesetRestoreQuiet(device);
-    }
+    status = SystemDisplayRestorePost(device, runtime);
+    if (!NT_SUCCESS(status)) return status;
     // BD-247: the OS draws the bugcheck screen in the desktop's orientation, so a rotated path reports its logical
     // size and SystemDisplayWrite turns each block onto the unrotated firmware surface.
     Bc250RotationLogicalSize(Bc250RotationAngle((ULONG)device->Rotation, TRUE), post->Width, post->Height, Width, Height);

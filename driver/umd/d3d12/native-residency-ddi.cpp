@@ -4,6 +4,7 @@
 #include "device-state.h"
 #include "device-engine.h"
 #include "residency.h"
+#include "srw-lock.h"
 #include "engine-ddi/engine-ddi.h"
 #include <algorithm>
 #include <atomic>
@@ -74,14 +75,6 @@ bool removed_status(HRESULT hr) noexcept {
     return hr==D3DDDIERR_DEVICEREMOVED || hr==DXGI_ERROR_DEVICE_REMOVED || hr==DXGI_ERROR_DEVICE_RESET ||
         hr==DXGI_ERROR_DEVICE_HUNG;
 }
-class OfferLock final {
-    SRWLOCK& lock_;
-public:
-    explicit OfferLock(SRWLOCK& lock) noexcept:lock_(lock) {AcquireSRWLockExclusive(&lock_);}
-    ~OfferLock() {ReleaseSRWLockExclusive(&lock_);}
-    OfferLock(const OfferLock&)=delete;
-    OfferLock& operator=(const OfferLock&)=delete;
-};
 HRESULT resolve_engine_offer(void* cookie,D3D12DDI_HANDLE_AND_TYPE object,D3DKMT_HANDLE* allocation) noexcept {
     if(!cookie){if(allocation)*allocation=0;return E_UNEXPECTED;}
     return engine_ddi::object_offer_allocation(static_cast<engine_ddi::DeviceContext*>(cookie),object,allocation);
@@ -111,7 +104,7 @@ HRESULT native_residency_offer(Device& device,const D3D12DDIARG_OFFERRESOURCES* 
             ddi_refusal("OfferResources: the runtime gave no offer or reclaim callback; nothing is offered");
         return S_OK;
     }
-    OfferLock held(device.offer_lock);
+    SrwExclusive held(device.offer_lock);
     auto& offered=device.offered;
     try{
         std::sort(want.begin(),want.end());want.erase(std::unique(want.begin(),want.end()),want.end());
@@ -169,7 +162,7 @@ HRESULT native_residency_reclaim(Device& device,D3D12DDIARG_RECLAIMRESOURCES_000
     std::vector<D3DKMT_HANDLE> of_object,list;std::vector<BOOL> discarded;
     if(resolve_each(args->NumObjects,args->pObjects,resolve,cookie,of_object,"ReclaimResources")!=S_OK)
         return E_OUTOFMEMORY;
-    OfferLock held(device.offer_lock);
+    SrwExclusive held(device.offer_lock);
     auto& offered=device.offered;
     try{
         list.reserve(of_object.size());

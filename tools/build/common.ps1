@@ -408,6 +408,49 @@ function Add-MesonVariants([string[]]$Options, $ConfigsFile, [string]$Compiler, 
     return @($Options)
 }
 
+# With /Brepro the two include forms of vulkan_core.h can give VkStructureType
+# two CodeView file names even with -gline-tables-only. ThinLTO then imports
+# two enum definitions and LLVM 23.1.4 can loop while it writes the PDB.
+# Keep these maps after the general source map. The last matching prefix wins.
+function Get-VulkanHeaderDebugMaps([string]$Source, [string]$Build) {
+    $src = $Source.TrimEnd('\', '/')
+    $relative = [IO.Path]::GetRelativePath($Build, $Source).TrimEnd('\', '/')
+    foreach ($sub in 'include\vulkan', 'khronos\Vulkan-Headers\include\vulkan', 'include\vulkan\include\vulkan') {
+        $header = Join-Path $src "$sub\vulkan_core.h"
+        if (Test-Path -LiteralPath $header -PathType Leaf) {
+            "/clang:-fdebug-prefix-map=$src\$sub/vulkan_core.h=$src\$sub\vulkan_core.h"
+            if ($relative -ne $src) {
+                "/clang:-fdebug-prefix-map=$relative\$sub/vulkan_core.h=$src\$sub\vulkan_core.h"
+            }
+        }
+    }
+}
+
+# Check what Meson gave the compiler. A list of object names goes stale when
+# Mesa adds a file. Check all Vulkan compile commands before Ninja starts.
+function Test-RadvHeaderMaps([string]$Source, [string]$Build) {
+    $maps = @(Get-VulkanHeaderDebugMaps $Source $Build)
+    if (!$maps.Count) { throw 'No vulkan_core.h debug path map for RADV ThinLTO' }
+    $relative = [IO.Path]::GetRelativePath($Build, $Source)
+    if ($relative -ne $Source) { $maps = @("/clang:-fdebug-prefix-map=$relative=$Source") + $maps }
+    $commands = Get-Content -LiteralPath (Join-Path $Build 'compile_commands.json') -Raw | ConvertFrom-Json
+    $counts = [ordered]@{ radv = 0; vulkan = 0 }
+    foreach ($c in $commands) {
+        $path = $c.output.Replace('\', '/')
+        if ($path.StartsWith('src/amd/vulkan/')) { $counts.radv++ }
+        elseif ($path.StartsWith('src/vulkan/')) { $counts.vulkan++ }
+        else { continue }
+        $actual = @([regex]::Matches($c.command, '"[^"]*"|\S+') |
+            ForEach-Object { $_.Value.Trim('"') } | Where-Object { $_ -clike '/clang:-fdebug-prefix-map=*' })
+        if ($actual.Count -lt $maps.Count -or
+                ($actual[-$maps.Count..-1] -join ' ') -cne ($maps -join ' ')) {
+            throw "Missing or out-of-order vulkan_core.h debug path map for $path"
+        }
+    }
+    if (!$counts.radv -or !$counts.vulkan) { throw 'Missing RADV or Vulkan compile commands for ThinLTO' }
+    return [ordered]@{ maps = $maps; commands = $counts }
+}
+
 # The MSVC switches that make a meson build give the same bytes from the same commit in another directory
 # (docs/archive/design/reproducible-builds.md). /Brepro: no clock in the objects and the image. /PDBALTPATH:%_PDB%: the
 # CodeView record names the PDB file only. /FC with /d1trimfile: __FILE__ and the hash in the name of an anonymous
@@ -452,24 +495,7 @@ function Add-ReproducibleMesonOptions([string[]]$Options, [string]$Source, [stri
         $compile = '/Brepro' + (($prefixes | ForEach-Object { " /clang:-fmacro-prefix-map=$_=" }) -join '')
         $compile += " /clang:-fdebug-prefix-map=$Build=$token"
         if ($relative -ne $Source) { $compile += " /clang:-fdebug-prefix-map=$relative=$Source" }
-        # With /Brepro, clang-cl skips path canonicalization and keeps the forward slash from
-        # #include <vulkan/vulkan_core.h>, while #include <vulkan/vulkan.h> -> #include "vulkan_core.h"
-        # produces a backslash. Even under -gline-tables-only, clang-cl -gcodeview still emits the full
-        # VkStructureType enum when a function signature takes it, so two DIFile spellings stop ThinLTO
-        # from deduplicating VkStructureType and LLVM 23.1.4 writes a self-referencing LF_FIELDLIST
-        # continuation record that hangs lld-link during PDB emission. Normalize vulkan_core.h to one
-        # backslash spelling after the base prefix map (clang evaluates -fdebug-prefix-map last-match-wins).
-        $srcTrim = $Source.TrimEnd('\', '/')
-        $relTrim = $relative.TrimEnd('\', '/')
-        foreach ($vkSub in 'include\vulkan', 'khronos\Vulkan-Headers\include\vulkan', 'include\vulkan\include\vulkan') {
-            $vkHeader = Join-Path $srcTrim "$vkSub\vulkan_core.h"
-            if (Test-Path -LiteralPath $vkHeader -PathType Leaf) {
-                $compile += " /clang:-fdebug-prefix-map=$srcTrim\$vkSub/vulkan_core.h=$srcTrim\$vkSub\vulkan_core.h"
-                if ($relTrim -ne $srcTrim) {
-                    $compile += " /clang:-fdebug-prefix-map=$relTrim\$vkSub/vulkan_core.h=$srcTrim\$vkSub\vulkan_core.h"
-                }
-            }
-        }
+        foreach ($map in (Get-VulkanHeaderDebugMaps $Source $Build)) { $compile += " $map" }
     } else {
         $compile = "/Brepro /FC /d1trimfile:$Source /d1trimfile:$Build"
     }
@@ -623,6 +649,22 @@ function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$(Split-Path -Leaf $Exe) failed with exit code $LASTEXITCODE" }
 }
 
+# Runs one host test of a recipe with a time bound. A test that waits for ever, for example for a lock that nobody
+# gives back, ends the build with the name of the test. The test writes to the console of the recipe.
+function Invoke-HostTest([string]$Exe, [string]$Name, [string[]]$Arguments = @(), [int]$Seconds = 300) {
+    Write-Host "== $Name"
+    $psi = [Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Exe).ProviderPath)
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.WorkingDirectory = (Get-Location).ProviderPath
+    $p = [Diagnostics.Process]::Start($psi)
+    if (-not $p.WaitForExit($Seconds * 1000)) {
+        $p.Kill($true); $p.WaitForExit()
+        throw "$Name did not end in $Seconds s"
+    }
+    if ($p.ExitCode) { throw "$Name failed ($($p.ExitCode))" }
+}
+
 # Strictly offline, opt-in compiler cache wrapper (sccache or ccache) for clang-cl Meson builds.
 # Off by default; enabled only by -CompilerCache or BC250_SCCACHE (1/auto/on/ccache or an explicit exe path).
 # Clears every remote/cloud backend variable so no network access can occur, and falls back transparently if absent.
@@ -703,4 +745,20 @@ function Resolve-Bc250CompilerCache([string]$Root, [string]$CompilerCache = '',
     $ver = Get-ToolVersion $exe @('--version')
     Write-Host "compiler cache: $kind active ($exe, offline dir $cacheDir)"
     return [pscustomobject]@{ enabled = $true; kind = $kind; exe = $exe; dir = $cacheDir; version = $ver; reason = 'active' }
+}
+
+# The sources and include directories of the compute H.264 decoder (driver/umd/h264-decode) that the D3D11 shell
+# links in its lab flavour: ddi-video-decode-compute.cpp is the only caller. Not the host test parts (tests/,
+# reference/, gpu/d3d11_executor.cpp). Empty lists for the release flavour, so that shell does not contain the code.
+function Get-Bc250H264DecodeSources([string]$Repo, [switch]$Lab) {
+    if (-not $Lab) { return [pscustomobject]@{ Sources = @(); Includes = @() } }
+    $decode = Join-Path $Repo 'driver\umd\h264-decode'
+    $shared = Join-Path $Repo 'driver\umd\h264'
+    $sources = @((Join-Path $shared 'h264_tables.cpp'), (Join-Path $shared 'cabac_tables.cpp')) +
+        (@('syntax\bitreader.cpp', 'syntax\slice_header.cpp', 'syntax\cavlc.cpp', 'syntax\cavlc_reader.cpp',
+           'syntax\cabac_reader.cpp', 'syntax\ref_lists.cpp', 'syntax\scaling.cpp', 'syntax\picture_decoder.cpp',
+           'cpu\cpu_store.cpp', 'cpu\avx2_kernels.cpp', 'cpu\row_reconstructor.cpp', 'cpu\row_pipeline.cpp',
+           'gpu\upload_export.cpp',
+           'dxva\picture_params.cpp', 'dxva\frame_decoder.cpp') | ForEach-Object { Join-Path $decode $_ })
+    [pscustomobject]@{ Sources = $sources; Includes = @("/I$decode\syntax", "/I$shared") }
 }

@@ -10,6 +10,7 @@
 #include "../shim/bc250_dp_train.h"
 #include "../shim/bc250_dp_dsc.h"
 #include "edid.h"
+#include "display_io.h"
 #include "dcn_scale.h"
 
 #define BC250_MODESET_DPCD_BYTES 16ul       // DPCD 0x000-0x00F: the receiver capability fields, for the log
@@ -28,6 +29,7 @@ typedef struct _BC250_MODESET {
     ULONG InheritedGateWord;               // the word that check read (BD-169: the start record carries both)
     BOOLEAN InheritedFixed;                // scaler/timing retained; only the GOP source is offered
     volatile LONG InheritedSupportCalls, InheritedCofuncCalls, InheritedCommitCalls; // first 16 calls per start
+    BC250_AUX_PATH Aux0;
     LONG AuxStatus;                         // the AUX session's result (0 = the EDID was read)
     ULONG EdidReason;                       // enum bc250_edid_reason
     BOOLEAN EdidValid;                      // the base block passed its checks
@@ -53,7 +55,7 @@ typedef struct _BC250_MODESET {
     BC250_EDID_INFO Info;
     BC250_MODE_LIST Modes;
     // The committed source size. Post's until a commit changes it. Written only while wddm.c's primary transaction
-    // is held (WddmPrimaryExclusiveBegin), so the flip DDI, which holds that transaction itself, reads a stable pair.
+    // is held (WddmPrimaryExclusiveBeginClaim), so the flip DDI, which holds that transaction itself, reads a stable pair.
     volatile LONG SourceWidth, SourceHeight;
     ULONG Scaling;                          // enum bc250_scaling of the committed plan
     BC250_SCALER_PLAN Plan;                 // the committed plan (valid while PipeChanged)

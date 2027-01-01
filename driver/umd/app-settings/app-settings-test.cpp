@@ -268,6 +268,27 @@ void precedence_tests() {
     }
 }
 
+void shell_output_tests() {
+    Fake f;
+    for(unsigned i=0;i<as::kCount;++i) {
+        const auto key=static_cast<Setting>(i);
+        const unsigned value=key==Setting::FrameRateLimit ? 60 : key==Setting::ShaderModelLimit ? 606 : 1;
+        f.dword(L"game.exe",as::descriptor(key).value,value);
+    }
+    const auto s=run(f);
+    char line[1024];
+    as::format_effective(s,"d3d11",as::kD3d11Applied,line,sizeof(line));
+    CHECK(std::string(line)=="amdgpu-wddm settings: api=d3d11 app=Game.EXE FrameRateLimit=60/application "
+        "VSync=1/application Anisotropy=1/application MaxFrameLatency=1/application PerformanceOverlay=1/application "
+        "RenderOnCpu=1/application/not-applied FsrUpgrade=1/application/not-applied "
+        "LinearAlgebraEmulation=1/application/not-applied ShaderModelLimit=606/application/not-applied");
+    as::format_effective(s,"d3d12",as::kD3d12Applied,line,sizeof(line));
+    CHECK(std::string(line)=="amdgpu-wddm settings: api=d3d12 app=Game.EXE FrameRateLimit=60/application "
+        "VSync=1/application Anisotropy=1/application MaxFrameLatency=1/application PerformanceOverlay=1/application/not-applied "
+        "RenderOnCpu=1/application/not-applied FsrUpgrade=1/application "
+        "LinearAlgebraEmulation=1/application ShaderModelLimit=606/application");
+}
+
 void output_tests() {
     Fake f;f.dword(L"",L"FrameRateLimit",60);f.dword(L"game.exe",L"Anisotropy",16);
     f.env["AMDGPU_WDDM_PERFORMANCE_OVERLAY"]="1";f.dword(L"",L"MaxFrameLatency",2);f.dword(L"",L"VSync",1);
@@ -712,6 +733,7 @@ int main() {
     range_tests();
     precedence_tests();
     output_tests();
+    shell_output_tests();
     limiter_tests();
     env_tests();
     registry_tests();

@@ -86,9 +86,10 @@ if ($reservations.Count -lt 5 -or -not ($reservations -match 'BC250_VRAM_SMU_TAB
     "#pragma once`r`n" + ($reservations -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
 
 Write-Host 'compile (binding, user mode)'
+$cpuPolicy = Join-Path $shim 'bc250_cpu.c'
 Invoke-Tool (Join-Path $bin 'cl.exe') (@('/nologo', '/c', '/TC', '/W4', '/WX', '/Od', '/Zi', '/D_CRT_SECURE_NO_WARNINGS',
     "/I$Out", "/I$here", "/I$kmd") + $incUser +
-    @("/Fo$objNative\", "/Fd$objNative\cl.pdb", $policy, (Join-Path $here 'smu_metrics_native_test.c')))
+    @("/Fo$objNative\", "/Fd$objNative\cl.pdb", $policy, $cpuPolicy, (Join-Path $here 'smu_metrics_native_test.c')))
 
 $link = @('/nologo', '/DEBUG', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE',
     "/LIBPATH:$sdklib\ucrt\x64", "/LIBPATH:$sdklib\um\x64", "/LIBPATH:$($msvc.FullName)\lib\x64")

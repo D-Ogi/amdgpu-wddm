@@ -273,62 +273,52 @@ Bc250PhxIpExtractBase(const BC250_IP_TABLE *Table,
     return 1;
 }
 
+/* Extract a non-zero base dword for die-0 (HwId, instance 0) after verifying
+ * its major/minor/rev IP version and minimum segment count. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxIpExtractVersionedBaseNonZero(const BC250_IP_TABLE *Table,
+                                     uint16_t HwId,
+                                     uint32_t ExpectedVersion,
+                                     uint32_t MinBases,
+                                     uint32_t SegIdx,
+                                     uint32_t *OutBaseDw)
+{
+    const BC250_IP_BLOCK *block = 0;
+    uint32_t seg = 0u;
+
+    if (OutBaseDw != 0) {
+        *OutBaseDw = 0u;
+    }
+    if (Table == 0 || OutBaseDw == 0) {
+        return 0;
+    }
+    if (!Bc250PhxIpFindUniquePresentDie0(Table, HwId, 0u, &block)) {
+        return 0;
+    }
+    if ((block->Version & 0xFFFFFF00u) != ExpectedVersion) {
+        return 0;
+    }
+    if (!Bc250PhxIpExtractBase(Table, HwId, 0u, MinBases, SegIdx, &seg) || seg == 0u) {
+        return 0;
+    }
+    *OutBaseDw = seg;
+    return 1;
+}
+
 /* Extract DMU seg2 base dword and enforce DCN 3.1.4 (major=3, minor=1, rev=4). */
 BC250_PHX_DCN314_INLINE int
 Bc250PhxDcn314ExtractDmuSeg2(const BC250_IP_TABLE *Table, uint32_t *OutSeg2Dw)
 {
-    const BC250_IP_BLOCK *block = 0;
-    uint32_t seg2 = 0u;
-
-    if (OutSeg2Dw != 0) {
-        *OutSeg2Dw = 0u;
-    }
-    if (Table == 0 || OutSeg2Dw == 0) {
-        return 0;
-    }
-    if (!Bc250PhxIpFindUniquePresentDie0(Table, (uint16_t)NAGI_PHX_HWID_DMU, 0u, &block)) {
-        return 0;
-    }
-    if ((block->Version & 0xFFFFFF00u) != BC250_IP_VERSION(3, 1, 4)) {
-        return 0;
-    }
-    if (!Bc250PhxIpExtractBase(Table, (uint16_t)NAGI_PHX_HWID_DMU, 0u, 5u, 2u, &seg2)) {
-        return 0;
-    }
-    if (seg2 == 0u) {
-        return 0;
-    }
-    *OutSeg2Dw = seg2;
-    return 1;
+    return Bc250PhxIpExtractVersionedBaseNonZero(Table, (uint16_t)NAGI_PHX_HWID_DMU,
+                                                 BC250_IP_VERSION(3, 1, 4), 5u, 2u, OutSeg2Dw);
 }
 
 /* Extract MMHUB seg1 base dword and enforce MMHUB 3.0.1 (major=3, minor=0, rev=1). */
 BC250_PHX_DCN314_INLINE int
 Bc250PhxDcn314ExtractMmhubSeg1(const BC250_IP_TABLE *Table, uint32_t *OutSeg1Dw)
 {
-    const BC250_IP_BLOCK *block = 0;
-    uint32_t seg1 = 0u;
-
-    if (OutSeg1Dw != 0) {
-        *OutSeg1Dw = 0u;
-    }
-    if (Table == 0 || OutSeg1Dw == 0) {
-        return 0;
-    }
-    if (!Bc250PhxIpFindUniquePresentDie0(Table, (uint16_t)NAGI_PHX_HWID_MMHUB, 0u, &block)) {
-        return 0;
-    }
-    if ((block->Version & 0xFFFFFF00u) != BC250_IP_VERSION(3, 0, 1)) {
-        return 0;
-    }
-    if (!Bc250PhxIpExtractBase(Table, (uint16_t)NAGI_PHX_HWID_MMHUB, 0u, 2u, 1u, &seg1)) {
-        return 0;
-    }
-    if (seg1 == 0u) {
-        return 0;
-    }
-    *OutSeg1Dw = seg1;
-    return 1;
+    return Bc250PhxIpExtractVersionedBaseNonZero(Table, (uint16_t)NAGI_PHX_HWID_MMHUB,
+                                                 BC250_IP_VERSION(3, 0, 1), 2u, 1u, OutSeg1Dw);
 }
 
 /* Extract NBIF (NBIO 7.7.0) seg0 and seg1 base dwords (MinBases=2; seg0 may be 0). */
@@ -510,22 +500,17 @@ Bc250PhxDcn314DecodePipe(const BC250_PHX_DCN314_PIPE_REGS *Regs,
             unknownTrans = 1u;
         } else {
             vramEnd = VramMcBase + VramSize;
-            if (vmid != 0u || width == 0u || height == 0u || surfaceBytes == 0ULL) {
-                unknownTrans = 1u;
-            } else if (flipPending != 0u) {
-                unknownTrans = 1u;
-            } else if (primaryAddr == 0ULL && inuseAddr == 0ULL) {
-                unknownTrans = 1u;
-            } else if (primaryAddr < VramMcBase || primaryAddr >= vramEnd ||
-                       surfaceBytes > (vramEnd - primaryAddr)) {
-                unknownTrans = 1u;
-            } else if (inuseAddr != 0ULL &&
-                       (inuseAddr < VramMcBase || inuseAddr >= vramEnd ||
-                        surfaceBytes > (vramEnd - inuseAddr))) {
-                unknownTrans = 1u;
-            } else if (dccEnabled != 0u &&
-                       (metaBytes == 0ULL || metaAddr < VramMcBase || metaAddr >= vramEnd ||
-                        metaBytes > (vramEnd - metaAddr))) {
+            if (vmid != 0u || width == 0u || height == 0u || surfaceBytes == 0ULL ||
+                flipPending != 0u ||
+                (primaryAddr == 0ULL && inuseAddr == 0ULL) ||
+                primaryAddr < VramMcBase || primaryAddr >= vramEnd ||
+                surfaceBytes > (vramEnd - primaryAddr) ||
+                (inuseAddr != 0ULL &&
+                 (inuseAddr < VramMcBase || inuseAddr >= vramEnd ||
+                  surfaceBytes > (vramEnd - inuseAddr))) ||
+                (dccEnabled != 0u &&
+                 (metaBytes == 0ULL || metaAddr < VramMcBase || metaAddr >= vramEnd ||
+                  metaBytes > (vramEnd - metaAddr)))) {
                 unknownTrans = 1u;
             }
         }

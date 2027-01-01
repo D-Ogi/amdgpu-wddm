@@ -16,13 +16,28 @@
 // BD-407: dcn.c's DcnPlaneFormatsOpen, extracted below, reads the plane format rule of this header.
 #include "../plane_format.h"
 #include "../dcn_caps.h"
-// BD-223 step R3: the record parser's version answer rides along with every DirectFlip flag, in both flavours.
-#define FLIP_SHOWN (BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_DISPLAYABLE)
 typedef long NTSTATUS;
 typedef unsigned long ULONG;
 typedef long LONG;
 typedef unsigned char* PUCHAR;
 typedef unsigned char BOOLEAN;
+typedef unsigned D3DDDI_VIDEO_PRESENT_TARGET_ID;
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+typedef LARGE_INTEGER PHYSICAL_ADDRESS;
+typedef unsigned int UINT;
+typedef unsigned long long ULONGLONG;
+typedef long long LONG64;
+#define FALSE 0
+#define TRUE 1
+static long InterlockedCompareExchange(volatile long* p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
+static long InterlockedExchange(volatile long* p,long v){long old=*p;*p=v;return old;}
+#include "../otg_vsync.h"
+// The trailer publishes the committed mode of the one active source, so the branch reads the real per-source
+// scan-out records. The test takes the driver's own definition, as the flip and synthetic adapter tests do.
+#include "../source_scanout.h"
+// BD-223 step R3: the record parser's version answer rides along with every DirectFlip flag, in both flavours.
+#define FLIP_SHOWN (BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_DISPLAYABLE)
+#define FLIP_SINGLE_1 (FLIP_SHOWN|(1u<<BC250_SCANOUT_CAPS_SOURCE_COUNT_SHIFT))
 #define STATUS_SUCCESS 0L
 #define STATUS_DEVICE_NOT_READY (-1L)
 #define STATUS_INVALID_DEVICE_STATE (-2L)
@@ -90,14 +105,13 @@ typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     struct bc250_phoenix_caps_input* PhoenixCaps;
     volatile long CommittedWireBpc;
     ULONG CommittedSourceFormat;
+    BC250_OTG_VSYNC Otg[BC250_OTG_COUNT];
+    volatile long OtgActiveMask;
 } BC250_DEVICE;
 static int testDesktopKillSwitch;
 static int GuardDesktopKillSwitch(void){return testDesktopKillSwitch;}
 /* BD-197 step 2: dcn.c's own DcnPlaneFormatsOpen, extracted as DcnPlaneFormatsOpenActual by the generator;
    dcn_flip_test.c holds the same function to the flip path. This wrapper counts the branch's questions. */
-#define FALSE 0
-#define TRUE 1
-static long InterlockedCompareExchange(volatile long* p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
 /* ntintsafe.h's plain read without a fence, which the trailer uses for the committed source format. */
 static ULONG ReadULongNoFence(const ULONG* p){return *p;}
 /* The WDK name of the format the trailer compares against. wddm.c holds the two equal with a C_ASSERT against
@@ -135,8 +149,9 @@ static NTSTATUS AmdIdentityQuery(void* process,const void* capability,volatile l
 #define BC250_WDDM_NODE_COMPUTE 2u
 // BD-247: ScanoutCapsLogged holds the trailer flags last logged, plus 1, so a line is written only on a change.
 // BD-223 Part S: ScaledPlane holds the start-latched scaled-plane flags passed to WddmMpoFlags.
-typedef struct {BOOLEAN DirectFlipHandshake;unsigned NodeCount;volatile long ScanoutCapsLogged;ULONG ScaledPlane;} BC250_WDDM;
-static long InterlockedExchange(volatile long* p,long v){long old=*p;*p=v;return old;}
+// Source holds the per-source scan-out records the trailer reads for the committed mode of the one active source.
+typedef struct {BOOLEAN DirectFlipHandshake;unsigned NodeCount;volatile long ScanoutCapsLogged;ULONG ScaledPlane;ULONG SourceCount;
+                BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES];} BC250_WDDM;
 static unsigned trailerLines;
 static void GuardLog(const char* format,...){(void)format;trailerLines++;}
 static BC250_WDDM wddmStorage;
@@ -304,11 +319,13 @@ int main(int argc,char**argv)
         // (2) With it on, and a buffer that holds the whole trailer: every header field, the flag, the
         // POST geometry, the identity trailer before it untouched, the caller's bytes after it untouched.
         wddm->DirectFlipHandshake=1;
+        wddm->SourceCount=1u;
+        Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0x250001u,0u);
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
         CHECK(scanout.magic==BC250_SCANOUT_CAPS_MAGIC && scanout.version==BC250_SCANOUT_CAPS_VERSION &&
-              scanout.size==sizeof(scanout) && scanout.flags==FLIP_SHOWN);
+              scanout.size==sizeof(scanout) && scanout.flags==FLIP_SINGLE_1);
         CHECK(scanout.post_width==1920 && scanout.post_height==1200);
         // BD-247: a rotated path clears the DirectFlip flag, so the shells compose; the identity and the values
         // that pin no rotation keep it.
@@ -327,7 +344,7 @@ int main(int argc,char**argv)
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==FLIP_SHOWN);
+        CHECK(scanout.flags==FLIP_SINGLE_1);
         CHECK(trailerLines==2);
         d.Rotation=0;
         // BD-223 Part S: release default gates MPO on WDDM 2.1+ (CHECK) and STRETCH_CAPS on WDDM 2.2+,
@@ -341,18 +358,18 @@ int main(int argc,char**argv)
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==FLIP_SHOWN && !(scanout.flags&BC250_SCANOUT_CAPS_MPO) &&
+        CHECK(scanout.flags==FLIP_SINGLE_1 && !(scanout.flags&BC250_SCANOUT_CAPS_MPO) &&
               !bc250_scanout_displayable_open(&scanout));
         d.WddmLevel=0x2100u;wddm->ScaledPlane=WddmScaledPlaneReleaseDefault(d.WddmLevel);
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_MPO) && bc250_scanout_displayable_open(&scanout)==1);
+        CHECK(scanout.flags==(FLIP_SINGLE_1|BC250_SCANOUT_CAPS_MPO) && bc250_scanout_displayable_open(&scanout)==1);
         d.WddmLevel=0x2900u;wddm->ScaledPlane=WddmScaledPlaneReleaseDefault(d.WddmLevel);
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_MPO));
+        CHECK(scanout.flags==(FLIP_SINGLE_1|BC250_SCANOUT_CAPS_MPO));
         CHECK(bc250_scanout_displayable_open(&scanout)==1);
         CHECK(bc250_scanout_mpo_planes(scanout.flags)==1u);
         // Hostile bits (TWO_PLANES at level 2.0) never emit MPO_PLANE1 in release.
@@ -360,7 +377,7 @@ int main(int argc,char**argv)
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_MPO) &&
+        CHECK(scanout.flags==(FLIP_SINGLE_1|BC250_SCANOUT_CAPS_MPO) &&
               !(scanout.flags&BC250_SCANOUT_CAPS_MPO_PLANE1) &&
               bc250_scanout_mpo_planes(scanout.flags)==1u);
         // BD-247 rotation clears DIRECT_FLIP, DISPLAYABLE and MPO together.
@@ -377,7 +394,7 @@ int main(int argc,char**argv)
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==FLIP_SHOWN && !(scanout.flags&BC250_SCANOUT_CAPS_MPO) &&
+        CHECK(scanout.flags==FLIP_SINGLE_1 && !(scanout.flags&BC250_SCANOUT_CAPS_MPO) &&
               !bc250_scanout_displayable_open(&scanout));
         // Display modes: with a smaller source mode committed, the trailer carries that mode, the geometry
         // the kernel's admission uses now. Back at the native mode it carries the POST geometry again.
@@ -397,14 +414,14 @@ int main(int argc,char**argv)
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS));
+        CHECK(scanout.flags==(FLIP_SINGLE_1|BC250_SCANOUT_CAPS_PLANE_FORMATS));
         {
             /* (2b1) The 10-bit source mode of the trailer. Four conditions hold it, and each one alone closes it:
                the HDR10 state of the display IP row, the plane formats flag, a committed wire of 10 bpc, and a
                committed source format of A2B10G10R10. The row comes from the device identity and the decision is
                the production one, so a build that admits no HDR10 publishes the flag for no state at all. */
             const unsigned int tenBit=BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
-            const unsigned int planes=FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS;
+            const unsigned int planes=FLIP_SINGLE_1|BC250_SCANOUT_CAPS_PLANE_FORMATS;
             const int capable=Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(0x13FE1002ul));
             const unsigned int full=capable?(planes|tenBit):planes;
             /* The queries of this block are not the ones the branch below counts. */
@@ -437,7 +454,7 @@ int main(int argc,char**argv)
             memset(extended,0xA5,sizeof(extended));
             CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
             memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-            CHECK(scanout.flags==FLIP_SHOWN);
+            CHECK(scanout.flags==FLIP_SINGLE_1);
             d.DcnPlaneFormats=1;d.CommittedWireBpc=0;d.CommittedSourceFormat=0;d.PciId=0;d.DcnCaps=NULL;
             memset(extended,0xA5,sizeof(extended));
             CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
@@ -456,52 +473,53 @@ int main(int argc,char**argv)
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
+        CHECK(scanout.flags==(FLIP_SINGLE_1|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
               planeFormatQuestions==1);
         d.Modeset.InheritedFixed=1;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
+        CHECK(scanout.flags==(FLIP_SINGLE_1|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
               planeFormatQuestions==2);
         d.RuntimePostValid=0;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==FLIP_SHOWN && planeFormatQuestions==3);
+        CHECK(scanout.flags==FLIP_SINGLE_1 && planeFormatQuestions==3);
         d.Modeset.InheritedFixed=0;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==FLIP_SHOWN);
+        CHECK(scanout.flags==FLIP_SINGLE_1);
         d.RuntimeDisplayChanged=0;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
+        CHECK(scanout.flags==(FLIP_SINGLE_1|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
               planeFormatQuestions==5);
         // The fixed inherited pipe alone (a scaled source mode on the inherited timing) is ARGB8888 only.
         d.Modeset.InheritedFixed=1;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==FLIP_SHOWN);
+        CHECK(scanout.flags==FLIP_SINGLE_1);
         d.Modeset.InheritedFixed=0;
         wddm->DirectFlipHandshake=0;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         for(j=BC250_ADAPTER_CAPS_BYTES;j<sizeof(extended);j++) CHECK(extended[j]==0xA5);
-        wddm->DirectFlipHandshake=1;d.DcnPlaneFormats=0;
+        wddm->DirectFlipHandshake=1;
+        wddm->SourceCount=1u;d.DcnPlaneFormats=0;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==FLIP_SHOWN);
+        CHECK(scanout.flags==FLIP_SINGLE_1);
         // Both together: a committed mode and the captured format.
         d.SourceWidth=1920;d.SourceHeight=1080;d.DcnPlaneFormats=1;
         memset(extended,0xA5,sizeof(extended));
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-        CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
+        CHECK(scanout.flags==(FLIP_SINGLE_1|BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
               scanout.post_width==1920 && scanout.post_height==1080);
         d.SourceWidth=0;d.SourceHeight=0;d.DcnPlaneFormats=0;
         // (2c) BD-223: BC250_SCANOUT_CAPS_DESKTOP_GPU is set iff DesktopCompositorReported != 0 &&
@@ -518,10 +536,103 @@ int main(int argc,char**argv)
                         memset(extended,0xA5,sizeof(extended));
                         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
                         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
-                        CHECK(scanout.flags==(FLIP_SHOWN|expect));
+                        CHECK(scanout.flags==(FLIP_SINGLE_1|expect));
                         CHECK(bc250_scanout_caps_desktop_gpu(&scanout)==(expect!=0u));
                     }
             d.DesktopCompositorReported=0;d.DesktopCpuCompositor=0;testDesktopKillSwitch=0;
+        }
+        // (2d) P019.6 Pre (6c): live active_sources topology in 24-byte v1 trailer:
+        // - MULTI_SOURCE is set iff active_sources != 1 (0 active or >= 2 distinct active sources).
+        // - 1-source clone on 2 OTGs counts as active_sources == 1.
+        // - SourceCount = 4 with active_sources = 1 publishes single_active_source (0 or 1) and source_count = 4.
+        // - Legacy v1 trailer with bits 9..16 == 0 decodes to source_count = 1u, single_active_source = 0u.
+        {
+            struct bc250_scanout_caps legacy={BC250_SCANOUT_CAPS_MAGIC,BC250_SCANOUT_CAPS_VERSION,sizeof(legacy),FLIP_SHOWN,1920,1200};
+            CHECK(bc250_scanout_single_source(&legacy)==1 &&
+                  bc250_scanout_source_count(&legacy)==1u &&
+                  bc250_scanout_single_active_source(&legacy)==0u);
+
+            // Render-only (SourceCount == 0): DIRECT_FLIP clear, MULTI_SOURCE set, single_source == 0.
+            wddm->SourceCount=0u;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.flags==BC250_SCANOUT_CAPS_MULTI_SOURCE && bc250_scanout_single_source(&scanout)==0);
+
+            // SourceCount = 4, active_sources = 1 on source 0.
+            wddm->SourceCount=4u;
+            Bc250OtgUnbind(d.Otg,&d.OtgActiveMask,1u);
+            Bc250OtgBind(d.Otg,&d.OtgActiveMask,0u,0x250001u,0u);
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(bc250_scanout_single_source(&scanout)==1 &&
+                  (scanout.flags&BC250_SCANOUT_CAPS_MULTI_SOURCE)==0u &&
+                  bc250_scanout_source_count(&scanout)==4u &&
+                  bc250_scanout_single_active_source(&scanout)==0u);
+
+            // 1-source clone on 2 OTGs (OTG 0 + OTG 1 both on source 0): still active_sources == 1!
+            Bc250OtgBind(d.Otg,&d.OtgActiveMask,1u,0x250002u,0u);
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(bc250_scanout_single_source(&scanout)==1 &&
+                  (scanout.flags&BC250_SCANOUT_CAPS_MULTI_SOURCE)==0u &&
+                  bc250_scanout_source_count(&scanout)==4u &&
+                  bc250_scanout_single_active_source(&scanout)==0u);
+
+            // SourceCount = 4, active_sources = 1 on source 1 (panel OTG 0 stopped, external OTG 1 on source 1).
+            Bc250OtgSetRunning(d.Otg,0u,FALSE);
+            Bc250OtgBind(d.Otg,&d.OtgActiveMask,1u,0x250002u,1u);
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(bc250_scanout_single_source(&scanout)==1 &&
+                  (scanout.flags&BC250_SCANOUT_CAPS_MULTI_SOURCE)==0u &&
+                  bc250_scanout_source_count(&scanout)==4u &&
+                  bc250_scanout_single_active_source(&scanout)==1u);
+
+            // The one active source carries its own committed mode, so the trailer publishes that mode and
+            // not the adapter fallback. Source 0 keeps a different mode, which the trailer must not read.
+            wddm->Source[0].ModeWidth=800u;wddm->Source[0].ModeHeight=600u;
+            wddm->Source[1].ModeWidth=2560u;wddm->Source[1].ModeHeight=1440u;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(bc250_scanout_single_active_source(&scanout)==1u &&
+                  scanout.post_width==2560 && scanout.post_height==1440);
+
+            // A source with no committed mode falls back to the adapter dimensions.
+            wddm->Source[1].ModeWidth=0u;wddm->Source[1].ModeHeight=0u;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.post_width==DisplaySourceWidth(&d) &&
+                  scanout.post_height==DisplaySourceHeight(&d));
+            wddm->Source[0].ModeWidth=0u;wddm->Source[0].ModeHeight=0u;
+
+            // SourceCount = 4, active_sources = 0 (all OTGs stopped) -> MULTI_SOURCE set.
+            Bc250OtgSetRunning(d.Otg,1u,FALSE);
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(bc250_scanout_single_source(&scanout)==0 &&
+                  (scanout.flags&BC250_SCANOUT_CAPS_MULTI_SOURCE)!=0u &&
+                  bc250_scanout_source_count(&scanout)==4u);
+
+            // SourceCount = 4, active_sources = 2 (OTG 0 on source 0 + OTG 1 on source 1) -> MULTI_SOURCE set.
+            Bc250OtgSetRunning(d.Otg,0u,TRUE);
+            Bc250OtgSetRunning(d.Otg,1u,TRUE);
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(bc250_scanout_single_source(&scanout)==0 &&
+                  (scanout.flags&BC250_SCANOUT_CAPS_MULTI_SOURCE)!=0u &&
+                  bc250_scanout_source_count(&scanout)==4u);
+
+            // Restore 1-source state for trailing assertions.
+            Bc250OtgUnbind(d.Otg,&d.OtgActiveMask,1u);
+            wddm->SourceCount=1u;
         }
         memcpy(&identity,extended+BC250_ADAPTER_IDENTITY_OFFSET,sizeof(identity));
         CHECK(identity.magic==BC250_ADAPTER_IDENTITY_MAGIC && identity.size==sizeof(identity));

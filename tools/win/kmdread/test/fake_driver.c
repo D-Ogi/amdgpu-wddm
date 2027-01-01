@@ -173,10 +173,15 @@ static NTSTATUS FakeHealth(BC250_ESCAPE_START_HEALTH *h)
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS FakeLog(BC250_ESCAPE_LOG *log)
+static NTSTATUS FakeLog(BC250_ESCAPE_LOG *log, UINT size)
 {
     unsigned long total = EnvNumber(L"BC250_FAKE_LOG_TOTAL", 150), from = log->From, returned = 0;
 
+    if (size >= sizeof(BC250_ESCAPE_LOG_EX)) {
+        BC250_ESCAPE_LOG_EX *ex = (BC250_ESCAPE_LOG_EX *)log;
+        ex->SummaryDropped = 0;
+        ex->SummaryCapacity = 0;
+    }
     log->Version = BC250_KMD_VERSION;
     if (EnvNumber(L"BC250_FAKE_NOT_ADMIN", 0)) {
         log->Status = BC250_ESCAPE_STATUS_NOT_ADMIN;
@@ -221,8 +226,10 @@ NTSTATUS APIENTRY FakeD3DKMTEscape(const D3DKMT_ESCAPE *escape)
     }
     if (head[1] == BC250_ESCAPE_RUN_CLOCK && escape->PrivateDriverDataSize == sizeof(BC250_ESCAPE_CLOCK))
         return FakeClock((BC250_ESCAPE_CLOCK *)head);
-    if (head[1] == BC250_ESCAPE_GET_LOG && escape->PrivateDriverDataSize == sizeof(BC250_ESCAPE_LOG))
-        return FakeLog((BC250_ESCAPE_LOG *)head);
+    if (head[1] == BC250_ESCAPE_GET_LOG &&
+        (escape->PrivateDriverDataSize == sizeof(BC250_ESCAPE_LOG) ||
+         escape->PrivateDriverDataSize == sizeof(BC250_ESCAPE_LOG_EX)))
+        return FakeLog((BC250_ESCAPE_LOG *)head, escape->PrivateDriverDataSize);
     if (head[1] == BC250_ESCAPE_RUN_START_HEALTH && escape->PrivateDriverDataSize == sizeof(BC250_ESCAPE_START_HEALTH))
         return FakeHealth((BC250_ESCAPE_START_HEALTH *)head);
     head[2] = BC250_ESCAPE_STATUS_UNKNOWN_COMMAND;

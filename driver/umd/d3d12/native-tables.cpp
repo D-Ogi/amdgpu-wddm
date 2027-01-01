@@ -342,11 +342,14 @@ struct PresentSourceCall {
     D3D12DDI_HRESOURCE surface;
     Device* device;
     unsigned* stage;
+    bool windowed_blt;
+    bool has_destination;
     HANDLE present_context;                     // set by a copy: the context its kernel present is made on
 };
-HRESULT present_source_direct(void* state,D3DKMT_HANDLE* allocation) noexcept {
+HRESULT present_source_direct(void* state,D3DKMT_HANDLE* allocation,bool* added_gpu_work) noexcept {
     const auto& call=*static_cast<const PresentSourceCall*>(state);
-    return engine_ddi::present_allocation(call.engine,call.surface,allocation);
+    return engine_ddi::present_allocation(call.engine,call.list,call.surface,call.windowed_blt,
+                                          call.has_destination,allocation,added_gpu_work);
 }
 HRESULT present_copy_mark_of(void* state,PresentCopyListMark** mark) noexcept {
     const auto& call=*static_cast<const PresentSourceCall*>(state);
@@ -432,7 +435,8 @@ HRESULT present_outputs(Device& device,D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMM
     // without private driver data: the queue's context is a UMD context, and the kernel driver refuses a present on
     // one (present-context.h, lab arm B of 2026-10-12 17:26Z). A failure is the device error of this present, as
     // every other stage's; a refusal for want of a reusable surface or of budget comes before anything is recorded.
-    PresentSourceCall call{engine_context(device),list,args->phSurfacesToPresent[0].hSurface,&device,&stage,nullptr};
+    PresentSourceCall call{engine_context(device),list,args->phSurfacesToPresent[0].hSurface,&device,&stage,
+                           present_copy_flags_admitted(args->Flags),args->hDstResource.pDrvPrivate!=nullptr,nullptr};
     if(args->hDstResource.pDrvPrivate){
         stage=4;
         // The destination may also be a surface this device opened (BD-075): the runtime named it and owns it for
@@ -443,7 +447,7 @@ HRESULT present_outputs(Device& device,D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMM
     hr=present_source({&call,present_source_direct,present_source_copy},from,stage,args->Flags);
     if(stage==8)present_copy_flags_refused(args->Flags.Value);
     if(hr!=S_OK)return hr;
-    if(from.added_gpu_work){
+    if(call.present_context){
         from.context=call.present_context;
         if(args->hDstResource.pDrvPrivate)present_copy_destination_check(call.engine,call.surface,args->hDstResource);
     }
@@ -541,6 +545,64 @@ template<auto Member,class Name> struct Extended96Binding:Name {
     static auto original() noexcept {return extended96_original().*Member;}
 };
 #endif
+using LinearAlgebraTable=sm610::LinearAlgebraDdiTable;
+const LinearAlgebraTable& linear_algebra_original() noexcept {
+    static const LinearAlgebraTable table=[]() noexcept {
+        LinearAlgebraTable value{};
+        const engine_ddi::FillInfo fill{sizeof(fill),resolve_engine};
+        (void)engine_ddi::fill_linear_algebra(&value,sizeof(value),&fill);
+        return value;
+    }();
+    return table;
+}
+struct LinearAlgebraName_pfnGetLinearAlgebraMatrixConversionDestinationInfo {
+    static constexpr const char* name() noexcept {return "pfnGetLinearAlgebraMatrixConversionDestinationInfo";}
+};
+struct LinearAlgebraName_pfnConvertLinearAlgebraMatrix {
+    static constexpr const char* name() noexcept {return "pfnConvertLinearAlgebraMatrix";}
+};
+template<auto Member,class Name> struct LinearAlgebraBinding:Name {
+    static auto original() noexcept {return linear_algebra_original().*Member;}
+};
+HRESULT fill_linear_algebra_table(Adapter&,UINT32 version,void* output,SIZE_T size,UINT number,
+    D3D12DDI_HRTTABLE) noexcept {
+    if(version!=sm610::kLinearAlgebraFeatureVersion)return DXGI_ERROR_UNSUPPORTED;
+    if(number || !output || size!=sizeof(LinearAlgebraTable))return E_INVALIDARG;
+    const auto& orig=linear_algebra_original();
+    if(!orig.pfnGetLinearAlgebraMatrixConversionDestinationInfo || !orig.pfnConvertLinearAlgebraMatrix)
+        return E_UNEXPECTED;
+    LinearAlgebraTable wrapped{};
+    wrapped.pfnGetLinearAlgebraMatrixConversionDestinationInfo=
+        &EntryThunk<decltype(wrapped.pfnGetLinearAlgebraMatrixConversionDestinationInfo),
+            LinearAlgebraBinding<&LinearAlgebraTable::pfnGetLinearAlgebraMatrixConversionDestinationInfo,
+                LinearAlgebraName_pfnGetLinearAlgebraMatrixConversionDestinationInfo>,
+            EntryPolicy>::call;
+    wrapped.pfnConvertLinearAlgebraMatrix=
+        &EntryThunk<decltype(wrapped.pfnConvertLinearAlgebraMatrix),
+            LinearAlgebraBinding<&LinearAlgebraTable::pfnConvertLinearAlgebraMatrix,
+                LinearAlgebraName_pfnConvertLinearAlgebraMatrix>,
+            EntryPolicy>::call;
+    *static_cast<LinearAlgebraTable*>(output)=wrapped;
+    return S_OK;
+}
+constexpr UINT32 kLinearAlgebraVersions[]={sm610::kLinearAlgebraFeatureVersion};
+constexpr ExtendedFeatureTable kLinearAlgebraTables[]={
+    {static_cast<D3D12DDI_TABLE_TYPE>(sm610::kLinearAlgebraTableType),fill_linear_algebra_table},
+};
+constexpr ExtendedFeatureEntry kDriverExtendedFeatures[]={
+    {static_cast<D3D12DDI_FEATURE_0020>(sm610::kLinearAlgebraFeatureId),
+     sm610::kCapsLinearAlgebraSupportMinDdi,
+     kLinearAlgebraVersions,
+     adapter_linear_algebra_supported,
+     kLinearAlgebraTables,
+     {}},
+};
+static_assert(extended_features_valid(kDriverExtendedFeatures),
+    "kDriverExtendedFeatures breaks a rule of extended-features.h");
+constexpr ExtendedFeatureRegistry kDriverExtendedFeatureRegistry{kDriverExtendedFeatures};
+}
+const ExtendedFeatureRegistry& driver_extended_feature_registry() noexcept {
+    return kDriverExtendedFeatureRegistry;
 }
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 void APIENTRY modern_core_error(D3D12DDI_HDEVICE handle,HRESULT hr) {

@@ -48,11 +48,12 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "notify_pairing.h"      // C50: which pass pairs a completion report with DxgkCbNotifyDpc
 #include "flip_state.h"          // BD-170 r6: the decisions of the flip state machine
 #include "mpo3_track.h"          // BD-307: plane 0 of the WDDM 2.1 MPO3 DDIs, its PresentId and its plane rule
+#include "source_scanout.h"      // the published primary, the writer and the owed reports of one source
 #include "amd_identity.h"        // the 608-byte AMD identity answer per process (FSR 4)
 #include "umd_submit_guard.h"    // ADR 0022: KMD graphics-family admission guard for UMD contexts and submits
 #include "umd_caps_dispatch.h"   // ADR 0022: GC-family UMDRIVERPRIVATE capability dispatch
 #include "memory_limits.h"       // ADR 0022: hardware-format DMA/IOMMU bounds and paging guards
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_kmd.h"
 #include "phoenix_paging.h"
 #endif
@@ -129,6 +130,8 @@ C_ASSERT(BC250_WDDM_INTERFACE_2_8 == DXGKDDI_INTERFACE_VERSION_WDDM2_8);
 C_ASSERT(BC250_WDDM_INTERFACE_2_9 == DXGKDDI_INTERFACE_VERSION_WDDM2_9);
 // The top level is the level of the interface this binary is compiled at, never above it.
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WDDM2_9 && BC250_WDDM_LEVEL_MAX == DXGKDDI_WDDMv2_9);
+// vrr_policy.h also keeps its number without the WDK.
+C_ASSERT(BC250_VRR_DURATION_MAX == DXGK_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3_DURATION_MAX);
 
 #define BC250_WDDM_TAG 'wW2B'
 #define BC250_WDDM_LOG_CALLS 8              // how many first calls of each DDI reach the guard log
@@ -166,7 +169,14 @@ C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WDDM2_9 && BC250
 // the node 2 selector (open in the release flavour) and the paging node: wddm->NodeCount is 3 only when node 1 exists too, so the
 // compute node's ordinal is always 2, the ordinal the RADV winsys names (RADV_DXGI_COMPUTE_NODE).
 #define BC250_WDDM_NODE_COMPUTE 2u
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#define BC250_WDDM_NODE_VCN 3u
+#define BC250_WDDM_NODE_COUNT_MAX 4u        // sizes every per-node array below, gates open or closed
+#define WddmNodeHasRing(Node) ((Node) == BC250_WDDM_NODE_3D || (Node) == BC250_WDDM_NODE_COMPUTE)
+#else
 #define BC250_WDDM_NODE_COUNT_MAX 3u        // sizes every per-node array below, gates open or closed
+#define WddmNodeHasRing(Node) ((Node) != BC250_WDDM_NODE_COPY)
+#endif
 #define BC250_WDDM_REPORT_RETRY_MAX 4L      // passes a completion report may be retried before it is dropped
 
 // The GPU virtual address space stage A declares. Four levels of nine index bits over 4 KB pages is what GFX10's
@@ -405,6 +415,9 @@ typedef struct _BC250_WDDM_OBJECT {
     // compute-context count. The flag is what DestroyContext counts out again, so a context that was never
     // counted (a GDI context, a refused blob, a version 2 blob) cannot lower the count.
     BOOLEAN ComputeContext;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    BOOLEAN VcnContextHeld;
+#endif
     unsigned long UmdIpType;
     unsigned long UmdHeap;
     ULONGLONG UmdBytes;
@@ -481,6 +494,7 @@ typedef struct _BC250_WDDM_WU_RECORD {
     ULONG Code;                 // BC250_FLIP_RECORD_WRITER_UNPROVEN
     ULONGLONG Request;          // the request's card address
     ULONG Flags;                // its DXGK_SETVIDPNSOURCEADDRESS_FLAGS
+    ULONG SourceId;             // the video present source that owned this writer
     ULONG Generation;           // the primary generation at the deposit (odd: the writer's)
     ULONG Writer;               // the writer's BC250_WRITER_*
     ULONG Deposit;              // DepositSequence of this deposit
@@ -645,6 +659,9 @@ static ULONG WddmScaledPlaneReleaseDefault(ULONG Level)
 static ULONG WddmScaledPlaneStart(ULONG Raw, BOOLEAN RawSet, BOOLEAN Handshake, BOOLEAN DesktopMpoAdmitted,
                                   ULONG IpState, ULONG Level)
 {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (GuardLabComposeWindows()) return 0;
+#endif
     if (!Handshake || !DesktopMpoAdmitted) return 0;
     if (IpState == BC250_DCN_SCALED_PLANE0_PROVEN) {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
@@ -995,14 +1012,8 @@ typedef struct _BC250_WDDM {
     LARGE_INTEGER VSyncLast;            // the performance counter at the last tick, for GetScanLine's phase
     LARGE_INTEGER VSyncFrequency;
 
-    BOOLEAN PrimaryNeedsRestore; // hardware address may change across retained power loss
-    ULONG PrimaryPitch;
-    ULONG PrimaryPlaneFormat;           // M15.14: plane_format.h format of the published primary; 0 = none yet
-    ULONGLONG PrimaryBytes;
-    PHYSICAL_ADDRESS PrimaryAddress;    // last successfully programmed address (retire only after flip pending clears)
-    volatile LONG PrimaryProgrammedSequence; // advances only after changed hardware programming succeeds
-    volatile LONG PrimarySequence;      // even = published; odd = programming, never spin at DIRQL
-    UINT PrimarySegment;
+    ULONG SourceCount;                                  // active video present sources (0..BC250_SCANOUT_SOURCES)
+    BC250_SOURCE_SCANOUT Source[BC250_SCANOUT_SOURCES]; // by VidPnSourceId
 
     // E20 (ADR 0011): the diagnostic CPU blit of a Blt present into the firmware framebuffer, behind EnablePresentBlit.
     volatile LONG GdiSurfaceTypesLogged;       // first size/fill request per GDI type, bounded to20 lines
@@ -1063,31 +1074,20 @@ typedef struct _BC250_WDDM {
     volatile LONG ExclusiveFailed;
     // BD-170 r7, the flip state machine (flip_state.h, docs/design/vidpn-flip.md section 7.2). Every field of this
     // block is written inside L, except the atomic WriterRecovery request. L is the interrupt lock of message 0: the flip transaction (WddmFlipLocked), the writer
-    // sections (WddmPrimaryExclusiveBegin, WddmWriterResume, WddmPrimaryExclusiveEnd,
+    // sections (WddmPrimaryExclusiveBeginClaim, WddmWriterResumeClaim, WddmPrimaryExclusiveEndClaim,
     // WddmFlipFlushed), E5 (WddmFlipFault) and WddmNotifyRoutine. The summary and the E5 DPC read them without L.
-    // Desired is the published primary above (PrimaryAddress, PrimaryPitch, PrimaryPlaneFormat, PrimaryBytes,
-    // PrimarySegment): the newest request this driver answered success for, programmed or deposited.
-    BOOLEAN WriterActive;               // a writer is between Begin and End; PrimarySequence is odd for it
-    BOOLEAN WriterResumed;              // the active writer called Resume: no DRAINED readback counts any more
-    BOOLEAN WriterDeposit;              // software-gate-closed Desired was deposited during the active writer
+    // Desired is the published primary of the source (Source above).
     volatile LONG WriterBusy;           // hardware flips refused while a long writer owns the pipe
     volatile LONG WriterBusyByKind[BC250_WRITER_KINDS];
-    // BD-195: every FALSE of WddmPrimaryExclusiveBegin, by writer kind, and the last one's kind, site
+    // BD-195: every FALSE of WddmPrimaryExclusiveBeginClaim, by writer kind, and the last one's kind, site
     // (BC250_WRITER_REFUSED_*), answer and status. Written outside L: diagnostics, read without L by the summary.
     volatile LONG WriterRefused;
     volatile LONG WriterRefusedByKind[BC250_WRITER_KINDS];
     ULONG WriterRefusedKind, WriterRefusedSite, WriterRefusedAnswer;
     NTSTATUS WriterRefusedStatus;
     volatile LONG WriterBridgePrograms, WriterBridgeRetired, WriterBridgeFailures;
-    BOOLEAN WriterReady;                // bridge retirement proved outside L, then committed under L
     volatile LONG WriterRecovery;       // queued section failure; consumed only inside L
-    BOOLEAN DesiredOwed;                // Desired is a next-VSync success that no CRTC_VSYNC report carried yet
-    ULONG DepositSequence;              // advances at every deposit, so that a programmed deposit is the newest one
-    // BD-407: an owed flip that End could not program. The next vblank reports RetireAddress in software, and the
-    // report that carries it clears RetireOwed. OwedRetired counts the owed flips that a software report retired.
-    BOOLEAN RetireOwed;
-    PHYSICAL_ADDRESS RetireAddress;
-    volatile LONG OwedRetired;
+    volatile LONG OwedRetired;          // owed flips that End could not program and a software report completed
     volatile LONG Faulting;            // E5 was entered on this start (F0); this block is freed at the stop
     ULONG FaultCode;                    // the first fault's BC250_FLIP_FAULT_* code
     UINT FaultNode;                     // and its node ordinal
@@ -1120,7 +1120,6 @@ typedef struct _BC250_WDDM {
     volatile LONG FlipLockedMaxUs;      // the longest flip transaction inside L, programming and E5 included
     // W-u: the active writer's BC250_WRITER_* (Begin), the deposits' records and the longest time from a W-u deposit
     // to its writer's End. FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN] counts them.
-    ULONG WriterKind;
     volatile LONG WuRecordNext;
     volatile LONG WuToEndMaxUs;
     BC250_WDDM_WU_RECORD WuRecords[BC250_WDDM_WU_RECORDS];
@@ -1200,18 +1199,6 @@ typedef struct _BC250_WDDM {
     // train carries three changes at once and a lab failure must be attributable to one of them without a
     // rebuild (scratch/train/TRAIN-b18.md rule 4).
     BOOLEAN ScanoutAdmitGate;
-    // The application allocation the plane is reading, as its BC250_WDDM_OBJECT::Serial and never as its
-    // address: DestroyAllocation compares the serial of the allocation it is about to free against it and
-    // restores the firmware surface on a match, because nothing else ties an application swap-chain
-    // buffer's lifetime to the video present source.
-    //   The serial and not the pointer, because this value outlives the object it names in one path: a
-    // programming sequence that failed puts the previous flip's value back (see
-    // Bc250WddmSetVidPnSourceAddress), and a destroy may already have freed that object. A pointer would
-    // then be a stale address that the next object allocated at the same address would match, which would
-    // take the plane back to the firmware surface for a buffer nobody destroyed. A serial is
-    // adapter-unique, nonzero and never reused, so the compare can only ever match the object it means.
-    volatile LONG64 ScanoutObject;
-
     // HLK gap G1, kernel-mode GDI hardware acceleration (docs/design/gdi-hw-accel.md). The gate is
     // EnableGdiHwAccel, read once at WddmStart; GdiHwAccel is that gate AND a translator that can
     // perform every operation the OS may then send, which is what the capability bit promises.
@@ -1307,16 +1294,19 @@ typedef struct _BC250_WDDM {
     volatile LONG Mpo3PlaneChecks[BC250_PLANE_VERDICTS];
     volatile LONG Mpo3ChecksScaled;
     volatile LONG Mpo3SetsScaled, Mpo3SetsUnapproved;
-    // BD-307: plane 0 of the WDDM 2.1 MPO3 DDIs, both flavours. Mpo3 is written inside L only (WddmFlipLocked,
-    // WddmMpo3KeepLocked, WddmMpo3Notify). The counters: Check answers by verdict, flips handed to the transaction,
-    // requests with no new surface (a disabled plane, or none), refusals before the transaction, flips the transaction
-    // failed, next-VSync requests answered as immediate, the OVERLAY2 reports with and without a plane, and
+    // Plane 0 of the WDDM 2.1 MPO3 DDIs, both flavours. The counters: Check answers by verdict, flips handed to the
+    // transaction, requests with no new surface (a disabled plane, or none), refusals before the transaction, flips the
+    // transaction failed, next-VSync requests answered as immediate, the OVERLAY2 reports with and without a plane, and
     // PostMultiPlaneOverlayPresent calls. Mpo3Notes is the log budget of the three DDIs.
-    BC250_MPO3_TRACK Mpo3;
     volatile LONG Mpo3Checks[BC250_MPO3_VERDICTS];
     volatile LONG Mpo3Flips, Mpo3Kept, Mpo3Empty, Mpo3Refused, Mpo3Failed, Mpo3Converted;
     volatile LONG Mpo3Reports, Mpo3ReportsEmpty, Mpo3PostPresents, Mpo3Notes;
     volatile LONG Mpo3Retries;          // flips refused while a writer owned the pipe, answered STATUS_RETRY
+    // The frame time of the requests of the MPO3 DDI that the driver took (vrr_policy.h Bc250VrrFlipFrameTime): 0 the rate
+    // of the mode, 1 one fixed time (the last one in Mpo3FrameTimeLast, in units of 100 ns), 2 the whole variable range.
+    // Mpo3FrameTimeOwn counts the ones of 2 for which Windows gave no time. Mpo3NoTearing counts the flips among them that
+    // must start as soon as possible, but only in the blank period (FlipImmediateNoTearing).
+    volatile LONG Mpo3FrameTimes[3], Mpo3FrameTimeLast, Mpo3FrameTimeOwn, Mpo3NoTearing;
     // The plane rule's verdict for every enabled plane 0 the flip DDI was given, and the first plane with a verdict
     // other than ok (the flip programs the full surface anyway, Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3).
     volatile LONG Mpo3FlipVerdicts[BC250_MPO3_VERDICTS];
@@ -1507,6 +1497,14 @@ BC250_AMD_IDENTITY_PROCESS* WddmProcessIdentity(_In_opt_ HANDLE KmdProcess)
     return object != NULL ? &object->AmdIdentity : NULL;
 }
 
+// Pair with the publication order of WddmDesktopCompositorEscape.
+static int WddmDesktopOnGpu(_Inout_ BC250_DEVICE* Device)
+{
+    return InterlockedCompareExchange(&Device->DesktopCompositorReported, 0, 0) != 0 &&
+           InterlockedCompareExchange(&Device->DesktopCpuCompositor, 0, 0) == 0 &&
+           !GuardDesktopKillSwitch();
+}
+
 // BD-296 part (b): the router in dwm.exe reports the compositor of its desktop decision. Software state of the device
 // only (the four Desktop* words, which WddmStart resets), so the escape needs no adapter synchronization and reads no
 // WDDM block. Compositor is display.c's check of the caller's token user. Every refusal leaves the placement as it was.
@@ -1692,18 +1690,87 @@ static void WddmNotifyCall(_In_ BC250_DEVICE* Device, _In_ DXGKARGCB_NOTIFY_INTE
 
 typedef struct _BC250_WDDM_NOTIFY {
     BC250_DEVICE* Device;
+    BC250_SOURCE_SCANOUT* Source;
+    BC250_OTG_VSYNC* Otg;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
+    ULONG Sequence;
+    LONG RouteGen;
+    ULONG Flags;
+    BOOLEAN CheckSequence;
+    BOOLEAN CheckHardwareActive;
     BOOLEAN Suppressed;
 } BC250_WDDM_NOTIFY;
 
-// BD-439: true while any next-VSync flip awaits a CRTC_VSYNC (or MPO2) report to retire it.
+#define BC250_WDDM_NOTIFY_CHECK_SEQ     1u
+#define BC250_WDDM_NOTIFY_CHECK_HW      2u
+#define BC250_WDDM_NOTIFY_PAIR_PASS     4u
+#define BC250_WDDM_NOTIFY_SOFTWARE      8u
+#define BC250_WDDM_NOTIFY_STOPPED_ROUTE 16u
+
+static BOOLEAN WddmOtgHardwareActive(_In_ const BC250_DEVICE* Device)
+{
+    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4_GOP) return FALSE;
+#if defined(WDDM_OTG_HW_ACTIVE_TEST_HOOK)
+    return WDDM_OTG_HW_ACTIVE_TEST_HOOK(Device);
+#elif defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device != NULL && Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
+        return PhoenixDcn314IsActive(Device);
+    return TRUE;
+#else
+    return TRUE;
+#endif
+}
+
+static ULONG WddmActiveSources(_In_ const BC250_WDDM* Wddm)
+{
+    return Wddm->SourceCount < BC250_SCANOUT_SOURCES ? Wddm->SourceCount : BC250_SCANOUT_SOURCES;
+}
+
+static BC250_SOURCE_SCANOUT* WddmSource(_Inout_opt_ BC250_WDDM* Wddm, ULONG SourceId)
+{
+    if (Wddm == NULL || SourceId >= Wddm->SourceCount || SourceId >= BC250_SCANOUT_SOURCES) return NULL;
+    return &Wddm->Source[SourceId];
+}
+
+// Writers keep running on a render-only start (SourceCount == 0) on slot 0 for the unbound source id,
+// preserving mutual exclusion and the full writer state machine without changing behaviour.
+static BC250_SOURCE_SCANOUT* WddmWriterSource(_Inout_opt_ BC250_WDDM* Wddm, ULONG SourceId)
+{
+    if (Wddm == NULL) return NULL;
+    if (SourceId < Wddm->SourceCount && SourceId < BC250_SCANOUT_SOURCES) return &Wddm->Source[SourceId];
+    if (Wddm->SourceCount == 0u && SourceId == BC250_SCANOUT_SOURCE_UNBOUND) return &Wddm->Source[0];
+    return NULL;
+}
+
+static ULONG WddmSourceId(_In_ const BC250_WDDM* Wddm, _In_ const BC250_SOURCE_SCANOUT* Source)
+{
+    return (ULONG)(Source - Wddm->Source);
+}
+
+// BD-439: true while any next-VSync flip on this source awaits a CRTC_VSYNC (or MPO2) report to retire it.
 // Authoritative inside L (WddmNotifyRoutine); lock-free fast-path hint at DISPATCH_LEVEL
 // (WddmDcnVsync, WddmVSyncDpcTick) so idle vblanks with VSyncEnabled == 0 skip DxgkCbSynchronizeExecution.
-static BOOLEAN WddmHasOwedFlip(_In_ const BC250_WDDM* Wddm)
+static BOOLEAN WddmHasOwedFlip(_In_ const BC250_SOURCE_SCANOUT* Source)
 {
-    return (*(const volatile BOOLEAN*)&Wddm->DesiredOwed ||
-            *(const volatile BOOLEAN*)&Wddm->RetireOwed ||
-            *(const volatile unsigned*)&Wddm->Mpo3.PendingValid != 0u) ? TRUE : FALSE;
+    return (*(const volatile BOOLEAN*)&Source->DesiredOwed ||
+            *(const volatile BOOLEAN*)&Source->RetireOwed ||
+            *(const volatile unsigned*)&Source->Mpo3.PendingValid != 0u) ? TRUE : FALSE;
+}
+
+// Both records count: the object the plane reads now and the one a deferred restore will program. Matching one
+// too many only costs a bridge restore before the free; matching one too few frees storage the plane still
+// names or the restore still needs.
+static BOOLEAN WddmAllocationScanned(_In_ const BC250_WDDM* Wddm, ULONGLONG Serial)
+{
+    ULONG s, count = WddmActiveSources(Wddm);
+    for (s = 0; s < count; s++) {
+        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].ScanoutObject, 0, 0) == (LONG64)Serial)
+            return TRUE;
+        if (InterlockedCompareExchange64((volatile LONG64*)&Wddm->Source[s].PendingScanoutObject, 0, 0) ==
+            (LONG64)Serial)
+            return TRUE;
+    }
+    return FALSE;
 }
 
 static int CalibrateRead(void* Context, unsigned long Offset, unsigned long* Value)
@@ -1725,7 +1792,7 @@ static void WddmReadGpuClockDirql(_In_ BC250_DEVICE* Device, _Out_ ULONGLONG* Fr
     unsigned long hi = 0, lo = 0;
 
     *Frequency = gpuHz;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && (Device->Mmio != NULL || PhoenixKmdIsLiveWddm(Device)) &&
         Device->ClockTsc.MmioValid != 0 &&
 #else
@@ -1752,7 +1819,8 @@ static void WddmReadGpuClockDirql(_In_ BC250_DEVICE* Device, _Out_ ULONGLONG* Fr
 // DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2). Type 18, CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY3, is the hardware flip queue's
 // report (hardware-flip-queue.md:242), and this driver has no flip queue. Returns FALSE when the report stays the
 // CRTC_VSYNC one. The caller keeps its own copy of the data, so DesiredOwed is decided on the CRTC_VSYNC address.
-static BOOLEAN WddmMpo3Notify(_In_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA* Data)
+static BOOLEAN WddmMpo3Notify(_In_ BC250_DEVICE* Device, _Inout_opt_ BC250_SOURCE_SCANOUT* Source,
+                              _In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA* Data)
 {
     BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA mpo;
@@ -1760,8 +1828,8 @@ static BOOLEAN WddmMpo3Notify(_In_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NO
     unsigned count = 0;
     unsigned long long presentId = 0;
 
-    if (wddm == NULL || Data->InterruptType != DXGK_INTERRUPT_CRTC_VSYNC) return FALSE;
-    if (!Bc250Mpo3Report(&wddm->Mpo3, Data->CrtcVsync.PhysicalAddress.QuadPart, &count, &presentId)) return FALSE;
+    if (wddm == NULL || Source == NULL || Data->InterruptType != DXGK_INTERRUPT_CRTC_VSYNC) return FALSE;
+    if (!Bc250Mpo3Report(&Source->Mpo3, Data->CrtcVsync.PhysicalAddress.QuadPart, &count, &presentId)) return FALSE;
     RtlZeroMemory(&mpo, sizeof(mpo));
     RtlZeroMemory(&layer, sizeof(layer));
     layer.LayerIndex = 0;
@@ -1779,6 +1847,141 @@ static BOOLEAN WddmMpo3Notify(_In_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NO
     return TRUE;
 }
 
+static BOOLEAN WddmNotifyOtgStaleLocked(_In_ const BC250_WDDM_NOTIFY* notify)
+{
+    if (notify->Otg == NULL) return FALSE;
+    return (!Bc250OtgIsRunning(notify->Otg) ||
+            Bc250OtgInvalidationPending(notify->Otg) ||
+            notify->Otg->RouteGen != notify->RouteGen ||
+            notify->Otg->TargetId != notify->Data.CrtcVsync.VidPnTargetId ||
+            (notify->CheckHardwareActive && !WddmOtgHardwareActive(notify->Device))) ? TRUE : FALSE;
+}
+
+static BOOLEAN WddmNotifySequenceStaleLocked(_In_ const BC250_WDDM_NOTIFY* notify,
+                                             _In_ const BC250_SOURCE_SCANOUT* source)
+{
+    if (notify->CheckSequence && (ULONG)source->PrimarySequence != notify->Sequence &&
+        ((source->DesiredOwed &&
+          notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->PrimaryAddress.QuadPart) ||
+         (source->RetireOwed &&
+          notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->RetireAddress.QuadPart) ||
+         source->Mpo3.PendingValid != 0u))
+        return TRUE;
+    return FALSE;
+}
+
+static BOOLEAN WddmNotifyCloneGateLocked(_Inout_ BC250_WDDM_NOTIFY* notify,
+                                         _In_ const BC250_SOURCE_SCANOUT* source, BOOLEAN VsyncEnabled,
+                                         _Out_ BOOLEAN* HeldBack)
+{
+    const LONGLONG addr = notify->Data.CrtcVsync.PhysicalAddress.QuadPart;
+    const BOOLEAN retiringDesired =
+        (source->DesiredOwed && addr == source->PrimaryAddress.QuadPart) ? TRUE : FALSE;
+    const BOOLEAN retiringMpo3 =
+        (source->Mpo3.Active != 0u && source->Mpo3.PendingValid != 0u &&
+         addr == source->Mpo3.PendingAddress) ? TRUE : FALSE;
+    const ULONG seq = (ULONG)source->PrimarySequence;
+
+    *HeldBack = FALSE;
+    if (notify->Otg == NULL || (!retiringDesired && !retiringMpo3)) return FALSE;
+    if (Bc250OtgRunningCloneCount(notify->Device->Otg, notify->Otg->SourceId) <= 1u) return FALSE;
+    if ((seq & 1u) != 0u) return TRUE;
+    Bc250OtgRecordLatch(notify->Otg, seq);
+    if (Bc250OtgAllRunningLatched(notify->Device->Otg, notify->Otg->SourceId, seq)) return FALSE;
+    if (!VsyncEnabled) return TRUE;
+    if (source->Mpo3.Active != 0u)
+    {
+        notify->Data.CrtcVsync.PhysicalAddress.QuadPart =
+            (source->Mpo3.PendingValid != 0u ? source->Mpo3.PendingAddress : addr) ^ 1LL;
+        *HeldBack = TRUE;
+        return FALSE;
+    }
+    if (source->PreviousPrimaryAddress.QuadPart != 0 &&
+        source->PreviousPrimaryAddress.QuadPart != source->PrimaryAddress.QuadPart)
+    {
+        notify->Data.CrtcVsync.PhysicalAddress = source->PreviousPrimaryAddress;
+        *HeldBack = TRUE;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void WddmNotifyRetireOwedLocked(_In_ const BC250_WDDM_NOTIFY* notify, _Inout_opt_ BC250_WDDM* wddm,
+                                       _Inout_opt_ BC250_SOURCE_SCANOUT* source, BOOLEAN HeldBack)
+{
+    BOOLEAN retired = FALSE;
+
+    if (wddm != NULL && source != NULL && !HeldBack)
+    {
+        // BD-170 r6: inside L, like every write of DesiredOwed. The report that carries Desired completes the
+        // next-VSync success the OS waits for, so a writer's End no longer owes it (WddmWriterEndLocked).
+        if (source->DesiredOwed &&
+            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->PrimaryAddress.QuadPart)
+        {
+            source->DesiredOwed = FALSE;
+            InterlockedIncrement(&wddm->OwedReported);
+            source->PreviousPrimaryAddress.QuadPart = 0;
+            source->StoppedRouteEpoch = 0u;
+            retired = TRUE;
+        }
+        // BD-407: the same for an owed flip that End could not program (WddmWriterEndLocked, WddmDcnVsync).
+        if (source->RetireOwed &&
+            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == source->RetireAddress.QuadPart)
+        {
+            source->RetireOwed = FALSE;
+            InterlockedIncrement(&wddm->OwedReported);
+            retired = TRUE;
+        }
+        if (retired && notify->Otg != NULL) Bc250OtgClearSourceLatches(notify->Device->Otg, notify->Otg->SourceId);
+        if (retired && (notify->Flags & BC250_WDDM_NOTIFY_SOFTWARE) != 0u) InterlockedIncrement(&wddm->OwedRetired);
+    }
+}
+
+static BOOLEAN WddmNotifyStoppedRouteCheckLocked(_Inout_ BC250_WDDM_NOTIFY* notify,
+                                                 _In_ const BC250_WDDM* wddm,
+                                                 _Inout_ BC250_SOURCE_SCANOUT* source)
+{
+    ULONG sourceId;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID fallback, targetId;
+    const BOOLEAN hasOwed = (BOOLEAN)(source->DesiredOwed || source->RetireOwed ||
+                                      source->Mpo3.PendingValid != 0u);
+    if ((notify->Flags & BC250_WDDM_NOTIFY_STOPPED_ROUTE) == 0u) return FALSE;
+    sourceId = WddmSourceId(wddm, source);
+    if (source->StoppedRouteEpoch != (notify->Sequence | 1u) ||
+        (ULONG)source->PrimarySequence != notify->Sequence ||
+        !hasOwed ||
+        wddm->Faulting != 0)
+    {
+        if (source->StoppedRouteEpoch == (notify->Sequence | 1u))
+            source->StoppedRouteEpoch = 0u;
+        return TRUE;
+    }
+    if (Bc250OtgRunningCloneCount(notify->Device->Otg, sourceId) != 0u)
+        return TRUE;
+    if (source->LastTargetId != 0u)
+        fallback = source->LastTargetId;
+    else
+        fallback = (sourceId == 0u) ? wddm->VSyncTargetId : (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu;
+    targetId = Bc250OtgBoundTargetForSource(notify->Device->Otg, sourceId, fallback);
+    if (targetId == (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+    {
+        source->StoppedRouteEpoch = 0u;
+        source->DesiredOwed = FALSE;
+        source->RetireOwed = FALSE;
+        Bc250Mpo3Invalidate(&source->Mpo3);
+        return TRUE;
+    }
+    notify->Data.CrtcVsync.VidPnTargetId = targetId;
+    if (source->RetireOwed)
+        notify->Data.CrtcVsync.PhysicalAddress = source->RetireAddress;
+    else if (source->Mpo3.Active != 0u && source->Mpo3.PendingValid != 0u)
+        notify->Data.CrtcVsync.PhysicalAddress.QuadPart = source->Mpo3.PendingAddress;
+    else
+        notify->Data.CrtcVsync.PhysicalAddress = source->PrimaryAddress;
+    source->StoppedRouteEpoch = 0u;
+    return FALSE;
+}
+
 // Runs at the device's interrupt IRQL, under the interrupt's own lock: DxgkCbNotifyInterrupt must be called at
 // DIRQL and never reentrantly, and DxgkCbSynchronizeExecution is the documented way to get there from a DDI
 // (LEARN nc-d3dkmddi-dxgkcb_notify_interrupt, and the same recipe in the PreemptCommand page). No log here: this
@@ -1787,14 +1990,36 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
 {
     BC250_WDDM_NOTIFY* notify = (BC250_WDDM_NOTIFY*)Context;
     BC250_WDDM* wddm = (BC250_WDDM*)notify->Device->Wddm;
+    BC250_SOURCE_SCANOUT* source = notify->Source;
+    BOOLEAN heldBack = FALSE;
+
+    // Detached adapter guard: WddmStop clears Device->Wddm before KeFlushQueuedDpcs joins running VSync DPCs.
+    // Suppress any OTG VSync or stopped-route report that arrives under L after detach so stale reports cannot leak.
+    if (wddm == NULL && (notify->Otg != NULL || (notify->Flags & BC250_WDDM_NOTIFY_STOPPED_ROUTE) != 0u))
+    {
+        notify->Suppressed = TRUE;
+        return TRUE;
+    }
 
     // BD-439: authoritative VSyncEnabled/owed-flip check inside L so a 1->0 transition never drops an owed flip
     // and an idle vblank whose flip already retired emits no spurious interrupt.
-    if (notify->Data.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC && wddm != NULL)
+    if (notify->Data.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC && wddm != NULL && source != NULL)
     {
-        if (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) == 0)
+        const BOOLEAN vsyncEnabled =
+            InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0 ? TRUE : FALSE;
+        if (WddmNotifyOtgStaleLocked(notify) ||
+            WddmNotifyStoppedRouteCheckLocked(notify, wddm, source) ||
+            WddmNotifySequenceStaleLocked(notify, source) ||
+            WddmNotifyCloneGateLocked(notify, source, vsyncEnabled, &heldBack))
         {
-            if (!WddmHasOwedFlip(wddm))
+            notify->Suppressed = TRUE;
+            return TRUE;
+        }
+        if (notify->Otg != NULL && notify->Otg->TargetId != 0u)
+            source->LastTargetId = notify->Otg->TargetId;
+        if (!vsyncEnabled)
+        {
+            if (!WddmHasOwedFlip(source))
             {
                 notify->Suppressed = TRUE;
                 return TRUE;
@@ -1802,25 +2027,11 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
             InterlockedIncrement(&wddm->VSyncOwedWhileDisabled);
         }
     }
-    if (!WddmMpo3Notify(notify->Device, &notify->Data)) WddmNotifyCall(notify->Device, &notify->Data);
+    if (!WddmMpo3Notify(notify->Device, source, &notify->Data)) WddmNotifyCall(notify->Device, &notify->Data);
     if (notify->Data.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
     {
         InterlockedExchange64(&notify->Device->DcnVsyncNotifyTime, (LONG64)KeQueryInterruptTime());
-        // BD-170 r6: inside L, like every write of DesiredOwed. The report that carries Desired completes the
-        // next-VSync success the OS waits for, so a writer's End no longer owes it (WddmWriterEndLocked).
-        if (wddm != NULL && wddm->DesiredOwed &&
-            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == wddm->PrimaryAddress.QuadPart)
-        {
-            wddm->DesiredOwed = FALSE;
-            InterlockedIncrement(&wddm->OwedReported);
-        }
-        // BD-407: the same for an owed flip that End could not program (WddmWriterEndLocked, WddmDcnVsync).
-        if (wddm != NULL && wddm->RetireOwed &&
-            notify->Data.CrtcVsync.PhysicalAddress.QuadPart == wddm->RetireAddress.QuadPart)
-        {
-            wddm->RetireOwed = FALSE;
-            InterlockedIncrement(&wddm->OwedReported);
-        }
+        WddmNotifyRetireOwedLocked(notify, wddm, source, heldBack);
     }
     return TRUE;
 }
@@ -1836,8 +2047,9 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
 // Returns TRUE only when the report actually reached dxgkrnl. FALSE means the callback table is incomplete,
 // DxgkCbSynchronizeExecution failed, or WddmNotifyRoutine suppressed an idle VSync; the caller must then not
 // count a report and must not notify for nothing.
-static BOOLEAN WddmReport(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA* Data,
-                          BOOLEAN PairInThisPass)
+static BOOLEAN WddmReportCore(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA* Data,
+                              _Inout_opt_ BC250_SOURCE_SCANOUT* Source, _Inout_opt_ BC250_OTG_VSYNC* Otg,
+                              LONG RouteGen, ULONG Sequence, ULONG Flags)
 {
     BC250_WDDM_NOTIFY notify;
     BOOLEAN returned = FALSE;
@@ -1847,7 +2059,14 @@ static BOOLEAN WddmReport(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOT
         Device->Dxgk.DxgkCbQueueDpc == NULL)
         return FALSE;                   // all three are needed: the report is worthless without the DPC that pairs with it
     notify.Device = Device;
+    notify.Source = Source;
+    notify.Otg = Otg;
     notify.Data = *Data;
+    notify.Sequence = Sequence;
+    notify.RouteGen = RouteGen;
+    notify.Flags = Flags;
+    notify.CheckSequence = (Flags & BC250_WDDM_NOTIFY_CHECK_SEQ) != 0u ? TRUE : FALSE;
+    notify.CheckHardwareActive = (Flags & BC250_WDDM_NOTIFY_CHECK_HW) != 0u ? TRUE : FALSE;
     notify.Suppressed = FALSE;
     // One message was asked for in the INF and one was granted (facts M38), so the message number is 0.
     status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle, WddmNotifyRoutine, &notify, 0, &returned);
@@ -1866,8 +2085,23 @@ static BOOLEAN WddmReport(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOT
         return FALSE;
     }
     if (notify.Suppressed) return FALSE;
-    if (!PairInThisPass) Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
+    if ((Flags & BC250_WDDM_NOTIFY_PAIR_PASS) == 0u) Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
     return TRUE;
+}
+
+static BOOLEAN WddmReport(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA* Data,
+                          _Inout_opt_ BC250_SOURCE_SCANOUT* Source, BOOLEAN PairInThisPass)
+{
+    return WddmReportCore(Device, Data, Source, NULL, 0, 0u,
+                          PairInThisPass ? BC250_WDDM_NOTIFY_PAIR_PASS : 0u);
+}
+
+static BOOLEAN WddmReportOtgVsync(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA* Data,
+                                  _Inout_ BC250_SOURCE_SCANOUT* Source, _Inout_ BC250_OTG_VSYNC* Otg,
+                                  LONG RouteGen, ULONG Sequence, BOOLEAN CheckHardwareActive)
+{
+    return WddmReportCore(Device, Data, Source, Otg, RouteGen, Sequence,
+                          BC250_WDDM_NOTIFY_CHECK_SEQ | (CheckHardwareActive ? BC250_WDDM_NOTIFY_CHECK_HW : 0u));
 }
 
 // The pairing counters, under Lock. They are read-modify-write on plain counters and two DPCs on two processors
@@ -1954,7 +2188,7 @@ static void WddmRecordCompletionLocked(BC250_WDDM* Wddm, UINT FenceId, UINT Node
     Wddm->CompletionPending[NodeOrdinal] = 1;
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, UINT FenceId, BOOLEAN QueueReportDpc)
 {
     BC250_WDDM* wddm;
@@ -1971,17 +2205,15 @@ void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal,
         KeReleaseSpinLock(&wddm->Lock, irql);
         return;
     }
-    if (wddm->CompletionPending[NodeOrdinal] != 0 &&
-        (INT)(FenceId - (UINT)wddm->SubmittedFence[NodeOrdinal]) <= 0) {
-        stale = TRUE;
-    } else if (wddm->Recovery[NodeOrdinal].CompletedKnown &&
-               (INT)(FenceId - wddm->Recovery[NodeOrdinal].CompletedFence) <= 0) {
-        stale = TRUE;
-    } else if (Bc250HangSchedulerBoundary(&wddm->Recovery[NodeOrdinal],
-                                          wddm->LastReportedValid[NodeOrdinal] != 0,
-                                          (UINT)wddm->LastReportedFence[NodeOrdinal],
-                                          &boundaryFence) &&
-               (INT)(FenceId - boundaryFence) <= 0) {
+    if ((wddm->CompletionPending[NodeOrdinal] != 0 &&
+         (INT)(FenceId - (UINT)wddm->SubmittedFence[NodeOrdinal]) <= 0) ||
+        (wddm->Recovery[NodeOrdinal].CompletedKnown &&
+         (INT)(FenceId - wddm->Recovery[NodeOrdinal].CompletedFence) <= 0) ||
+        (Bc250HangSchedulerBoundary(&wddm->Recovery[NodeOrdinal],
+                                    wddm->LastReportedValid[NodeOrdinal] != 0,
+                                    (UINT)wddm->LastReportedFence[NodeOrdinal],
+                                    &boundaryFence) &&
+         (INT)(FenceId - boundaryFence) <= 0)) {
         stale = TRUE;
     }
     if (!stale) {
@@ -2064,6 +2296,15 @@ static BOOLEAN WddmRingPendingLocked(_In_ const BC250_WDDM* Wddm, UINT Node)
     return WddmRingRead(Wddm, Node)->Pending.Count != 0u;
 }
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmNodeRingPendingLocked(_In_ const BC250_WDDM* Wddm, UINT Node)
+{
+    return WddmNodeHasRing(Node) ? WddmRingPendingLocked(Wddm, Node) : FALSE;
+}
+#else
+#define WddmNodeRingPendingLocked(Wddm, Node) WddmRingPendingLocked((Wddm), (Node))
+#endif
+
 // Same for a preemption. The DDI may not report inline either, and the fence it wants to name as last completed
 // is only right once any pending completion has been published - which is why both go through one DPC.
 static void WddmPreemptFence(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT NodeOrdinal)
@@ -2080,7 +2321,7 @@ static void WddmPreemptFence(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT No
     wddm->PreemptionNode[NodeOrdinal] = (LONG)NodeOrdinal;
     wddm->PreemptionFence[NodeOrdinal] = (LONG)FenceId;
     wddm->PreemptionPending[NodeOrdinal] = 1;
-    busy = NodeOrdinal == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmRingPendingLocked(wddm, NodeOrdinal);
+    busy = NodeOrdinal == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmNodeRingPendingLocked(wddm, NodeOrdinal);
     active = wddm->ActiveSubmissions[NodeOrdinal];
     logOutcome = Bc250LogRateDecide(&wddm->PreemptQueuedRate[NodeOrdinal], GuardLogMilliseconds(), &logNote);
     KeReleaseSpinLock(&wddm->Lock, irql);
@@ -2136,19 +2377,25 @@ static void WddmCompleteSoftware(_Inout_ BC250_DEVICE* Device, UINT FenceId, UIN
             WddmFailSubmission(Device,FenceId,NodeOrdinal);
         return;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixKmdIsLiveWddm(Device)) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device->PhoenixKmd != NULL) {
         BOOLEAN nodeClosed;
         KeAcquireSpinLock(&wddm->Lock, &irql);
         nodeClosed = (wddm->Stopping || wddm->WatchdogFaulted[NodeOrdinal]) ? TRUE : FALSE;
         KeReleaseSpinLock(&wddm->Lock, irql);
         if (nodeClosed) return;
-        if (!PhoenixWddmCompleteSoftware(Device, NodeOrdinal, FenceId)) {
+        if (!PhoenixKmdIsLiveWddm(Device) || !PhoenixWddmCompleteSoftware(Device, NodeOrdinal, FenceId)) {
             GuardLog("wddm: phoenix software fence %u node %u refused", FenceId, NodeOrdinal);
             WddmFailSubmission(Device, FenceId, NodeOrdinal);
         }
         return;
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (!WddmNodeHasRing(NodeOrdinal)) {
+        WddmFailSubmission(Device, FenceId, NodeOrdinal);
+        return;
+    }
+#endif
 #endif
     KeAcquireSpinLock(&wddm->Lock, &irql);
     if (wddm->WatchdogFaulted[NodeOrdinal]) {
@@ -2183,10 +2430,14 @@ static void WddmFailSubmission(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT 
     first=!wddm->RefusalPending[Node];
     wddm->RefusalPending[Node]=TRUE;
     wddm->WatchdogFaulted[Node]=TRUE;
-    if (Node!=BC250_WDDM_NODE_COPY) WddmRing(wddm,Node)->DeferredValid=FALSE;   // node 1 has no ring of its own
+    if (WddmNodeHasRing(Node)) WddmRing(wddm,Node)->DeferredValid=FALSE;   // node 1/3 have no BC-250 ring
     if (Node==BC250_WDDM_NODE_COPY) GfxPagingSubmitFail(Device);
     else if (Node==BC250_WDDM_NODE_COMPUTE) GfxComputeClose(Device);     // node 2 does not witness the start
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    else if (Node==BC250_WDDM_NODE_3D) GfxSubmitFail(Device);
+#else
     else GfxSubmitFail(Device);
+#endif
     KeReleaseSpinLock(&wddm->Lock,irql);
     // KMD196: node 0's wake is inside GfxSubmitFail; node 1 does not come here on the held path, but the flag
     // this function just set (WatchdogFaulted) closes node 0's submissions too, so waiters are woken either way.
@@ -2221,7 +2472,7 @@ void WddmReportEngineFault(_In_ const BC250_DEVICE* Device, _In_z_ const char* W
                         Why, node);
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmReportPhoenixNodeFault(_Inout_ BC250_DEVICE *Device, ULONG NodeMask, _In_z_ const char *Why)
 {
     BC250_WDDM *wddm;
@@ -2241,7 +2492,7 @@ void WddmReportPhoenixNodeFault(_Inout_ BC250_DEVICE *Device, ULONG NodeMask, _I
             if (!wddm->WatchdogFaulted[n]) firstMask |= (1u << n);
             wddm->RefusalPending[n] = TRUE;
             wddm->WatchdogFaulted[n] = TRUE;
-            if (n != BC250_WDDM_NODE_COPY) WddmRing(wddm, n)->DeferredValid = FALSE;
+            if (WddmNodeHasRing(n)) WddmRing(wddm, n)->DeferredValid = FALSE;
         }
     }
     KeReleaseSpinLock(&wddm->Lock, irql);
@@ -3371,7 +3622,7 @@ static BOOLEAN WddmSubmitPagingHardwareRoot(_Inout_ BC250_DEVICE* Device, _Inout
 {
     BC250_PAGING_JOB* job;
     KIRQL irql;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device != NULL && Device->PhoenixKmd != NULL) {
         if (!PhoenixKmdIsLiveWddm(Device)) return FALSE;
         if (Wddm != NULL) {
@@ -3439,6 +3690,17 @@ static void WddmReleasePreemptedPagingLocked(BC250_WDDM* Wddm)
     Wddm->PagingTail=NULL;
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmPhoenixNodeBusy(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WDDM* Wddm, UINT Node)
+{
+    if ((Wddm->PreemptionPending[Node] == 0 && !Wddm->RejectedPending[Node]) ||
+        !PhoenixKmdIsLiveWddm(Device)) {
+        return FALSE;
+    }
+    return PhoenixKmdNodeBusy(Device, (ULONG)Node);
+}
+#endif
+
 // The report side, at DISPATCH_LEVEL, with the DDI long returned. Completion first, then preemption: that order
 // is what makes DmaPreempted.LastCompletedFenceId the fence dxgkrnl has just been told about, and it means a
 // packet is never reported as completed after it has been declared preempted.
@@ -3482,7 +3744,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
     {
         KIRQL irql;
         BOOLEAN complete, preempt;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         BOOLEAN phoenixBusy = FALSE;
 #endif
         UINT preemptFence = 0, lastFence = 0;
@@ -3505,7 +3767,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
             data.DmaCompleted.SubmissionFenceId = (UINT)fence;
             data.DmaCompleted.NodeOrdinal = node;
             data.DmaCompleted.EngineOrdinal = 0;
-            if (WddmReport(device, &data, pairInPass))
+            if (WddmReport(device, &data, NULL, pairInPass))
             {
                 WddmPairingReport(wddm, FALSE);
                 reported = TRUE;
@@ -3551,21 +3813,18 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
             KeReleaseSpinLock(&wddm->Lock, irql);
             continue;
         }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-        phoenixBusy = ((wddm->PreemptionPending[node] != 0 || wddm->RejectedPending[node]) &&
-                       PhoenixKmdIsLiveWddm(device))
-                          ? PhoenixKmdNodeBusy(device, (ULONG)node)
-                          : FALSE;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        phoenixBusy = WddmPhoenixNodeBusy(device, wddm, node);
 #endif
         // SubmitCommandVirtual's invalid-parameter contract: the OS retires a
         // rejected fence after prior work. Update our notion without reporting a
         // successful DMA completion for work that was never submitted.
         if (wddm->RejectedPending[node] && !wddm->RefusalPending[node] &&
             wddm->ActiveSubmissions[node] == 0 && wddm->CompletionPending[node] == 0 &&
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
             !phoenixBusy &&
 #endif
-            !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmRingPendingLocked(wddm, node)))
+            !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmNodeRingPendingLocked(wddm, node)))
         {
             UINT rejected=wddm->RejectedFence[node];
             if (!wddm->Recovery[node].BoundaryKnown ||
@@ -3580,15 +3839,12 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
         // ownership for recovery even if the last hardware fence arrived late.
         preempt = wddm->PreemptionPending[node] != 0 && !wddm->RefusalPending[node] &&
                   wddm->ActiveSubmissions[node] == 0 && wddm->CompletionPending[node] == 0 &&
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
                   !phoenixBusy &&
 #endif
-                  !(node == BC250_WDDM_NODE_COPY ? wddm->PagingHwPending : WddmRingPendingLocked(wddm, node)) &&
+                  !(node == BC250_WDDM_NODE_COPY ? wddm->PagingHwPending : WddmNodeRingPendingLocked(wddm, node)) &&
                   !(node == BC250_WDDM_NODE_COPY && wddm->PagingHead && wddm->WatchdogFaulted[node]);
-        if (preempt)
-        {
-            preempt = Bc250HangReportBegin(&wddm->Recovery[node]) != 0;
-        }
+        preempt = preempt && Bc250HangReportBegin(&wddm->Recovery[node]) != 0;
         if (preempt)
         {
             preemptFence = (UINT)wddm->PreemptionFence[node];
@@ -3615,7 +3871,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
                 GuardLog("wddm: preemption report fence %u node %u last %u: %lu in %llu ms (%lu of %lu silent)",
                          preemptFence, node, lastFence, preemptLogNote.Pending, preemptLogNote.ElapsedMs,
                          preemptLogNote.Skipped, preemptLogNote.Calls);
-            if (WddmReport(device, &data, pairInPass))
+            if (WddmReport(device, &data, NULL, pairInPass))
             {
                 WddmPairingReport(wddm, FALSE);
                 reported = TRUE;
@@ -3684,19 +3940,24 @@ static void WddmReportDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt
 // Sample one stable programming generation around the hardware pending test.
 // A writer starting during the sample invalidates it; retry at the next vblank,
 // never wait here (the writer may be the interrupt that preempted this DPC).
-static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
-                                       _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* Sequence)
+_Success_(return)
+static BOOLEAN WddmReadCompletedPrimary(_In_ BC250_DEVICE* Device, _In_ BC250_SOURCE_SCANOUT* Source,
+                                       ULONG OtgIndex, _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* Sequence,
+                                       _Out_opt_ ULONG* SampledGeneration)
 {
-    LONG generation = InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0);
+    LONG generation;
     LONGLONG address;
     ULONG programmedSequence;
+    if (OtgIndex >= BC250_OTG_COUNT) return FALSE;
+    generation = InterlockedCompareExchange(&Source->PrimarySequence, 0, 0);
     if (generation & 1) return FALSE;
-    address = InterlockedCompareExchange64(&Wddm->PrimaryAddress.QuadPart, 0, 0);
-    if (Device->VidPnFlipEnabled && DcnFlipPending(Device, (ULONGLONG)address)) return FALSE;
-    programmedSequence=(ULONG)InterlockedCompareExchange(&Wddm->PrimaryProgrammedSequence,0,0);
-    if (InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0) != generation) return FALSE;
+    address = InterlockedCompareExchange64(&Source->PrimaryAddress.QuadPart, 0, 0);
+    if (Device->VidPnFlipEnabled && DcnFlipPendingForOtg(Device, OtgIndex, (ULONGLONG)address)) return FALSE;
+    programmedSequence=(ULONG)InterlockedCompareExchange(&Source->PrimaryProgrammedSequence,0,0);
+    if (InterlockedCompareExchange(&Source->PrimarySequence, 0, 0) != generation) return FALSE;
     Address->QuadPart = address;
     if (Sequence!=NULL) *Sequence=programmedSequence;
+    if (SampledGeneration!=NULL) *SampledGeneration=(ULONG)generation;
     return TRUE;
 }
 
@@ -3706,12 +3967,14 @@ static void WddmVSyncControlNote(_Inout_ BC250_WDDM* Wddm, BOOLEAN On)
 {
     const LONG call = InterlockedIncrement(&Wddm->VSyncControlCalls);
     BC250_WDDM_VSYNC_CONTROL* slot = &Wddm->VSyncControl[(ULONG)(call - 1) % BC250_WDDM_VSYNC_CONTROL_EVENTS];
+    BC250_SOURCE_SCANOUT* source = WddmSource(Wddm, 0u);
 
     InterlockedIncrement(On ? &Wddm->VSyncControlOn : &Wddm->VSyncControlOff);
     slot->Call = call;
     slot->On = On;
     slot->Qpc = KeQueryPerformanceCounter(NULL).QuadPart;
-    slot->Owed = Wddm->DesiredOwed ? InterlockedCompareExchange64(&Wddm->PrimaryAddress.QuadPart, 0, 0) : 0;
+    slot->Owed = (source != NULL && source->DesiredOwed)
+        ? InterlockedCompareExchange64(&source->PrimaryAddress.QuadPart, 0, 0) : 0;
 }
 
 // ---- the software VSync ------------------------------------------------------------------------------------------
@@ -3722,7 +3985,7 @@ static void WddmVSyncDpcTick(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PV
 {
     BC250_DEVICE* device = (BC250_DEVICE*)Context;
     BC250_WDDM* wddm;
-    DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
+    ULONG active, k;
 
     UNREFERENCED_PARAMETER(Dpc);
     UNREFERENCED_PARAMETER(Arg1);
@@ -3735,20 +3998,40 @@ static void WddmVSyncDpcTick(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PV
     InterlockedExchange64(&wddm->RingGapLastVsyncQpc, wddm->VSyncLast.QuadPart);   // C48: the software source
     InterlockedIncrement(&wddm->RingGapVsyncStampsTimer);   // 62.5 Hz, a different grid from the hardware vblank
     InterlockedIncrement(&wddm->VSyncTicks);
-    // ControlInterrupt/ControlInterrupt2 disabled CRTC_VSYNC; still drain any owed next-VSync flip (BD-439).
-    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(wddm)) return;
-
-    RtlZeroMemory(&data, sizeof(data));
-    data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
-    data.CrtcVsync.VidPnTargetId = wddm->VSyncTargetId;
-    if (!WddmReadCompletedPrimary(device, wddm, &data.CrtcVsync.PhysicalAddress, NULL)) return;
-    data.CrtcVsync.PhysicalAdapterMask = 0;     // not in a link, so Flags.ValidPhysicalAdapterMask stays 0 too
-    // C50: a CRTC_VSYNC report is a DxgkCbNotifyInterrupt call too, and it owes the same pairing. This one is made
-    // from the timer's own DPC, with no WddmDpc behind it, so WddmReport queues the dxgkrnl DPC that pairs it.
-    if (WddmReport(device, &data, FALSE))
+    active = (ULONG)ReadAcquire(&device->OtgActiveMask);
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
     {
-        InterlockedIncrement(&wddm->VSyncReports);
-        WddmPairingReport(wddm, TRUE);
+        BC250_OTG_VSYNC* otg;
+        BC250_SOURCE_SCANOUT* source;
+        DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
+        ULONG sampledGeneration = 0u;
+        LONG routeGen;
+
+        if ((active & (1u << k)) == 0u) continue;
+        otg = &device->Otg[k];
+        if (!Bc250OtgIsRunning(otg)) continue;
+        if (Bc250OtgInvalidationPending(otg)) continue;
+        otg->SoftwareLastQpc = wddm->VSyncLast;
+        routeGen = ReadAcquire(&otg->RouteGen);
+        if (routeGen == 0) continue;
+        source = WddmSource(wddm, otg->SourceId);
+        if (source == NULL) continue;
+        // ControlInterrupt/ControlInterrupt2 disabled CRTC_VSYNC; still drain any owed next-VSync flip.
+        if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(source)) continue;
+
+        RtlZeroMemory(&data, sizeof(data));
+        data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+        data.CrtcVsync.VidPnTargetId = otg->TargetId;
+        if (!WddmReadCompletedPrimary(device, source, k, &data.CrtcVsync.PhysicalAddress, NULL, &sampledGeneration)) continue;
+        data.CrtcVsync.PhysicalAdapterMask = 0;     // not in a link, so Flags.ValidPhysicalAdapterMask stays 0 too
+        // C50: a CRTC_VSYNC report is a DxgkCbNotifyInterrupt call too, and it owes the same pairing. This one is made
+        // from the timer's own DPC, with no WddmDpc behind it, so WddmReport queues the dxgkrnl DPC that pairs it.
+        // Software timer ticks run while hardware flips are off (inherited GOP), so do not require hardware admission.
+        if (WddmReportOtgVsync(device, &data, source, otg, routeGen, sampledGeneration, FALSE))
+        {
+            InterlockedIncrement(&wddm->VSyncReports);
+            WddmPairingReport(wddm, TRUE);
+        }
     }
 }
 
@@ -3773,6 +4056,23 @@ static void WddmVSyncDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_
 // WDDM lock orders decisions against stop; DcnVsyncEnable then uses the graphics
 // interrupt-synchronization callback to serialize MMIO and armed state with ISR.
 // The synchronized callback never takes this WDDM lock (one-way lock order).
+static void WddmVSyncArmHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, BOOLEAN On)
+{
+    BOOLEAN changed = FALSE;
+    BOOLEAN unarmedOtg;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Wddm->Lock, &irql);
+    if (Wddm->Stopping && On) { KeReleaseSpinLock(&Wddm->Lock, irql); return; }
+    unarmedOtg = (BOOLEAN)(On && (((ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0) &
+                                   ~Device->DisplayLifecycle.VsyncArmedMask) != 0ul));
+    if (On != (Device->DcnVsyncArmed != 0) || (On && Bc250OtgAnyInvalidationPending(Device->Otg)) || unarmedOtg)
+        changed = NT_SUCCESS(DcnVsyncEnable(Device, On));
+    KeReleaseSpinLock(&Wddm->Lock, irql);
+    if (changed)
+        GuardLog("wddm: hardware vsync %s (OTG0 VUPDATE_NO_LOCK, EnableVidPnFlip)", On ? "on" : "off");
+}
+
 static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
 {
     BC250_WDDM* wddm;
@@ -3787,13 +4087,7 @@ static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
 
     if (Device->VidPnFlipEnabled)
     {
-        KeAcquireSpinLock(&wddm->Lock, &irql);
-        if (wddm->Stopping && On) { KeReleaseSpinLock(&wddm->Lock, irql); return; }
-        if (On != (Device->DcnVsyncArmed != 0))
-            changed = NT_SUCCESS(DcnVsyncEnable(Device, On));
-        KeReleaseSpinLock(&wddm->Lock, irql);
-        if (changed)
-            GuardLog("wddm: hardware vsync %s (OTG0 VUPDATE_NO_LOCK, EnableVidPnFlip)", On ? "on" : "off");
+        WddmVSyncArmHardware(Device, wddm, On);
         return;
     }
 
@@ -3803,6 +4097,11 @@ static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
     if (wddm->Stopping && On)
     {
         KeReleaseSpinLock(&wddm->Lock, irql);   // the stop does the disarm; nothing may arm behind it
+        return;
+    }
+    if (On && !WddmOtgFlushPendingInvalidations(Device))
+    {
+        KeReleaseSpinLock(&wddm->Lock, irql);
         return;
     }
     if (On != wddm->VSyncArmed)
@@ -3833,57 +4132,68 @@ void WddmSourceVisibility(_Inout_ BC250_DEVICE* Device, BOOLEAN Visible)
 // ---- ADR 0011 point 3 step 3: the hardware vsync's own report ------------------------------------------------
 //
 // Called from pnp.c's Bc250DpcRoutine on every DPC, the same unconditional shape as WddmGpuFence/
-// WddmGpuFencePaging above: a no-op unless Device->DcnVsyncAcked says the ISR (dcn.c's DcnVsyncInterrupt) found
+// WddmGpuFencePaging above: a no-op unless Otg[k].PendingAckGen says the ISR (dcn.c's DcnVsyncInterrupt) found
 // at least one real VUPDATE_NO_LOCK event since the last time this ran. <= DISPATCH_LEVEL.
 // BD-407, the vblank DPC's read, outside L and lock-free like WddmReadCompletedPrimary: the address of an owed flip
 // that the plane cannot show, which this vblank must report in software. That is End's unprogrammed debt
 // (RetireOwed), or an owed Desired that a blanked plane holds (HUBP_BLANK_EN: the physical detach writer blanks it,
 // and a blanked plane latches no flip). FALSE in FAULTING, where E5 recovers, and across a section that writes the
 // block (an odd or changed generation).
-static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, _Out_ PHYSICAL_ADDRESS* Address)
+_Success_(return)
+static BOOLEAN WddmOwedUnshown(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, _In_ BC250_SOURCE_SCANOUT* Source,
+                               ULONG OtgIndex, _Out_ PHYSICAL_ADDRESS* Address, _Out_opt_ ULONG* SampledGeneration)
 {
-    const LONG generation = InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0);
+    LONG generation;
     LONGLONG address;
+    if (OtgIndex >= BC250_OTG_COUNT) return FALSE;
+    generation = InterlockedCompareExchange(&Source->PrimarySequence, 0, 0);
     if ((generation & 1) || InterlockedCompareExchange(&Wddm->Faulting, 0, 0) != 0) return FALSE;
-    if (Wddm->RetireOwed) address = Wddm->RetireAddress.QuadPart;
-    else if (Wddm->DesiredOwed && DcnPlaneBlanked(Device) == 1)
-        address = InterlockedCompareExchange64(&Wddm->PrimaryAddress.QuadPart, 0, 0);
+    if (Source->RetireOwed) address = Source->RetireAddress.QuadPart;
+    else if (Source->DesiredOwed &&
+             (DcnPlaneBlankedForOtg(Device, OtgIndex) == 1 || Source->PrimaryNeedsRestore))
+        address = InterlockedCompareExchange64(&Source->PrimaryAddress.QuadPart, 0, 0);
     else return FALSE;
-    if (InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0) != generation) return FALSE;
+    if (InterlockedCompareExchange(&Source->PrimarySequence, 0, 0) != generation) return FALSE;
     Address->QuadPart = address;
+    if (SampledGeneration != NULL) *SampledGeneration = (ULONG)generation;
     return TRUE;
 }
 
-void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
+static void WddmDcnVsyncOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm,
+                            ULONG OtgIndex, LONG AckGen)
 {
-    BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+    BC250_OTG_VSYNC* otg;
+    BC250_SOURCE_SCANOUT* source;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
     ULONG completedSequence;
+    ULONG sampledGeneration = 0u;
     BOOLEAN software = FALSE;
 
-    if (wddm == NULL || !Device->VidPnFlipEnabled) return;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
-        if (!PhoenixDcn314ConsumeVsync(Device)) return;
-    } else
-#endif
-    if (InterlockedExchange(&Device->DcnVsyncAcked, 0) == 0) return;
+    if (OtgIndex >= BC250_OTG_COUNT) return;
+    otg = &Device->Otg[OtgIndex];
+    if (!Bc250OtgIsRunning(otg) || Bc250OtgInvalidationPending(otg) || ReadAcquire(&otg->RouteGen) != AckGen || !WddmOtgHardwareActive(Device))
+    {
+        InterlockedIncrement(&Device->DcnVsyncStaleEpoch);
+        return;
+    }
     WddmRingGapVsync(wddm);             // C48: the vblank happened, whatever this function decides to report
     if (WddmStopping(wddm)) return;
+    source = WddmSource(wddm, otg->SourceId);
+    if (source == NULL) return;
     // BD-439: fast-path hint; never drop an owed next-VSync flip while VSyncEnabled is 0.
-    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(wddm)) return;
+    if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) && !WddmHasOwedFlip(source)) return;
 
     RtlZeroMemory(&data, sizeof(data));
     data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
-    data.CrtcVsync.VidPnTargetId = wddm->VSyncTargetId;
+    data.CrtcVsync.VidPnTargetId = otg->TargetId;
     // BD-407: an owed flip that the plane cannot show is retired first, in software. Otherwise a stable completed
     // request may be retired. Otherwise preserve this vblank by reporting the buffer hardware is still reading,
     // never the queued one.
-    if (WddmOwedUnshown(Device, wddm, &data.CrtcVsync.PhysicalAddress))
+    if (WddmOwedUnshown(Device, wddm, source, OtgIndex, &data.CrtcVsync.PhysicalAddress, &sampledGeneration))
     {
         software = TRUE;
     }
-    else if (!WddmReadCompletedPrimary(Device, wddm, &data.CrtcVsync.PhysicalAddress, &completedSequence))
+    else if (!WddmReadCompletedPrimary(Device, source, OtgIndex, &data.CrtcVsync.PhysicalAddress, &completedSequence, &sampledGeneration))
     {
         ULONGLONG scanned;
         LONG generation;
@@ -3891,14 +4201,14 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
         // BD-439: while CRTC_VSYNC is disabled, only a retiring flip report wakes dxgkrnl; wait for the next
         // vblank once the pending flip latches instead of emitting a non-retiring old-buffer interrupt.
         if (!InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0)) return;
-        generation = InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0);
+        generation = InterlockedCompareExchange(&source->PrimarySequence, 0, 0);
         if (generation & 1)
         {
             InterlockedIncrement(&Device->DcnVsyncSkipOddGeneration);
             InterlockedExchange64(&Device->DcnVsyncSkipOddGenerationTime, (LONG64)KeQueryInterruptTime());
             return;
         }
-        if (!NT_SUCCESS(DcnReadScanoutAddress(Device, &scanned)))
+        if (!NT_SUCCESS(DcnReadScanoutAddressForOtg(Device, OtgIndex, &scanned)))
         {
             InterlockedIncrement(&Device->DcnVsyncSkipReadFailure);
             InterlockedExchange64(&Device->DcnVsyncSkipReadFailureTime, (LONG64)KeQueryInterruptTime());
@@ -3907,32 +4217,86 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
         // If the pending bit outlives the address latch, reporting the requested
         // address would still retire the flip early. Only the distinct previous
         // buffer is safe here; a matching address needs the completed path above.
-        if (scanned == (ULONGLONG)InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0))
+        if (scanned == (ULONGLONG)InterlockedCompareExchange64(&source->PrimaryAddress.QuadPart, 0, 0))
         {
             InterlockedIncrement(&Device->DcnVsyncSkipSameAddress);
             InterlockedExchange64(&Device->DcnVsyncSkipSameAddressTime, (LONG64)KeQueryInterruptTime());
             return;
         }
-        if (InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0) != generation)
+        if (InterlockedCompareExchange(&source->PrimarySequence, 0, 0) != generation)
         {
             InterlockedIncrement(&Device->DcnVsyncSkipChangedGeneration);
             InterlockedExchange64(&Device->DcnVsyncSkipChangedGenerationTime, (LONG64)KeQueryInterruptTime());
             return;
         }
         data.CrtcVsync.PhysicalAddress.QuadPart = (LONGLONG)scanned;
+        sampledGeneration = (ULONG)generation;
         InterlockedIncrement(&Device->DcnVsyncOldBufferReports);
-    } else {
+    } else if (OtgIndex == 0u) {
         StartHealthCompleted(Device,completedSequence);
     }
     data.CrtcVsync.PhysicalAdapterMask = 0;
     // C50: counted like any other report. Bc250DpcRoutine calls WddmDpc right after this, so in practice the
     // pairing happens in this very pass; PairInThisPass stays FALSE because that ordering belongs to pnp.c, not
     // here, and one extra dxgkrnl DPC a vblank is 62 a second.
-    if (WddmReport(Device, &data, FALSE))
+    if (WddmReportCore(Device, &data, source, otg, AckGen, sampledGeneration,
+                       BC250_WDDM_NOTIFY_CHECK_SEQ | BC250_WDDM_NOTIFY_CHECK_HW |
+                           (software ? BC250_WDDM_NOTIFY_SOFTWARE : 0u)))
     {
         InterlockedIncrement(&wddm->VSyncReports);
         WddmPairingReport(wddm, TRUE);
-        if (software) InterlockedIncrement(&wddm->OwedRetired);
+    }
+}
+
+// Deferred retirement for legacy/MPO2 FlipOnNextVSync flips accepted while the source's OTG route was stopped.
+// Re-verifies route and epoch under lock L via WddmNotifyRoutine (source-based, Otg == NULL): emits exactly one
+// report if the route is still gone, or suppresses if a running OTG returned so real VSync reports once.
+static void WddmDcnRetireStoppedRoutes(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm)
+{
+    ULONG s, count;
+
+    if (WddmStopping(wddm)) return;
+    count = WddmActiveSources(wddm);
+    for (s = 0u; s < count; s++)
+    {
+        BC250_SOURCE_SCANOUT* source = &wddm->Source[s];
+        const ULONG epochToken = (ULONG)ReadAcquire((volatile LONG*)&source->StoppedRouteEpoch);
+        DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
+
+        if (epochToken == 0u) continue;
+        RtlZeroMemory(&data, sizeof(data));
+        data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+        data.CrtcVsync.VidPnTargetId = (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu;
+        data.CrtcVsync.PhysicalAddress.QuadPart =
+            InterlockedCompareExchange64(&source->PrimaryAddress.QuadPart, 0, 0);
+        data.CrtcVsync.PhysicalAdapterMask = 0;
+        if (WddmReportCore(Device, &data, source, NULL, 0, epochToken & ~1u,
+                           BC250_WDDM_NOTIFY_CHECK_SEQ | BC250_WDDM_NOTIFY_SOFTWARE |
+                               BC250_WDDM_NOTIFY_STOPPED_ROUTE))
+        {
+            InterlockedIncrement(&wddm->VSyncReports);
+            WddmPairingReport(wddm, TRUE);
+        }
+    }
+}
+
+void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
+{
+    BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+    ULONG active, k;
+
+    if (wddm == NULL || !Device->VidPnFlipEnabled) return;
+    WddmDcnRetireStoppedRoutes(Device, wddm);
+    active = (ULONG)ReadAcquire(&Device->OtgActiveMask);
+    if (active == 0u) return;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        LONG ackGen;
+        if ((active & (1u << k)) == 0u) continue;
+        if (Bc250OtgInvalidationPending(&Device->Otg[k])) continue;
+        ackGen = InterlockedExchange(&Device->Otg[k].PendingAckGen, 0);
+        if (ackGen == 0) continue;
+        WddmDcnVsyncOtg(Device, wddm, k, ackGen);
     }
 }
 
@@ -4028,53 +4392,70 @@ static const char* WddmImmediateOutcomeText(ULONG Outcome)
     return Outcome < BC250_DCN_IMMEDIATE_OUTCOMES ? text[Outcome] : "unknown";
 }
 
-static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
+// Variable refresh: the frame time of the flips, and the lines of a frame that the display engine has now.
+static void WddmSummaryRefresh(_In_ const BC250_WDDM* Wddm)
 {
-    ULONG i;
+    GuardLog("wddm summary: MPO3 frame time mode %ld fixed %ld (last %lu) variable %ld (none given %ld), no-tearing %ld",
+             Wddm->Mpo3FrameTimes[0], Wddm->Mpo3FrameTimes[1], (ULONG)Wddm->Mpo3FrameTimeLast, Wddm->Mpo3FrameTimes[2],
+             Wddm->Mpo3FrameTimeOwn, Wddm->Mpo3NoTearing);
+    GuardLog("wddm summary: VRR armed %ld lines %ld-%ld now %ld-%ld", Wddm->Device->CommittedVrrActive,
+             Wddm->Device->CommittedVrrMinVTotal, Wddm->Device->CommittedVrrMaxVTotal,
+             Wddm->Device->LastProgrammedVTotalMin, Wddm->Device->LastProgrammedVTotalMax);
+}
 
-    GuardLog("wddm summary: ---- DDI calls: name, count, first log line ----");
-    for (i = 0; i < WddmDdiCount; i++)
-        if (Wddm->Calls[i] != 0)
-            GuardLog("wddm summary: %-30s %6ld  first at %ld", g_DdiNames[i], Wddm->Calls[i],
-                     Wddm->FirstSequence[i]);
+// Plane 0 of the MPO3 DDIs, both flavours. What the OS sent, what the reports carried, what Check was
+// asked and answered, and the first flip whose plane the rule would not approve.
+static void WddmSummaryMpo3(_In_ const BC250_WDDM* Wddm)
+{
+    LONG check[BC250_MPO3_VERDICTS];
+    LONG odd = 0, checks = 0;
+    ULONG v;
 
-    GuardLog("wddm summary: ---- QueryAdapterInfo types: type, count, first log line ----");
-    for (i = 0; i < BC250_WDDM_KINDS; i++)
-        if (Wddm->AdapterInfo[i].Value != 0)
-            GuardLog("wddm summary: adapter info type %3ld  %6ld  first at %ld", Wddm->AdapterInfo[i].Value - 1,
-                     Wddm->AdapterInfo[i].Count, Wddm->AdapterInfo[i].FirstSequence);
-    if (Wddm->AdapterInfoOverflow != 0)
-        GuardLog("wddm summary: %ld adapter info calls with types past the %u slots", Wddm->AdapterInfoOverflow,
-                 (ULONG)BC250_WDDM_KINDS);
+    for (v = 0; v < BC250_MPO3_VERDICTS; v++) {
+        check[v] = Wddm->Mpo3Checks[v];
+        checks += check[v];
+        if (v != BC250_MPO3_OK) odd += Wddm->Mpo3FlipVerdicts[v];
+    }
+    GuardLog("wddm summary: MPO3 flips %ld failed %ld kept %ld empty %ld refused %ld converted %ld post-presents %ld",
+             Wddm->Mpo3Flips, Wddm->Mpo3Failed, Wddm->Mpo3Kept, Wddm->Mpo3Empty, Wddm->Mpo3Refused,
+             Wddm->Mpo3Converted, Wddm->Mpo3PostPresents);
+    GuardLog("wddm summary: MPO3 reports %ld without a plane %ld, flips with odd planes %ld retried %ld, checks %ld ok %ld",
+             Wddm->Mpo3Reports, Wddm->Mpo3ReportsEmpty, odd, Wddm->Mpo3Retries, checks, check[BC250_MPO3_OK]);
+    WddmSummaryRefresh(Wddm);
+    // Two lines: one with all eleven refusal counts is wider than BC250_LOG_TEXT (guardlog-width).
+    GuardLog("wddm summary: MPO3 check no count/src/layer/geom/rot/flags %ld/%ld/%ld/%ld/%ld/%ld",
+             check[BC250_MPO3_COUNT], check[BC250_MPO3_SOURCE], check[BC250_MPO3_LAYER],
+             check[BC250_MPO3_GEOMETRY], check[BC250_MPO3_ROTATION], check[BC250_MPO3_FLAGS]);
+    GuardLog("wddm summary: MPO3 check no blend/color/post/scanout/gate %ld/%ld/%ld/%ld/%ld",
+             check[BC250_MPO3_BLEND], check[BC250_MPO3_COLOR], check[BC250_MPO3_POST], check[BC250_MPO3_SCANOUT],
+             check[BC250_MPO3_GATE]);
+    if (Wddm->Mpo3FlipOddTaken) {
+        const BC250_MPO3_PLANE* p = &Wddm->Mpo3FlipOdd;
+        GuardLog("wddm summary: MPO3 first odd flip %s rot %u flags 0x%X color %u",
+                 Bc250Mpo3VerdictText(Bc250Mpo3PlaneVerdict(p)), p->Rotation, p->Flags, p->ColorSpace);
+        GuardLog("wddm summary: MPO3 first odd flip src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
+                 p->Src.Left, p->Src.Top, p->Src.Right, p->Src.Bottom, p->Dst.Left, p->Dst.Top, p->Dst.Right,
+                 p->Dst.Bottom);
+    }
+}
 
+static BOOLEAN WddmPrimaryRetireOwed(_In_ const BC250_WDDM* Wddm)
+{
+    ULONG s, count = WddmActiveSources(Wddm);
+    for (s = 0u; s < count; s++)
+        if (Wddm->Source[s].RetireOwed) return TRUE;
+    return FALSE;
+}
+
+static void WddmSummaryCoreExec(_In_ BC250_WDDM* Wddm)
+{
     GuardLog("wddm summary: capture plans reserved %lld heap %lld",
              InterlockedCompareExchange64(&Wddm->CaptureReservedTotal,0,0),
              InterlockedCompareExchange64(&Wddm->CaptureHeapTotal,0,0));
-
     GuardLog("wddm summary: capture context peaks plans %lld reserved-bytes %lld",
              InterlockedCompareExchange64(&Wddm->CaptureContextPeakPlans,0,0),
              InterlockedCompareExchange64(&Wddm->CaptureContextPeakReservedBytes,0,0));
-
-    GuardLog("wddm summary: ---- BuildPagingBuffer operations: operation, count, first log line ----");
-    for (i = 0; i < BC250_WDDM_KINDS; i++)
-        if (Wddm->PagingOps[i].Value != 0)
-            GuardLog("wddm summary: paging operation %3ld  %6ld  first at %ld", Wddm->PagingOps[i].Value - 1,
-                     Wddm->PagingOps[i].Count, Wddm->PagingOps[i].FirstSequence);
-    if (Wddm->PagingOpsOverflow != 0)
-        GuardLog("wddm summary: %ld paging buffer calls with operations past the %u slots", Wddm->PagingOpsOverflow,
-                 (ULONG)BC250_WDDM_KINDS);
-
-    // Two lines since 0.7.208 (BD-070): the one line this was is 174 characters at its widest, 15
-    // more than a log line holds, and the count that fell off the end was the live one. The
-    // allocation pair, the one that grows into six digits, has a line to itself, and it goes
-    // first on purpose: both lines carry the same name, so a reader that keeps the last line of
-    // that name - and several of our own scripts do - still ends up with the pairs and the live
-    // count it always had. runcompare reads the two lines as one block, the allocation line
-    // first, and stops at the line that ends in "alive".
-    //
-    // WddmSummary also runs while the adapter runs (the overlay polls it), so the nine counters
-    // go into locals first. Read once per GuardLog call they would be two samples, and a reader
-    // could no longer add the pairs up against the live count inside one report.
+    // Two lines since 0.7.208 (BD-070): sample all nine counters into locals first so the pair matches one moment.
     {
         LONG devMade = Wddm->Calls[WddmDdiCreateDevice], devGone = Wddm->Calls[WddmDdiDestroyDevice];
         LONG ctxMade = Wddm->Calls[WddmDdiCreateContext], ctxGone = Wddm->Calls[WddmDdiDestroyContext];
@@ -4087,7 +4468,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  devMade, devGone, ctxMade, ctxGone, procMade, procGone, live);
     }
     {
-        // The three move together under the lock; read apart, a concurrent create would look like a mismatch.
         ULONG indexed, misses;
         LONG alive;
         KIRQL irql;
@@ -4102,14 +4482,11 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      indexed, alive, misses);
     }
     GuardLog("wddm summary: allocations opened/closed: %ld/%ld calls", Wddm->Calls[WddmDdiOpenAllocation], Wddm->Calls[WddmDdiCloseAllocation]);
-    WddmStdAllocSummary(Wddm);
     GuardLog("wddm summary: submissions %ld physical + %ld virtual, %ld preemptions, last completed fence %ld",
              Wddm->Calls[WddmDdiSubmitCommand], Wddm->Calls[WddmDdiSubmitCommandVirtual],
              Wddm->Calls[WddmDdiPreemptCommand], Wddm->LastCompletedFence);
     GuardLog("wddm summary: node 0 hardware: %ld submitted, %ld completed, %ld timeouts, %ld refused, %ld soft-recovered",
              Wddm->Gfx.Submitted, Wddm->Gfx.Completed, Wddm->HwTimeouts, Wddm->Gfx.Refused, Wddm->SoftRecoveries);
-    // Timer rearming is not activity. Head age is sampled software residence, not
-    // a retirement timestamp or GPU execution duration.
     GuardLog("wddm summary: submit diagnostic v2 %lu ms (OS TdrDelay unavailable), %ld checks, %ld re-armed",
              Wddm->SubmitBudgetMs, Wddm->SubmitChecks, Wddm->SubmitRearms);
     GuardLog("wddm summary: submit watchdog observations: activity %ld, primes %ld, gap resets %ld",
@@ -4118,31 +4495,23 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->SubmitQueueMaxMs);
     GuardLog("wddm summary: umd: %ld allocs (%ld refused), %ld contexts, %ld submits on the ring, %ld not run",
              Wddm->UmdAllocs, Wddm->UmdAllocRefused, Wddm->UmdContexts, Wddm->UmdSubmitHw, Wddm->UmdSubmitSoft);
-    // BD-205: the opens that failed their call with STATUS_INVALID_PARAMETER, BC2A and LB7A (all type slots). Both
-    // are 0 on a driver that created every blob it is asked to open; the LB7A count per type is on the lb7a lines.
     {
         LONG lb7a = 0;
         ULONG slot;
         for (slot = 0; slot < BC250_GDI_SLOTS; slot++) lb7a += Wddm->StdAlloc.GdiOpened[slot][1];
         GuardLog("wddm summary: OpenAllocation refused (invalid parameter): umd %ld, lb7a %ld", Wddm->UmdOpenRefused, lb7a);
     }
-    // Cross-adapter tier 1 (cross_adapter.h): buffer counts the cross-adapter allocations of this start.
     GuardLog("wddm summary: describe allocation: surface %ld, cross-adapter buffer %ld, refused %ld",
              Wddm->DescribeSurface, Wddm->DescribeBuffer, Wddm->DescribeRefused);
-    // A line of its own, so that the line above keeps the text its readers parse.
     GuardLog("wddm summary: umd placement (shared residency %s): local %ld, local+aperture %ld, aperture %ld",
              Wddm->SharedResidency ? "on" : "off", Wddm->UmdAllocsLocalOnly, Wddm->UmdAllocsShared,
              Wddm->UmdAllocsAperture);
-    // A line of its own again, and only on a start with 64 KiB host pages: the lines above keep their text.
     if (Wddm->UmdAllocs64K != 0)
         GuardLog("wddm summary: 64 KiB sizes: %ld umd allocations eligible, %ld grown by %lld bytes, %ld alignment raised",
                  Wddm->UmdAllocs64K, Wddm->UmdAllocs64KGrown, Wddm->UmdAllocs64KGrownBytes, Wddm->UmdAllocs64KAligned);
-    // BD-210, a line of its own for the same reason.
     GuardLog("wddm summary: umd cpu view: gpu-only %ld (%lld MiB), cpu-visible %ld (%lld MiB)",
              Wddm->UmdAllocsGpuOnly, (long long)(Wddm->UmdGpuOnlyBytes >> 20),
              Wddm->UmdAllocs - Wddm->UmdAllocsGpuOnly, (long long)(Wddm->UmdCpuVisibleBytes >> 20));
-    // BD-210 G1 and BD-352, a line of its own for the same reason: the part of cpu-visible that VidMm maps at the
-    // first Lock2, the UMD (GTT heap) allocations and the type-0 LB7A allocations apart.
     GuardLog("wddm summary: cpu view on demand (%s): gtt %ld (%lld MiB), lb7a %ld (%lld MiB)",
              Wddm->CpuVisibleOnDemand ? "on" : "off",
              Wddm->UmdAllocsOnDemand, (long long)(Wddm->UmdOnDemandBytes >> 20),
@@ -4151,23 +4520,19 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->Lb7aAllocsGpuOnly, (long long)(Wddm->Lb7aGpuOnlyBytes >> 20),
              Wddm->Lb7aAllocs-Wddm->Lb7aAllocsGpuOnly, (long long)(Wddm->Lb7aCpuVisibleBytes >> 20),
              Wddm->Lb7aNoCpuAccess);
-    // ADR 0008 stage D: node 1 exists in this line whether or not the
-    // gate is open - every counter stays 0 with it closed, same as every other stage-behind-a-gate counter here.
+}
+
+static void WddmSummaryCoreProfile(_In_ BC250_WDDM* Wddm)
+{
     GuardLog("wddm profile: umd calls %ld, elapsed ticks %lld, QPC frequency %lld",
              Wddm->UmdProfileCalls, Wddm->UmdSubmitTicks, Wddm->UmdProfileFrequency.QuadPart);
     GuardLog("wddm profile: probe enabled %u, calls %ld, elapsed ticks %lld (included in umd)",
              Wddm->TraceUmdProbes, Wddm->UmdProbeCalls, Wddm->UmdProbeTicks);
-    // KMD196. Mean held time is Us/holds. The sleep this replaced measured 4700 us a hold over sessions 313/314;
-    // the spin-then-event wait should land near 130 us (what the blocking job still had to run) plus the ~550 us
-    // a plain submit costs. SpinOnly/holds is the share the bounded spin resolved with no wait at all. Timeout
-    // wakes near zero means the end-of-pipe interrupt is doing the waking; a large share means it is being
-    // missed and the fallback is carrying the path, which is a correctness question, not a performance one.
     GuardLog("wddm profile: holds %ld (spin-only %ld), held %lld us worst %lld, %lld spins",
              Wddm->SubmitHolds, Wddm->SubmitHoldSpinOnly, Wddm->SubmitHeldUs, Wddm->SubmitHeldMaxUs,
              Wddm->SubmitHoldSpins);
     GuardLog("wddm profile: hold wakes %lld event, %lld timeout",
              Wddm->SubmitHoldEventWakes, Wddm->SubmitHoldTimeoutWakes);
-    // The histogram, one line. Nine counts and nine names, so a reader needs neither this file nor the edges.
     GuardLog("wddm profile: held us %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld %s:%ld",
              g_WddmHoldBucketNames[0], Wddm->SubmitHeldHistogram[0],
              g_WddmHoldBucketNames[1], Wddm->SubmitHeldHistogram[1],
@@ -4178,25 +4543,12 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              g_WddmHoldBucketNames[6], Wddm->SubmitHeldHistogram[6],
              g_WddmHoldBucketNames[7], Wddm->SubmitHeldHistogram[7],
              g_WddmHoldBucketNames[8], Wddm->SubmitHeldHistogram[8]);
-    // C48/C49, the number the project's goal is stated in: how long each ring stood idle, and how much of that
-    // idle ended at a display VSync. The trace this instrument was built from (RotTR 418-420) counted 682 gaps
-    // >= 4 ms per 105 s on node 0, 418 of them VSync-ended, 0.45 ms a frame - near it, NOT the same object:
-    // ring_gap.h says why (the driver cannot see a packet dxgkrnl holds queued, so this is a superset of that
-    // class mixed with application-starved idle, and its edges sit one DPC later). Every counter here is
-    // cumulative since WddmStart, so an A/B is the difference of two reads - except "ns/frame", which is a ratio
-    // of two cumulative counters and must be recomputed from the two vsync-ended/VSyncReports pairs, never
-    // subtracted. "lost" must stay 0: it counts a close with no open gap and a counter that went backwards,
-    // either of which would make the rest of the line fiction.
     {
         UINT gapNode;
         for (gapNode = 0; gapNode < BC250_WDDM_NODE_COUNT_MAX; gapNode++)
         {
             const BC250_RING_GAP* gap = &Wddm->RingGap[gapNode];
-            if (gap->Gaps == 0u && gap->Lost == 0u) continue;        // a node that never ran says nothing
-            // Four lines, not one: BC250_LOG_TEXT is 160 bytes and RtlStringCchVPrintfA truncates without a
-            // word, which is how 0.7.207.1 lost every scan-out refusal count (BD-070). The bucket edges are
-            // written into the format instead of passed as %s, so the guardlog-width gate sees the real worst
-            // case of each line (149, 155, 114, 99 characters) rather than 32 characters a name.
+            if (gap->Gaps == 0u && gap->Lost == 0u) continue;
             GuardLog("wddm profile: node %u ring idle %llu us in %lu gaps, worst %llu us, lost %lu, %lu vsyncs",
                      gapNode, gap->TotalUs, gap->Gaps, gap->MaxUs, gap->Lost, (ULONG)Wddm->VSyncReports);
             GuardLog("wddm profile: node %u ring >=4ms %lu/%llu us, vsync-ended %lu/%llu us, %llu ns/frame",
@@ -4209,47 +4561,29 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      gapNode, gap->Histogram[5], gap->Histogram[6], gap->Histogram[7], gap->Histogram[8]);
         }
     }
-    // Which phase grid the vsync-ended class was measured against, and whether any stamp was taken at all: a
-    // vsync-ended count of 0 with no stamp means the instrument saw no vblank, not that no gap ended at one. The
-    // hardware vblank and the 16 ms software timer are different grids, so a baseline and a window that do not
-    // agree here cannot be read against each other.
     GuardLog("wddm profile: ring gap vblank stamps: %ld hardware, %ld software timer",
              Wddm->RingGapVsyncStampsHw, Wddm->RingGapVsyncStampsTimer);
-    // C50: where the completion report's DPC-level notification came from. "same pass" is the contract's shape
-    // and is what the gate produces; "deferred" is a report that waited for the next dxgkrnl DPC. "unpaired"
-    // must be 0 or 1 at a summary taken mid-run and 0 at the stop; anything larger means reports are piling up
-    // without a notification, which is a correctness question, not a latency one.
     GuardLog("wddm profile: notify pairing gate %u, %lu reports: %lu same pass, %lu deferred",
              Wddm->NotifyDpcInReport, Wddm->NotifyPairing.Reports, Wddm->NotifyPairing.SamePass,
              Wddm->NotifyPairing.Deferred);
     GuardLog("wddm profile: notify pairing %lu waiting now (worst %lu), %lu notifications carried no report",
              Wddm->NotifyPairing.Unpaired, Wddm->NotifyPairing.MaxUnpaired, Wddm->NotifyPairing.IdleNotifies);
-    // The flip path's own reports, on their own counters: a notification that carries one of these is not idle,
-    // and "waiting" above is about the completion path alone. "contended" counts the notifications that found
-    // another processor inside DxgkCbNotifyDpc and asked dxgkrnl for its DPC instead - the gate-closed shape, so
-    // none of them is a lost pairing. A number that is not small says the two DPCs are racing often.
     GuardLog("wddm profile: notify pairing %lu vsync reports (%lu waiting, worst %lu), %lu contended",
              Wddm->NotifyPairing.VsyncReports, Wddm->NotifyPairing.VsyncPending,
              Wddm->NotifyPairing.MaxVsyncPending, Wddm->NotifyPairing.Contended);
-    // Undelivered reports. Every number here should be 0: a dropped completion is a fence dxgkrnl was never told
-    // about, which ends as a scheduler timeout, and a lost preemption ack ends the same way. They are printed
-    // even at 0 so that a TDR in the trail can be read against them instead of being guessed at.
     GuardLog("wddm profile: reports not delivered: node 0 retried %ld dropped %ld",
              Wddm->CompletionRetries[BC250_WDDM_NODE_3D], Wddm->CompletionsDropped[BC250_WDDM_NODE_3D]);
     GuardLog("wddm profile: reports not delivered: node 1 retried %ld dropped %ld, %ld preemption acks lost",
              Wddm->CompletionRetries[BC250_WDDM_NODE_COPY], Wddm->CompletionsDropped[BC250_WDDM_NODE_COPY],
              Wddm->PreemptionReportsLost);
-    // D5: a quiet log must never be read as a quiet ring, so the lines HotSubmitLog left out are counted here.
     GuardLog("wddm profile: hot submit log lines left out: %lu (HotSubmitLog off)",
              GfxHotSubmitLinesSkipped(Wddm->Device));
-    // BD-097: and the same for the paging submit line, which is rate limited rather than gated (log_rate.h).
     {
         ULONG submits = 0, skipped = 0, summaries = 0;
         GfxPagingLogCounts(Wddm->Device, &submits, &skipped, &summaries);
         GuardLog("wddm profile: paging submit lines: %lu submits, %lu with no line, %lu summary lines",
                  submits, skipped, summaries);
     }
-    // Rate-limited preemption lines: report per-node totals so a quiet log never hides real preemption traffic.
     {
         ULONG qCalls[BC250_WDDM_NODE_COUNT_MAX], qSkipped[BC250_WDDM_NODE_COUNT_MAX], qSums[BC250_WDDM_NODE_COUNT_MAX];
         ULONG rCalls[BC250_WDDM_NODE_COUNT_MAX], rSkipped[BC250_WDDM_NODE_COUNT_MAX], rSums[BC250_WDDM_NODE_COUNT_MAX];
@@ -4273,8 +4607,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                          n, qCalls[n], qSkipped[n], qSums[n], rCalls[n], rSkipped[n], rSums[n]);
         }
     }
-    // KMD214: the VMID pool. RuleRefusals must be 0: a refusal is a root change of a VMID with a live job that
-    // the rule check caught. Busy is the old wait, now only when no VMID of the pool is free.
     {
         BC250_GFX_VMID_COUNTERS vmid;
         GfxVmidCounters(Wddm->Device, &vmid);
@@ -4283,12 +4615,14 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  vmid.Reuses, vmid.Busy, vmid.RuleRefusals);
         GuardLog("wddm summary: VMID pool FLUSH_TLB: %lu built, %lu VMID invalidations", vmid.Flushes,
                  vmid.FlushVmids);
-        // The ring VM flush: the root write and the invalidation as packets in front of the frame. With the gate off
-        // both numbers are 0 and the flush was MMIO ahead of every job, as before.
         GuardLog("wddm summary: ring VM flush %s elide %s: %lu frames, %lu same, %lu elided",
                  vmid.RingFlushGate ? "on" : "off", vmid.RingFlushElideGate ? "on" : "off",
                  vmid.RingFlushes, vmid.RingFlushSame, vmid.RingFlushesElided);
     }
+}
+
+static void WddmSummaryCorePaging(_In_ const BC250_WDDM* Wddm)
+{
     GuardLog("wddm summary: node 1 (paging, %s): %ld hardware submitted, %ld completed, %ld timeouts, %ld refused",
              Wddm->NodeCount > BC250_WDDM_NODE_COPY ? "open" : "closed", Wddm->PagingHwSubmitted,
              Wddm->PagingHwCompleted, Wddm->PagingHwTimeouts, Wddm->PagingHwRefused);
@@ -4296,16 +4630,12 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE ? "open" : "closed", Wddm->Compute.Submitted,
              Wddm->Compute.Completed, Wddm->Compute.Refused, Wddm->ComputePolls);
     GuardLog("wddm: paging OS-private queue admissions=%ld (no submit allocation)",Wddm->PagingQueueBorrowed);
-    // Which node SubmitCommandVirtual was called on, and how the node-1 ones were resolved against the paging
-    // buffers. Run 006 had to infer the node-1 count by subtracting presents from submissions (facts M110);
-    // no run after it does.
     GuardLog("wddm summary: SubmitCommandVirtual by node: 0: %ld, 1: %ld, %ld private-buffer refusals",
              Wddm->PagingVirtualSubmits[0],Wddm->PagingVirtualSubmits[1],Wddm->PagingVirtualUnmapped);
     GuardLog("wddm summary: paging DMA VA nonzero %lld zero %lld, mapping observations %ld",
              Wddm->PagingDmaVaBuilds,Wddm->PagingDmaZeroVaBuilds,Wddm->PagingDmaVaObserved);
     GuardLog("wddm summary: native DMA transfers %lld fills %lld bytes %lld",
              Wddm->PagingNativeTransfers,Wddm->PagingNativeFills,Wddm->PagingNativeBytes);
-    // The other path of the same two operations. A line of its own: the line above keeps its text.
     GuardLog("wddm summary: per-page path: fill calls %lld, transfer calls %lld, bytes %lld, off bound %lld",
              Wddm->PagingPerPageFillCalls,Wddm->PagingPerPageTransferCalls,Wddm->PagingPerPageBytes,
              Wddm->PagingOutsideBound);
@@ -4319,7 +4649,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
     GuardLog("wddm summary: BuildPagingBuffer: %ld statuses outside the DDI (last op%ld 0x%08lX), %ld inner failures",
              Wddm->PagingContractRefusals, Wddm->PagingContractLastOperation,
              (ULONG)Wddm->PagingContractLastStatus, Wddm->PagingInnerFailures);
-    // BC250_LOG_TEXT is 160 bytes: count/bytes pairs keep realistic values (6-digit counts, 11-digit bytes) in one line.
     GuardLog("wddm summary: virtual transfers (count/bytes) to system %ld/%lld, from system %ld/%lld, other %ld/%lld",
              Wddm->PagingXferCount[BC250WddmXferVirtualToSystem], Wddm->PagingXferBytes[BC250WddmXferVirtualToSystem],
              Wddm->PagingXferCount[BC250WddmXferVirtualFromSystem], Wddm->PagingXferBytes[BC250WddmXferVirtualFromSystem],
@@ -4337,23 +4666,15 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
              Wddm->PagingUnsupported[BC250PagingNotReady], Wddm->PagingUnsupported[BC250PagingNoRoot],
              Wddm->PagingUnsupported[BC250PagingNoTranslation], Wddm->PagingUnsupported[BC250PagingSystemMemory],
              Wddm->PagingUnsupported[BC250PagingNotContiguous]);
+}
+
+static void WddmSummaryCoreScanout(_In_ const BC250_WDDM* Wddm)
+{
     GuardLog("wddm summary: presents %ld, flips %ld of %ld address calls (%ld arrived above DISPATCH_LEVEL)",
              Wddm->Calls[WddmDdiPresent], Wddm->Flips, Wddm->Calls[WddmDdiSetVidPnSourceAddress],
              Wddm->FlipsAboveDispatch);
-    // BD-403: the presents without a context are not in the count above (no adapter is named in them).
     GuardLog("wddm summary: contextless presents (driver-wide) %ld, redirected %ld, refused %ld",
              g_ContextlessPresents[0], g_ContextlessPresents[1], g_ContextlessPresents[2]);
-    // Two lines since 0.7.208, because one line did not fit: on the lab the single line ended in
-    // "format/geometry/pitch/size/segment/alignment/gated 0/0/" and every refusal count was gone
-    // (BD-070). The first line keeps the text the scan-out trial parses, word for word. The second
-    // line carries the refusals and is 158 of the 159 characters a log line holds, so two reason
-    // names are short, "geom" and "align". scanout_admit.h gives all ten status names in full and
-    // in the order of this line. The admission function applies the rules in another order: it
-    // tests alignment before segment.
-    //
-    // WddmSummary also runs while the adapter runs (the overlay polls it), so the twelve counters
-    // go into locals first. Read once per GuardLog call they would be two samples, and the
-    // requested count would no longer have to equal the ten admission counts inside one report.
     {
         LONG admit[BC250_SCANOUT_STATUSES];
         LONG flips = Wddm->ScanoutFlips, requests = Wddm->ScanoutRequests;
@@ -4369,14 +4690,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  admit[BC250_SCANOUT_SIZE], admit[BC250_SCANOUT_SEGMENT], admit[BC250_SCANOUT_ALIGNMENT],
                  admit[BC250_SCANOUT_GATED]);
     }
-    // M15.14 increment 2, the create-time and flip-mode witnesses. They are in the summary and not only in
-    // the start-time guard-log lines because the per-create lines have a lifetime budget of
-    // BC250_WDDM_LOG_CALLS: the compositor's own primaries spend it at boot, so a client started minutes
-    // later writes none and "no line" cannot be told from "budget spent" or from "no such create". A
-    // counter the trial cannot read is a counter the trial does not have - that was the unreadable verdict
-    // of the first increment - so these are printed where `bc250kmd_cli log summary` returns them.
-    //   Three lines, by BD-070's rule: what records arrived, what they were, and what the OS asked for.
-    // Each record kind is printed as asked/not-asked, in BC250_WDDM_RECORD_* order.
     {
         LONG kind[BC250_WDDM_RECORD_KINDS][2];
         LONG flipFlags[4];
@@ -4395,10 +4708,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  Wddm->ScanoutCreatePrimaries, Wddm->ScanoutCreateResources);
         GuardLog("wddm summary: flip flags mode/immediate/shared-transition/independent %ld/%ld/%ld/%ld, redirected presents %ld",
                  flipFlags[0], flipFlags[1], flipFlags[2], flipFlags[3], Wddm->RedirectedPresents);
-        // M15.14 (0.7.216.20): the plane format half. "plane formats 1" is this start's DcnPlaneFormats (the
-        // firmware's format decoded), which is also what the caps trailer publishes as PLANE_FORMATS. The flip
-        // counts are by plane format (plane_format.h): every flip the hardware was written with, the
-        // compositor's own as well as a client's.
         GuardLog("wddm summary: plane formats %lu, flips argb8888/abgr8888/abgr2101010 %ld/%ld/%ld, changes %ld refused %ld",
                  (ULONG)(Wddm->Device->DcnPlaneFormats ? 1 : 0),
                  Wddm->ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ARGB8888],
@@ -4406,56 +4715,14 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  Wddm->ScanoutFlipsByFormat[BC250_PLANE_FORMAT_ABGR2101010],
                  Wddm->Device->DcnFormatChanges, Wddm->Device->DcnFormatRefused);
     }
-    // The published answer of this start, in the summary and not only in the start-time line: the log ring
-    // holds minutes, and a trial that reads the counters an hour after boot would otherwise have to guess
-    // whether the compositor was ever offered the flip at all. Without this, "no candidate reached the
-    // driver" cannot be told from "nobody was asked", which is the one distinction the whole handshake is
-    // about. It is a state, so it is printed as a word, not as a count.
     GuardLog("wddm summary: DirectFlip handshake %s", Wddm->DirectFlipHandshake ? "on" : "off");
-    // BD-307: plane 0 of the MPO3 DDIs, both flavours. What the OS sent, what the reports carried, what Check was
-    // asked and answered, and the first flip whose plane the rule would not approve.
-    {
-        LONG check[BC250_MPO3_VERDICTS];
-        LONG odd = 0, checks = 0;
-        ULONG v;
-
-        for (v = 0; v < BC250_MPO3_VERDICTS; v++) {
-            check[v] = Wddm->Mpo3Checks[v];
-            checks += check[v];
-            if (v != BC250_MPO3_OK) odd += Wddm->Mpo3FlipVerdicts[v];
-        }
-        GuardLog("wddm summary: MPO3 flips %ld failed %ld kept %ld empty %ld refused %ld converted %ld post-presents %ld",
-                 Wddm->Mpo3Flips, Wddm->Mpo3Failed, Wddm->Mpo3Kept, Wddm->Mpo3Empty, Wddm->Mpo3Refused,
-                 Wddm->Mpo3Converted, Wddm->Mpo3PostPresents);
-        GuardLog("wddm summary: MPO3 reports %ld without a plane %ld, flips with odd planes %ld retried %ld, checks %ld ok %ld",
-                 Wddm->Mpo3Reports, Wddm->Mpo3ReportsEmpty, odd, Wddm->Mpo3Retries, checks, check[BC250_MPO3_OK]);
-        // Two lines: one with all eleven refusal counts is wider than BC250_LOG_TEXT (guardlog-width).
-        GuardLog("wddm summary: MPO3 check no count/src/layer/geom/rot/flags %ld/%ld/%ld/%ld/%ld/%ld",
-                 check[BC250_MPO3_COUNT], check[BC250_MPO3_SOURCE], check[BC250_MPO3_LAYER],
-                 check[BC250_MPO3_GEOMETRY], check[BC250_MPO3_ROTATION], check[BC250_MPO3_FLAGS]);
-        GuardLog("wddm summary: MPO3 check no blend/color/post/scanout/gate %ld/%ld/%ld/%ld/%ld",
-                 check[BC250_MPO3_BLEND], check[BC250_MPO3_COLOR], check[BC250_MPO3_POST], check[BC250_MPO3_SCANOUT],
-                 check[BC250_MPO3_GATE]);
-        if (Wddm->Mpo3FlipOddTaken) {
-            const BC250_MPO3_PLANE* p = &Wddm->Mpo3FlipOdd;
-            GuardLog("wddm summary: MPO3 first odd flip %s rot %u flags 0x%X color %u",
-                     Bc250Mpo3VerdictText(Bc250Mpo3PlaneVerdict(p)), p->Rotation, p->Flags, p->ColorSpace);
-            GuardLog("wddm summary: MPO3 first odd flip src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
-                     p->Src.Left, p->Src.Top, p->Src.Right, p->Src.Bottom, p->Dst.Left, p->Dst.Top, p->Dst.Right,
-                     p->Dst.Bottom);
-        }
-    }
-    // BD-223: the scaled plane, with the shape and requestor writes of dcn.c. Verdicts with no count are left out.
+    WddmSummaryMpo3(Wddm);
     {
         const BC250_DEVICE* device = Wddm->Device;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        ULONG v;
         GuardLog("wddm summary: scaled plane 0x%lX checks off %ld sets %ld scaled %ld refused %ld unapproved %ld",
                  Wddm->ScaledPlane, Wddm->PlaneChecksOff, Wddm->PlaneSets, Wddm->PlaneSetsScaled,
                  Wddm->PlaneSetsRefused, Wddm->PlaneSetsUnapproved);
-        for (v = 0; v < BC250_PLANE_VERDICTS; v++)
-            if (Wddm->PlaneChecks[v])
-                GuardLog("wddm summary: plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->PlaneChecks[v]);
 #else
         GuardLog("wddm summary: scaled plane 0x%lX", Wddm->ScaledPlane);
 #endif
@@ -4467,20 +4734,17 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      device->DcnPlaneRequestorWrites, device->DcnPlaneRequestorRestores,
                      device->DcnPlaneRequestorDropped);
         }
-    }
-    {
-        ULONG v;
-        // Check3's scaled planes: the approvals, the refusals of the scaled-plane rule, and its verdicts.
         GuardLog("wddm summary: MPO3 scaled checks ok %ld scaled-rule %ld", Wddm->Mpo3ChecksScaled,
                  Wddm->Mpo3Checks[BC250_MPO3_SCALED_RULE]);
         GuardLog("wddm summary: MPO3 scaled flips %ld unapproved %ld", Wddm->Mpo3SetsScaled,
                  Wddm->Mpo3SetsUnapproved);
-        for (v = 0; v < BC250_PLANE_VERDICTS; v++)
-            if (Wddm->Mpo3PlaneChecks[v])
-                GuardLog("wddm summary: MPO3 plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->Mpo3PlaneChecks[v]);
     }
-    // Cumulative counters are not bounded by the detailed-log budget. Read
-    // closure after quiescence; individual atomic reads are not one snapshot.
+}
+
+static void WddmSummaryCorePresent(_In_ BC250_WDDM* Wddm)
+{
+    ULONG i;
+
     GuardLog("wddm: CDD interop%u GPU Present gate%u identity probe%u",
         Wddm->CddDwmInterop,Wddm->GpuPresentGate,Wddm->HandleIdentityProbe);
     GuardLog("wddm: DRIVERCAPS returned interop0 %lld interop1 %lld",
@@ -4490,7 +4754,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         GuardLog("wddm: DRIVERCAPS interop%u first100ns%lld last100ns%lld",
             i,InterlockedCompareExchange64(&Wddm->DriverCapsFirstTime[i],0,0),
             InterlockedCompareExchange64(&Wddm->DriverCapsLastTime[i],0,0));
-    // BD-324: the first reply of the start, the fields of the "wddm: DRIVERCAPS into" line, which the ring can lose.
     if (InterlockedCompareExchange(&Wddm->DriverCapsKept,0,0) == 2) {
         UCHAR f = Wddm->DriverCapsKeptFlags;
         GuardLog("wddm summary: DRIVERCAPS first %u bytes: wddm %u/%c sched 0x%X mm 0x%X flip 0x%X slots %u "
@@ -4501,30 +4764,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         GuardLog("wddm summary: DRIVERCAPS first mpo %u planes %lu", (f & 8) ? 1u : 0u, Wddm->DriverCapsKeptPlanes);
     } else {
         GuardLog("wddm summary: DRIVERCAPS first: no reply in this start yet");
-    }
-    GuardLog("wddm: Blt observation calls%lld capacity%u",
-        InterlockedCompareExchange64(&Wddm->PresentObservationCalls,0,0),BC250_PRESENT_OBSERVATIONS);
-    for (i=0;i<BC250_PRESENT_OBSERVATIONS;i++) {
-        BC250_PRESENT_OBSERVATION* o=&Wddm->PresentObservations[i];
-        UINT j;
-        // Acquire the immutable payload, skipping a still-active writer.
-        if (!InterlockedCompareExchange(&o->Published,0,0)) continue;
-        GuardLog("wddm: Blt obs%u interrupt100ns%llu qpc%llu",i,o->InterruptTime,o->Qpc);
-        GuardLog("wddm: Blt obs%u ctx%p dev%p flags%x node%u umd%u system%u",
-            i,o->Context,o->OwnerDevice,o->Flags,o->Node,o->UmdContext,o->SystemContext);
-        GuardLog("wddm: Blt obs%u dma%u private%u offset%u rects%u list%u valid%u snapshot%u",
-            i,o->DmaBytes,o->PrivateBytes,o->Offset,o->SubRects,o->ListSize,o->ListValid,o->SnapshotValid);
-        GuardLog("wddm: Blt obs%u src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
-            i,o->Src.left,o->Src.top,o->Src.right,o->Src.bottom,
-            o->Dst.left,o->Dst.top,o->Dst.right,o->Dst.bottom);
-        for (j=0;j<2;j++) {
-            const BC250_WDDM_ALLOCATION_PRIVATE* a=&o->Allocations[j];
-            GuardLog("wddm: Blt obs%u side%u handle%p adapter%u va%llX",
-                i,j,o->Handles[j],o->PhysicalAdapter[j],o->Va[j]);
-            if (o->SnapshotValid)
-                GuardLog("wddm: Blt obs%u side%u %ux%u pitch%u fmt%u bytes%llu",
-                    i,j,a->Width,a->Height,a->Pitch,a->Format,a->Size);
-        }
     }
     GuardLog("wddm: GPU Present calls%lld records%lld rotate%lld refused%lld",
         InterlockedCompareExchange64(&Wddm->GpuPresentCalls,0,0),
@@ -4540,7 +4779,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         InterlockedCompareExchange64(&Wddm->GpuPresentStatuses[1],0,0),
         InterlockedCompareExchange64(&Wddm->GpuPresentStatuses[2],0,0),
         InterlockedCompareExchange64(&Wddm->GpuPresentStatuses[3],0,0));
-    // BD-065: the "handle" errors above, split by the snapshot's first failing check.
     GuardLog("wddm: GPU Present snapshot refused stopping%lld unopened%lld owner%lld umdopen%lld unbound%lld "
         "gone%lld umdbacking%lld descriptor%lld same%lld format%lld",
         InterlockedCompareExchange64(&Wddm->GpuPresentSnapshotRefusals[Bc250SnapshotStopping],0,0),
@@ -4554,7 +4792,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         InterlockedCompareExchange64(&Wddm->GpuPresentSnapshotRefusals[Bc250SnapshotSameBacking],0,0),
         InterlockedCompareExchange64(&Wddm->GpuPresentSnapshotRefusals[Bc250SnapshotFormat],0,0));
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
-    // Lab flavour: the "parameter" errors above, split by the check of WddmBuildGpuPresent that returned.
     GuardLog("wddm: GPU Present parameter umd%lld flags%lld node%lld list%lld",
         InterlockedCompareExchange64(&Wddm->GpuPresentParameterRefusals[Bc250GpuPresentUmdContext],0,0),
         InterlockedCompareExchange64(&Wddm->GpuPresentParameterRefusals[Bc250GpuPresentFlags],0,0),
@@ -4578,14 +4815,6 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
         InterlockedCompareExchange64(&Wddm->GpuPresentScaled,0,0),InterlockedCompareExchange64(&Wddm->GpuPresentClipped,0,0));
     GuardLog("wddm summary: blit gate %s, %ld blits, %ld skips, %ld sources translated contiguous", Wddm->BlitGate ? "open" : "closed",
              Wddm->Blits, Wddm->BlitSkips, Wddm->BlitTranslations);
-    // 2026-09-22 (ADR 0011 consequences, facts M100): where the copy actually landed. BlitsToFlip should be
-    // every blit once a flip is live and stays mappable; BlitsMapFailed says how many of BlitsToFirmware are a
-    // fallback rather than the ordinary gate-closed/pre-flip case, and the two scanout-remap counters say how
-    // much of that mapping work DcnScanoutMapping actually did (once a flip, not once a present - M97).
-    // Two lines since 0.7.208 (BD-070): the text alone is 162 characters, so the one line this was
-    // never printed its remap and last-blit numbers at all. Both lines keep the same prefix. They
-    // are two samples while the adapter runs, like every other counter in this summary, and no
-    // number on one line has to be added to a number on the other.
     GuardLog("wddm summary: blit destination: %ld to the flipped surface, %ld to the POST framebuffer (%ld a "
              "failed-mapping fallback)",
              Wddm->BlitsToFlip, Wddm->BlitsToFirmware, Wddm->BlitsMapFailed);
@@ -4595,185 +4824,227 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
     GuardLog("wddm summary: last blit reading %ld, %ldx%ld pitch %ld, %ld rectangles, source physical 0x%llX",
              Wddm->BlitReadingLast, Wddm->BlitWidthLast, Wddm->BlitHeightLast, Wddm->BlitPitchLast,
              Wddm->BlitSubRectsLast, (ULONGLONG)Wddm->BlitSourceLast);
+}
+
+static void WddmSummaryCoreFlip(_In_ BC250_WDDM* Wddm)
+{
+    const BC250_DEVICE* device = Wddm->Device;
+    LARGE_INTEGER frequency;
+    ULONG kind;
+
     GuardLog("wddm summary: vsync %s, %ld ticks, %ld reported, %ld owed-while-off",
              InterlockedCompareExchange(&Wddm->VSyncEnabled, 0, 0) ? "enabled" : "not enabled by ControlInterrupt",
              Wddm->VSyncTicks, Wddm->VSyncReports, Wddm->VSyncOwedWhileDisabled);
-    // ADR 0011 point 3 step 3 (0.7.24): VidPn flip gate. Every counter here stays 0 with EnableVidPnFlip
-    // closed, same convention as the node 1 line above.
     GuardLog("wddm summary: visibility calls %ld source 0x%08X requested %u status 0x%08X current %u",
-             Wddm->Device->VisibilityCalls,Wddm->Device->VisibilityLastSource,
-             Wddm->Device->VisibilityLastRequested,Wddm->Device->VisibilityLastStatus,Wddm->Device->SourceVisible);
+             device->VisibilityCalls, device->VisibilityLastSource,
+             device->VisibilityLastRequested, device->VisibilityLastStatus, device->SourceVisible);
     GuardLog("wddm summary: display mode %u blanked %u write %u commit calls %ld power-transition %u powered-off %u",
-             Wddm->Device->ModeActive,Wddm->Device->DcnBlanked,Wddm->Device->DcnWriteEnabled,
-             Wddm->Device->CommitPowerCalls,Wddm->Device->CommitLastPowerTransition,Wddm->Device->CommitLastPoweredOff);
+             device->ModeActive, device->DcnBlanked, device->DcnWriteEnabled,
+             device->CommitPowerCalls, device->CommitLastPowerTransition, device->CommitLastPoweredOff);
     GuardLog("wddm summary: display commit power-only %ld visible-link-off %ld",
-             Wddm->Device->CommitPowerOnly,Wddm->Device->VisibilityLinkOff);
-    {
-        LARGE_INTEGER frequency;
-        ULONG count=(ULONG)Wddm->Device->VisibilityCalls;
-        ULONG n,retained=count<BC250_VISIBILITY_HISTORY_COUNT?count:BC250_VISIBILITY_HISTORY_COUNT;
-        (void)KeQueryPerformanceCounter(&frequency);
-        GuardLog("wddm visibility: true %lu false %lu failures %lu first-true 0x%08X last-true 0x%08X QPC %lld",
-                 Wddm->Device->VisibilityTrueCalls,Wddm->Device->VisibilityFalseCalls,Wddm->Device->VisibilityFailures,
-                 Wddm->Device->VisibilityFirstTrueStatus,Wddm->Device->VisibilityLastTrueStatus,frequency.QuadPart);
-        for (n=0;n<retained;n++)
-        {
-            const BC250_VISIBILITY_EVENT* event=&Wddm->Device->VisibilityHistory[
-                (count-retained+n)%BC250_VISIBILITY_HISTORY_COUNT];
-            GuardLog("wddm visibility event: %lu src %lu req %lu status %08X visible %lu blank %lu qpc %lld..%lld",
-                     event->Call,event->Source,event->Requested,event->Status,event->SourceVisible,event->Blanked,
-                     event->BeginQpc,event->EndQpc);
-        }
-    }
+             device->CommitPowerOnly, device->VisibilityLinkOff);
+    (void)KeQueryPerformanceCounter(&frequency);
+    GuardLog("wddm visibility: true %lu false %lu failures %lu first-true 0x%08X last-true 0x%08X QPC %lld",
+             device->VisibilityTrueCalls, device->VisibilityFalseCalls, device->VisibilityFailures,
+             device->VisibilityFirstTrueStatus, device->VisibilityLastTrueStatus, frequency.QuadPart);
     GuardLog("wddm summary: dcn lock acknowledgement timeouts %ld",
              InterlockedCompareExchange(&Wddm->Device->DcnLockTimeouts, 0, 0));
-    // Two lines since 0.7.208 (BD-070): the text of the one line this was is 133 characters, so
-    // after a long session the five vsync counts fell off the end of it. The first line keeps the text the
-    // overlay and the scan-out trial parse. The second line says "vidpn flip vsyncs" and not
-    // "vidpn flip <state>:", so that neither parser can take it for the flip line. The two lines
-    // are two samples while the adapter runs, and no number on one is added to a number on the
-    // other: the vsync counts come from the interrupt, the flip counts from the present path.
     GuardLog("wddm summary: vidpn flip %s: %ld hardware flips, %ld refused",
-             Wddm->Device->VidPnFlipEnabled ? "open" : "closed", Wddm->Device->DcnFlipsHardware,
-             Wddm->Device->DcnFlipRefused);
+             device->VidPnFlipEnabled ? "open" : "closed", device->DcnFlipsHardware,
+             device->DcnFlipRefused);
     GuardLog("wddm summary: vidpn flip vsyncs %ld armed, %ld acked, %ld refused, %ld completion-deferred, %ld old-buffer-reports",
-             Wddm->Device->DcnVsyncArmed, Wddm->Device->DcnVsyncTicks, Wddm->Device->DcnVsyncRefused,
-             Wddm->Device->DcnVsyncDeferred, Wddm->Device->DcnVsyncOldBufferReports);
-    // BD-170: the immediate flips (dcn.c's DcnImmediateObserve) with their outcomes, the same-address promotions and
-    // the DMA flips Present refused; the flip state machine (section 7.2) by edge, result, writer and E5; then the
-    // last immediate-flip records, oldest first. The mean time to P' is sum / done. The counters are sampled without
-    // a lock like the lines above; each record is a whole copy under its own sequence lock.
+             device->DcnVsyncArmed, device->DcnVsyncTicks, device->DcnVsyncRefused,
+             device->DcnVsyncDeferred, device->DcnVsyncOldBufferReports);
+    // Both sides of a refused generation token, in their own line: the ISR dismissed the event and claimed the
+    // interrupt, and the DPC dropped a report. Neither is a hardware failure, and without the two numbers an
+    // acknowledged vblank that never reached dxgkrnl is invisible here.
+    GuardLog("wddm summary: vsync token refused %ld isr, %ld dpc",
+             device->DcnVsyncAckNoToken, device->DcnVsyncStaleEpoch);
+    GuardLog("wddm summary: immediate %ld programmed, %ld same-frame, %ld promoted; Present DMA flips refused %ld",
+             device->DcnImmediateFlips, device->DcnImmediateSameFrame, Wddm->ImmediatePromotions,
+             Wddm->DmaFlipsRefused);
+    GuardLog("wddm summary: immediate outcome done %ld late %ld pending %ld primary-other %ld read-failed %ld superseded %ld",
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_DONE],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_DONE_LATE],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_PENDING],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_PRIMARY_OTHER],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_READ_FAILED],
+             device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_SUPERSEDED]);
+    GuardLog("wddm summary: immediate done max %ld us sum %lld us, observe max %ld us overruns %ld, flip in L max %ld us",
+             device->DcnImmediateDoneMaxUs, device->DcnImmediateDoneSumUs, device->DcnImmediateObserveMaxUs,
+             device->DcnImmediateOverruns, Wddm->FlipLockedMaxUs);
+    GuardLog("wddm summary: flip edges f0 %ld f1 %ld a %ld wv %ld wi %ld wu %ld e %ld",
+             Wddm->FlipEdges[BC250_FLIP_EDGE_FAULTING], Wddm->FlipEdges[BC250_FLIP_EDGE_OVERLAP],
+             Wddm->FlipEdges[BC250_FLIP_EDGE_REFUSED], Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_VSYNC],
+             Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_DRAINED], Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN],
+             Wddm->FlipEdges[BC250_FLIP_EDGE_PROGRAM]);
+    GuardLog("wddm summary: flip results of e refused %ld ok %ld fault %ld u %ld",
+             Wddm->FlipResults[BC250_FLIP_RESULT_REFUSED], Wddm->FlipResults[BC250_FLIP_RESULT_SUCCESS],
+             Wddm->FlipResults[BC250_FLIP_RESULT_FAULT_PROGRAM], Wddm->FlipResults[BC250_FLIP_RESULT_UNPROVEN]);
+    GuardLog("wddm summary: flip writers faulting %ld high %ld sync-failed %ld low-sync-failed %ld resumed %ld",
+             Wddm->WriterFaulting, Wddm->WriterHigh, Wddm->WriterSyncFailed, Wddm->LowSyncFailed,
+             Wddm->DepositsResumed);
+    GuardLog("wddm summary: flip end-programs %ld owed-invalidated %ld owed-reported %ld flushes %ld destroy-unsync %ld",
+             Wddm->EndPrograms, Wddm->OwedInvalidated, Wddm->OwedReported, Wddm->FlipFlushes,
+             Wddm->DestroyUnsynchronized);
+    GuardLog("wddm summary: flip writer-busy %ld recovery-pending %ld owed-retired %ld retire-owed %u",
+             Wddm->WriterBusy, Wddm->WriterRecovery, Wddm->OwedRetired, (unsigned)WddmPrimaryRetireOwed(Wddm));
+    for (kind = 0; kind < BC250_WRITER_KINDS; kind++)
+        GuardLog("wddm summary: flip writer kind %lu busy %ld refused %ld", kind, Wddm->WriterBusyByKind[kind],
+                 Wddm->WriterRefusedByKind[kind]);
+    GuardLog("wddm summary: flip writer refused %ld last kind %lu at %s answer %lu status %08lX",
+             Wddm->WriterRefused, Wddm->WriterRefusedKind, WddmWriterRefusedSite(Wddm->WriterRefusedSite),
+             Wddm->WriterRefusedAnswer, (ULONG)Wddm->WriterRefusedStatus);
+    GuardLog("wddm summary: bridge programmed %ld retired %ld failed %ld",
+             Wddm->WriterBridgePrograms, Wddm->WriterBridgeRetired, Wddm->WriterBridgeFailures);
+    GuardLog("wddm summary: flip e5 %ld faulting %ld code 0x%06lX node %u blank %08lX",
+             Wddm->FlipFaults, Wddm->Faulting, Wddm->FaultCode, Wddm->FaultNode, (ULONG)Wddm->FaultBlank);
+    GuardLog("wddm summary: flip e5 notified %ld failed %ld drain %ld/%ld; exclusive refused %ld failed %ld",
+             Wddm->FaultNotified, Wddm->FaultNotifyFailed, Wddm->FaultDrain, Wddm->FaultDrainReads,
+             Wddm->ExclusiveRefused, Wddm->ExclusiveFailed);
+    GuardLog("vsync skip: odd %ld read %ld same %ld changed %ld",
+             device->DcnVsyncSkipOddGeneration, device->DcnVsyncSkipReadFailure,
+             device->DcnVsyncSkipSameAddress, device->DcnVsyncSkipChangedGeneration);
+    GuardLog("vsync skip100ns: odd %lld read %lld same %lld changed %lld",
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipOddGenerationTime,0,0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipReadFailureTime,0,0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipSameAddressTime,0,0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipChangedGenerationTime,0,0));
+    GuardLog("vsync vector: DPC polls %ld ACKs %ld sync-failures %ld",
+             device->DcnVsyncDpcPolls, device->DcnVsyncDpcAcked,
+             device->DcnVsyncDpcSyncFailures);
+    GuardLog("vsync diagnostic: irq %ld no-mmio %ld flip-off %ld unarmed %ld",
+             device->InterruptCount, device->DcnVsyncNoMmio,
+             device->DcnVsyncFlipDisabled, device->DcnVsyncUnarmed);
+    GuardLog("vsync diagnostic: no-event %ld read-fail %ld ack-fail %ld",
+             device->DcnVsyncNoEvent, device->DcnVsyncReadFailed, device->DcnVsyncAckFailed);
+    GuardLog("vsync diagnostic: 100ns irq %lld entry %lld ack %lld notify %lld status %08lX",
+             InterlockedCompareExchange64(&Wddm->Device->InterruptLastTime, 0, 0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncEntryTime, 0, 0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncAckTime, 0, 0),
+             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncNotifyTime, 0, 0),
+             (ULONG)device->DcnVsyncLastStatus);
+    if (Wddm->ReportFailures != 0)
+        GuardLog("wddm summary: *** %ld reports refused by DxgkCbSynchronizeExecution ***", Wddm->ReportFailures);
+    if (Wddm->Calls[WddmDdiResetFromTimeout] != 0 || Wddm->Calls[WddmDdiRestartFromTimeout] != 0 ||
+        Wddm->Calls[WddmDdiResetEngine] != 0)
+        GuardLog("wddm summary: *** TDR: ResetEngine %ld, ResetFromTimeout %ld, RestartFromTimeout %ld - the "
+                 "scheduler timed this adapter out ***", Wddm->Calls[WddmDdiResetEngine],
+                 Wddm->Calls[WddmDdiResetFromTimeout], Wddm->Calls[WddmDdiRestartFromTimeout]);
+    else
+        GuardLog("wddm summary: no TDR (ResetEngine, ResetFromTimeout and RestartFromTimeout were never called)");
+    GuardLog("wddm summary: adapter recovery mode %lu: %ld reset(s), %ld refused, %ld restart(s), %ld eviction(s)",
+             Wddm->AdapterRecovery, Wddm->AdapterResets, Wddm->AdapterRefusals, Wddm->AdapterRestarts,
+             Wddm->PagingEvictionNotices);
+    GuardLog("wddm summary: CollectDbgInfo called %ld time(s) since the driver was loaded", g_CollectDbgInfoCalls);
+}
+
+static void WddmSummaryCore(_In_ BC250_WDDM* Wddm)
+{
+    WddmSummaryCoreExec(Wddm);
+    WddmSummaryCoreProfile(Wddm);
+    WddmSummaryCorePaging(Wddm);
+    WddmSummaryCoreScanout(Wddm);
+    WddmSummaryCorePresent(Wddm);
+    WddmSummaryCoreFlip(Wddm);
+}
+
+static void WddmSummaryTables(_In_ BC250_WDDM* Wddm)
+{
+    ULONG i, v;
+
+    GuardLog("wddm summary: ---- DDI calls: name, count, first log line ----");
+    for (i = 0; i < WddmDdiCount; i++)
+        if (Wddm->Calls[i] != 0)
+            GuardLog("wddm summary: %-30s %6ld  first at %ld", g_DdiNames[i], Wddm->Calls[i],
+                     Wddm->FirstSequence[i]);
+
+    GuardLog("wddm summary: ---- QueryAdapterInfo types: type, count, first log line ----");
+    for (i = 0; i < BC250_WDDM_KINDS; i++)
+        if (Wddm->AdapterInfo[i].Value != 0)
+            GuardLog("wddm summary: adapter info type %3ld  %6ld  first at %ld", Wddm->AdapterInfo[i].Value - 1,
+                     Wddm->AdapterInfo[i].Count, Wddm->AdapterInfo[i].FirstSequence);
+    if (Wddm->AdapterInfoOverflow != 0)
+        GuardLog("wddm summary: %ld adapter info calls with types past the %u slots", Wddm->AdapterInfoOverflow,
+                 (ULONG)BC250_WDDM_KINDS);
+
+    GuardLog("wddm summary: ---- BuildPagingBuffer operations: operation, count, first log line ----");
+    for (i = 0; i < BC250_WDDM_KINDS; i++)
+        if (Wddm->PagingOps[i].Value != 0)
+            GuardLog("wddm summary: paging operation %3ld  %6ld  first at %ld", Wddm->PagingOps[i].Value - 1,
+                     Wddm->PagingOps[i].Count, Wddm->PagingOps[i].FirstSequence);
+    if (Wddm->PagingOpsOverflow != 0)
+        GuardLog("wddm summary: %ld paging buffer calls with operations past the %u slots", Wddm->PagingOpsOverflow,
+                 (ULONG)BC250_WDDM_KINDS);
+
+    WddmStdAllocSummary(Wddm);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    for (v = 0; v < BC250_PLANE_VERDICTS; v++)
+        if (Wddm->PlaneChecks[v])
+            GuardLog("wddm summary: plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->PlaneChecks[v]);
+#endif
+    for (v = 0; v < BC250_PLANE_VERDICTS; v++)
+        if (Wddm->Mpo3PlaneChecks[v])
+            GuardLog("wddm summary: MPO3 plane check %s %ld", Bc250PlaneVerdictText(v), Wddm->Mpo3PlaneChecks[v]);
+}
+
+static void WddmSummaryRecordsFlip(_In_ BC250_WDDM* Wddm)
+{
+    const BC250_DEVICE* device = Wddm->Device;
     {
-        const BC250_DEVICE* device = Wddm->Device;
+        ULONG count = (ULONG)device->VisibilityCalls;
+        ULONG n, retained = count < BC250_VISIBILITY_HISTORY_COUNT ? count : BC250_VISIBILITY_HISTORY_COUNT;
+        for (n = 0; n < retained; n++)
+        {
+            const BC250_VISIBILITY_EVENT* event = &device->VisibilityHistory[
+                (count - retained + n) % BC250_VISIBILITY_HISTORY_COUNT];
+            GuardLog("wddm visibility event: %lu src %lu req %lu status %08X visible %lu blank %lu qpc %lld..%lld",
+                     event->Call, event->Source, event->Requested, event->Status, event->SourceVisible, event->Blanked,
+                     event->BeginQpc, event->EndQpc);
+        }
+    }
+    {
+        const LONG calls = Wddm->VSyncControlCalls;
+        const LONG kept = calls < (LONG)BC250_WDDM_VSYNC_CONTROL_EVENTS ? calls : (LONG)BC250_WDDM_VSYNC_CONTROL_EVENTS;
+        LARGE_INTEGER frequency;
+        LONG k;
+        const LARGE_INTEGER now = KeQueryPerformanceCounter(&frequency);
+        GuardLog("wddm summary: vsync control %ld calls, on %ld off %ld, last %ld, QPC now %lld at %lld/s", calls,
+                 Wddm->VSyncControlOn, Wddm->VSyncControlOff, kept, now.QuadPart, frequency.QuadPart);
+        for (k = calls - kept; k < calls; k++)
+        {
+            const BC250_WDDM_VSYNC_CONTROL* event = &Wddm->VSyncControl[(ULONG)k % BC250_WDDM_VSYNC_CONTROL_EVENTS];
+            GuardLog("wddm vsync control %ld: %s qpc %lld owed 0x%llX", event->Call, event->On ? "on" : "off",
+                     event->Qpc, (ULONGLONG)event->Owed);
+        }
+    }
+    {
+        static const char* const ends[BC250_WU_ENDS] = {
+            "open", "unblank", "end", "end-refused", "end-fault", "superseded", "dropped" };
+        BC250_WDDM_WU_COPY wu;
+        ULONG k;
+        if (!WddmWuCopy(Wddm->Device, Wddm, &wu))
+            GuardLog("wddm summary: flip wu %ld, records unavailable (no section)",
+                     Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN]);
+        else
+        {
+            GuardLog("wddm summary: flip wu %ld, records %ld, to-end max %ld us",
+                     Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN], wu.Next, wu.ToEndMaxUs);
+            for (k = 0; k < BC250_WDDM_WU_RECORDS; k++)
+            {
+                const BC250_WDDM_WU_RECORD* r = &wu.Records[((ULONG)wu.Next + k) % BC250_WDDM_WU_RECORDS];
+                if (r->Record == 0) continue;
+                GuardLog("flip wu %ld: code 0x%06lX writer %lu gen %lu card 0x%llX flags 0x%03lX", r->Record,
+                         r->Code, r->Writer, r->Generation, r->Request, r->Flags);
+                GuardLog("flip wu %ld: deposit %lu to-end %ld us %s", r->Record, r->Deposit, r->ToEndUs,
+                         r->End < BC250_WU_ENDS ? ends[r->End] : "unknown");
+            }
+        }
+    }
+    {
         const LONG next = device->DcnImmediateRecordNext;
         ULONG n;
         BC250_DCN_IMMEDIATE_RECORD record;
-        GuardLog("wddm summary: immediate %ld programmed, %ld same-frame, %ld promoted; Present DMA flips refused %ld",
-                 device->DcnImmediateFlips, device->DcnImmediateSameFrame, Wddm->ImmediatePromotions,
-                 Wddm->DmaFlipsRefused);
-        GuardLog("wddm summary: immediate outcome done %ld late %ld pending %ld primary-other %ld read-failed %ld superseded %ld",
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_DONE],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_DONE_LATE],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_PENDING],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_PRIMARY_OTHER],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_READ_FAILED],
-                 device->DcnImmediateOutcomes[BC250_DCN_IMMEDIATE_SUPERSEDED]);
-        GuardLog("wddm summary: immediate done max %ld us sum %lld us, observe max %ld us overruns %ld, flip in L max %ld us",
-                 device->DcnImmediateDoneMaxUs, device->DcnImmediateDoneSumUs, device->DcnImmediateObserveMaxUs,
-                 device->DcnImmediateOverruns, Wddm->FlipLockedMaxUs);
-        // The edges in flip_state.h's order (F0 F1 A W-v W-i W-u E), the results of edge E (refused, success,
-        // program fault, U), and the exclusive answers of A.
-        GuardLog("wddm summary: flip edges f0 %ld f1 %ld a %ld wv %ld wi %ld wu %ld e %ld",
-                 Wddm->FlipEdges[BC250_FLIP_EDGE_FAULTING], Wddm->FlipEdges[BC250_FLIP_EDGE_OVERLAP],
-                 Wddm->FlipEdges[BC250_FLIP_EDGE_REFUSED], Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_VSYNC],
-                 Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_DRAINED], Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN],
-                 Wddm->FlipEdges[BC250_FLIP_EDGE_PROGRAM]);
-        GuardLog("wddm summary: flip results of e refused %ld ok %ld fault %ld u %ld",
-                 Wddm->FlipResults[BC250_FLIP_RESULT_REFUSED], Wddm->FlipResults[BC250_FLIP_RESULT_SUCCESS],
-                 Wddm->FlipResults[BC250_FLIP_RESULT_FAULT_PROGRAM], Wddm->FlipResults[BC250_FLIP_RESULT_UNPROVEN]);
-        GuardLog("wddm summary: flip writers faulting %ld high %ld sync-failed %ld low-sync-failed %ld resumed %ld",
-                 Wddm->WriterFaulting, Wddm->WriterHigh, Wddm->WriterSyncFailed, Wddm->LowSyncFailed,
-                 Wddm->DepositsResumed);
-        GuardLog("wddm summary: flip end-programs %ld owed-invalidated %ld owed-reported %ld flushes %ld destroy-unsync %ld",
-                 Wddm->EndPrograms, Wddm->OwedInvalidated, Wddm->OwedReported, Wddm->FlipFlushes,
-                 Wddm->DestroyUnsynchronized);
-        GuardLog("wddm summary: flip writer-busy %ld recovery-pending %ld owed-retired %ld retire-owed %u",
-                 Wddm->WriterBusy, Wddm->WriterRecovery, Wddm->OwedRetired, (unsigned)Wddm->RetireOwed);
-        {
-            ULONG kind;
-            for (kind = 0; kind < BC250_WRITER_KINDS; kind++)
-                GuardLog("wddm summary: flip writer kind %lu busy %ld refused %ld", kind, Wddm->WriterBusyByKind[kind],
-                         Wddm->WriterRefusedByKind[kind]);
-        }
-        GuardLog("wddm summary: flip writer refused %ld last kind %lu at %s answer %lu status %08lX",
-                 Wddm->WriterRefused, Wddm->WriterRefusedKind, WddmWriterRefusedSite(Wddm->WriterRefusedSite),
-                 Wddm->WriterRefusedAnswer, (ULONG)Wddm->WriterRefusedStatus);
-        GuardLog("wddm summary: bridge programmed %ld retired %ld failed %ld",
-                 Wddm->WriterBridgePrograms, Wddm->WriterBridgeRetired, Wddm->WriterBridgeFailures);
-        GuardLog("wddm summary: flip e5 %ld faulting %ld code 0x%06lX node %u blank %08lX",
-                 Wddm->FlipFaults, Wddm->Faulting, Wddm->FaultCode, Wddm->FaultNode, (ULONG)Wddm->FaultBlank);
-        GuardLog("wddm summary: flip e5 notified %ld failed %ld drain %ld/%ld; exclusive refused %ld failed %ld",
-                 Wddm->FaultNotified, Wddm->FaultNotifyFailed, Wddm->FaultDrain, Wddm->FaultDrainReads,
-                 Wddm->ExclusiveRefused, Wddm->ExclusiveFailed);
-        // W-u (section 7.2): the deposits made with the plane not proven drained, each with its record code, writer,
-        // generation, request and time to the writer's End; then the longest such time. Oldest first.
-        {
-            static const char* const ends[BC250_WU_ENDS] = {
-                "open", "unblank", "end", "end-refused", "end-fault", "superseded", "dropped" };
-            BC250_WDDM_WU_COPY wu;
-            ULONG k;
-            if (!WddmWuCopy(Wddm->Device, Wddm, &wu))
-                GuardLog("wddm summary: flip wu %ld, records unavailable (no section)",
-                         Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN]);
-            else
-            {
-                GuardLog("wddm summary: flip wu %ld, records %ld, to-end max %ld us",
-                         Wddm->FlipEdges[BC250_FLIP_EDGE_DEPOSIT_UNPROVEN], wu.Next, wu.ToEndMaxUs);
-                for (k = 0; k < BC250_WDDM_WU_RECORDS; k++)
-                {
-                    const BC250_WDDM_WU_RECORD* r = &wu.Records[((ULONG)wu.Next + k) % BC250_WDDM_WU_RECORDS];
-                    if (r->Record == 0) continue;
-                    GuardLog("flip wu %ld: code 0x%06lX writer %lu gen %lu card 0x%llX flags 0x%03lX", r->Record,
-                             r->Code, r->Writer, r->Generation, r->Request, r->Flags);
-                    GuardLog("flip wu %ld: deposit %lu to-end %ld us %s", r->Record, r->Deposit, r->ToEndUs,
-                             r->End < BC250_WU_ENDS ? ends[r->End] : "unknown");
-                }
-            }
-        }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        // Lab flavour (WddmWitness): Q, the shipping decision, against the witnesses read after it. Three lines a
-        // record, each with its slot and request: the decision and the witnesses (q, fresh, e, r1, r2 as 0 or 1), the
-        // addresses, the raw words. Slot 16 is the last request, whatever it showed.
-        {
-            BC250_WDDM_WITNESS_COPY wc;
-            ULONG k;
-            if (!WddmWitnessCopy(Wddm->Device, Wddm, &wc))
-                GuardLog("wddm summary: flip witness (lab) unavailable (no section)");
-            else
-            {
-                GuardLog("wddm summary: flip witness (lab) requests %ld read-failed %ld stale %ld order %ld",
-                         wc.Requests, wc.ReadFailed, wc.Stale, wc.Order);
-                GuardLog("wddm summary: flip witness (lab) qe %ld qr %ld er %ld kept %ld lost %ld", wc.Qe, wc.Qr,
-                         wc.Er, wc.Kept, wc.Lost);
-                for (k = 0; k <= BC250_WDDM_WITNESS_RECORDS; k++)
-                {
-                    const BC250_WDDM_WITNESS_RECORD* r = k < BC250_WDDM_WITNESS_RECORDS ? &wc.Records[k] : &wc.Last;
-                    if (r->Request == 0 || (k < BC250_WDDM_WITNESS_RECORDS && k >= (ULONG)wc.Kept)) continue;
-                    GuardLog("flip witness %lu req %ld: gen %lu flags 0x%03lX outcome %lu result %lu "
-                             "q/fresh/e/r1/r2 %c%c%c%c%c", k, r->Request, r->Generation, r->Flags, r->Outcome,
-                             r->Result, r->Q ? '1' : '0', r->Fresh ? '1' : '0', r->E ? '1' : '0', r->R1 ? '1' : '0',
-                             r->R2 ? '1' : '0');
-                    GuardLog("flip witness %lu req %ld: card 0x%llX phys 0x%llX earliest 0x%llX/0x%llX", k,
-                             r->Request, r->Card, r->Physical, r->Earliest1, r->Earliest2);
-                    GuardLog("flip witness %lu req %ld: pending before %08lX after %08lX",
-                             k, r->Request, r->PendingBefore, r->PendingAfter);
-                    GuardLog("flip witness %lu req %ld: arm %08lX read %08lX int %08lX/%08lX/%08lX "
-                             "words %08lX %08lX %08lX %08lX", k, r->Request, (ULONG)r->ArmStatus,
-                             (ULONG)r->ReadStatus, r->InterruptBefore, r->InterruptCleared, r->Interrupt, r->Low1,
-                             r->High1, r->High2, r->Low2);
-                }
-            }
-        }
-#endif
-        {
-            const LONG calls = Wddm->VSyncControlCalls;
-            const LONG kept = calls < (LONG)BC250_WDDM_VSYNC_CONTROL_EVENTS ? calls : (LONG)BC250_WDDM_VSYNC_CONTROL_EVENTS;
-            LARGE_INTEGER frequency;
-            LONG k;
-            // The QPC now and its frequency, so that the age of each event below can be read from the log alone.
-            const LARGE_INTEGER now = KeQueryPerformanceCounter(&frequency);
-            GuardLog("wddm summary: vsync control %ld calls, on %ld off %ld, last %ld, QPC now %lld at %lld/s", calls,
-                     Wddm->VSyncControlOn, Wddm->VSyncControlOff, kept, now.QuadPart, frequency.QuadPart);
-            for (k = calls - kept; k < calls; k++)
-            {
-                const BC250_WDDM_VSYNC_CONTROL* event = &Wddm->VSyncControl[(ULONG)k % BC250_WDDM_VSYNC_CONTROL_EVENTS];
-                GuardLog("wddm vsync control %ld: %s qpc %lld owed 0x%llX", event->Call, event->On ? "on" : "off",
-                         event->Qpc, (ULONGLONG)event->Owed);
-            }
-        }
-        // Three lines a record. On the first, "physical" is the request and "seen" the last PRIMARY_SURFACE_ADDRESS
-        // sample, both physical. The second line's times are ProgramUs/FirstUs/ClearUs/DoneUs/EndUs (bc250kmd.h). The
-        // third line's "read S/N" is ReadStatus/Samples, and its flags are the request's.
         for (n = 0; n < BC250_DCN_IMMEDIATE_RECORDS; n++)
         {
             const ULONG slot = ((ULONG)next + n) % BC250_DCN_IMMEDIATE_RECORDS;
@@ -4790,61 +5061,87 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                      record.Samples, record.Flags);
         }
     }
-    // Independently sampled counters/times: no interrupt lock and no per-frame logging.
-    // Counters/times are independently sampled, not an atomic incident record.
-    GuardLog("vsync skip: odd %ld read %ld same %ld changed %ld",
-             Wddm->Device->DcnVsyncSkipOddGeneration, Wddm->Device->DcnVsyncSkipReadFailure,
-             Wddm->Device->DcnVsyncSkipSameAddress, Wddm->Device->DcnVsyncSkipChangedGeneration);
-    GuardLog("vsync skip100ns: odd %lld read %lld same %lld changed %lld",
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipOddGenerationTime,0,0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipReadFailureTime,0,0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipSameAddressTime,0,0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncSkipChangedGenerationTime,0,0));
-    GuardLog("vsync vector: DPC polls %ld ACKs %ld sync-failures %ld",
-             Wddm->Device->DcnVsyncDpcPolls, Wddm->Device->DcnVsyncDpcAcked,
-             Wddm->Device->DcnVsyncDpcSyncFailures);
-    GuardLog("vsync diagnostic: irq %ld no-mmio %ld flip-off %ld unarmed %ld",
-             Wddm->Device->InterruptCount, Wddm->Device->DcnVsyncNoMmio,
-             Wddm->Device->DcnVsyncFlipDisabled, Wddm->Device->DcnVsyncUnarmed);
-    GuardLog("vsync diagnostic: no-event %ld read-fail %ld ack-fail %ld",
-             Wddm->Device->DcnVsyncNoEvent, Wddm->Device->DcnVsyncReadFailed, Wddm->Device->DcnVsyncAckFailed);
-    GuardLog("vsync diagnostic: 100ns irq %lld entry %lld ack %lld notify %lld status %08lX",
-             InterlockedCompareExchange64(&Wddm->Device->InterruptLastTime, 0, 0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncEntryTime, 0, 0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncAckTime, 0, 0),
-             InterlockedCompareExchange64(&Wddm->Device->DcnVsyncNotifyTime, 0, 0),
-             (ULONG)Wddm->Device->DcnVsyncLastStatus);
-    if (Wddm->ReportFailures != 0)
-        GuardLog("wddm summary: *** %ld reports refused by DxgkCbSynchronizeExecution ***", Wddm->ReportFailures);
-
-    // The one result that changes what stage A means: the scheduler declaring this adapter hung. Loud, and
-    // repeated here even though every call was logged where it happened, because the summary may be all anybody
-    // reads.
-    if (Wddm->Calls[WddmDdiResetFromTimeout] != 0 || Wddm->Calls[WddmDdiRestartFromTimeout] != 0 ||
-        Wddm->Calls[WddmDdiResetEngine] != 0)
-        GuardLog("wddm summary: *** TDR: ResetEngine %ld, ResetFromTimeout %ld, RestartFromTimeout %ld - the "
-                 "scheduler timed this adapter out ***", Wddm->Calls[WddmDdiResetEngine],
-                 Wddm->Calls[WddmDdiResetFromTimeout], Wddm->Calls[WddmDdiRestartFromTimeout]);
-    else
-        GuardLog("wddm summary: no TDR (ResetEngine, ResetFromTimeout and RestartFromTimeout were never called)");
-    GuardLog("wddm summary: adapter recovery mode %lu: %ld reset(s), %ld refused, %ld restart(s), %ld eviction(s)",
-             Wddm->AdapterRecovery, Wddm->AdapterResets, Wddm->AdapterRefusals, Wddm->AdapterRestarts,
-             Wddm->PagingEvictionNotices);
-    // Counted since the driver image was loaded, not since this start: the counter cannot live in the block.
-    GuardLog("wddm summary: CollectDbgInfo called %ld time(s) since the driver was loaded", g_CollectDbgInfoCalls);
 }
 
-// Reached from DxgkDdiEscape, and holds the pointer across some 40 GuardLog calls while WddmStop frees the block.
+static void WddmSummaryRecordsObservations(_In_ BC250_WDDM* Wddm)
+{
+    ULONG i;
+
+    GuardLog("wddm: Blt observation calls%lld capacity%u",
+        InterlockedCompareExchange64(&Wddm->PresentObservationCalls,0,0),BC250_PRESENT_OBSERVATIONS);
+    for (i = 0; i < BC250_PRESENT_OBSERVATIONS; i++) {
+        BC250_PRESENT_OBSERVATION* o = &Wddm->PresentObservations[i];
+        UINT j;
+        if (!InterlockedCompareExchange(&o->Published, 0, 0)) continue;
+        GuardLog("wddm: Blt obs%u interrupt100ns%llu qpc%llu", i, o->InterruptTime, o->Qpc);
+        GuardLog("wddm: Blt obs%u ctx%p dev%p flags%x node%u umd%u system%u",
+            i, o->Context, o->OwnerDevice, o->Flags, o->Node, o->UmdContext, o->SystemContext);
+        GuardLog("wddm: Blt obs%u dma%u private%u offset%u rects%u list%u valid%u snapshot%u",
+            i, o->DmaBytes, o->PrivateBytes, o->Offset, o->SubRects, o->ListSize, o->ListValid, o->SnapshotValid);
+        GuardLog("wddm: Blt obs%u src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
+            i, o->Src.left, o->Src.top, o->Src.right, o->Src.bottom,
+            o->Dst.left, o->Dst.top, o->Dst.right, o->Dst.bottom);
+        for (j = 0; j < 2; j++) {
+            const BC250_WDDM_ALLOCATION_PRIVATE* a = &o->Allocations[j];
+            GuardLog("wddm: Blt obs%u side%u handle%p adapter%u va%llX",
+                i, j, o->Handles[j], o->PhysicalAdapter[j], o->Va[j]);
+            if (o->SnapshotValid)
+                GuardLog("wddm: Blt obs%u side%u %ux%u pitch%u fmt%u bytes%llu",
+                    i, j, a->Width, a->Height, a->Pitch, a->Format, a->Size);
+        }
+    }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    {
+        BC250_WDDM_WITNESS_COPY wc;
+        ULONG k;
+        if (!WddmWitnessCopy(Wddm->Device, Wddm, &wc))
+            GuardLog("wddm summary: flip witness (lab) unavailable (no section)");
+        else
+        {
+            GuardLog("wddm summary: flip witness (lab) requests %ld read-failed %ld stale %ld order %ld",
+                     wc.Requests, wc.ReadFailed, wc.Stale, wc.Order);
+            GuardLog("wddm summary: flip witness (lab) qe %ld qr %ld er %ld kept %ld lost %ld", wc.Qe, wc.Qr,
+                     wc.Er, wc.Kept, wc.Lost);
+            for (k = 0; k <= BC250_WDDM_WITNESS_RECORDS; k++)
+            {
+                const BC250_WDDM_WITNESS_RECORD* r = k < BC250_WDDM_WITNESS_RECORDS ? &wc.Records[k] : &wc.Last;
+                if (r->Request == 0 || (k < BC250_WDDM_WITNESS_RECORDS && k >= (ULONG)wc.Kept)) continue;
+                GuardLog("flip witness %lu req %ld: gen %lu flags 0x%03lX outcome %lu result %lu "
+                         "q/fresh/e/r1/r2 %c%c%c%c%c", k, r->Request, r->Generation, r->Flags, r->Outcome,
+                         r->Result, r->Q ? '1' : '0', r->Fresh ? '1' : '0', r->E ? '1' : '0', r->R1 ? '1' : '0',
+                         r->R2 ? '1' : '0');
+                GuardLog("flip witness %lu req %ld: card 0x%llX phys 0x%llX earliest 0x%llX/0x%llX", k,
+                         r->Request, r->Card, r->Physical, r->Earliest1, r->Earliest2);
+                GuardLog("flip witness %lu req %ld: pending before %08lX after %08lX",
+                         k, r->Request, r->PendingBefore, r->PendingAfter);
+                GuardLog("flip witness %lu req %ld: arm %08lX read %08lX int %08lX/%08lX/%08lX "
+                         "words %08lX %08lX %08lX %08lX", k, r->Request, (ULONG)r->ArmStatus,
+                         (ULONG)r->ReadStatus, r->InterruptBefore, r->InterruptCleared, r->Interrupt, r->Low1,
+                         r->High1, r->High2, r->Low2);
+            }
+        }
+    }
+#endif
+}
+
+static void WddmSummaryRecords(_In_ BC250_WDDM* Wddm)
+{
+    WddmSummaryRecordsFlip(Wddm);
+    WddmSummaryRecordsObservations(Wddm);
+}
+
+static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
+{
+    WddmSummaryCore(Wddm);
+    WddmSummaryTables(Wddm);
+    WddmSummaryRecords(Wddm);
+}
+
+// Reached from DxgkDdiEscape, and holds the pointer across the summary calls while WddmStop frees the block.
 // No lock covers that, and none inside the block could (it would be freed with it). What covers it is dxgkrnl:
-// DxgkDdiStopDevice is a Level Three call - "only a single thread (the calling thread) is within the kernel-mode
-// driver", the one documented exception being QueryAdapterInfo against SetPowerState and QueryChildRelations - so
-// no escape runs while WddmStop does (LEARN display/threading-and-synchronization-third-level). The escape's own
-// side of it is enforced, not assumed: display.c refuses BC250_ESCAPE_LOG_SUMMARY unless the caller asked for
-// HardwareAccess without NoAdapterSynchronization, which makes this a Level Two call (-second-level).
-// The GDI totals so far, for `log summary only` on a running adapter. WddmStop writes the full set once, at
-// the stop; this is the part that a lab arm reads between two runs without a device stop (BD-306: the
-// same-surface counters show whether the OS sent same-allocation BitBlts to RenderGdi at all). The counters
-// keep counting while the lines are written, so two numbers of one line can come from different moments.
+// DxgkDdiStopDevice is a Level Three call, so no escape runs while WddmStop does. The escape's own side of it is
+// enforced, not assumed: display.c refuses BC250_ESCAPE_LOG_SUMMARY unless the caller asked for HardwareAccess
+// without NoAdapterSynchronization, which makes this a Level Two call.
 static void WddmGdiLiveSummary(_In_ BC250_WDDM* Wddm)
 {
     if (Wddm->GdiRenderCalls == 0)
@@ -4874,18 +5171,24 @@ void WddmSummary(_In_ BC250_DEVICE* Device)
         GuardLog("wddm summary: the full table is not running (EnableFullWddm closed, or no pool at the start)");
         return;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    Bd289ProbeSummary();            // BD-289: the counters and the bd289 ring first, before the block fills
-#endif
-    ConnectorLinkLogOpen(Device);
-    ConnectorLogChildSummary(Device);   // BD-341: what Windows was told about the child, after the ring wrapped
+    // Tier 1: short bounded counters and snapshots first, well inside BC250_LOG_SUMMARY_LINES.
     DcnLogVsyncSnapshot(Device);
-    DcnLogOutputSnapshot(Device);       // BD-422: the wire timing, DIG FIFO and pipe geometry of pipe 0 now
+    DcnLogOutputSnapshot(Device);
     DpmLogSummary(Device);
     InteropLogSummary(Device);
-    WddmSummaryOf(wddm);
+    ConnectorLinkLogOpen(Device);
+    ConnectorLogChildSummaryHeader(Device);
+    WddmSummaryCore(wddm);
     WddmGdiLiveSummary(wddm);
     VidMmSummary(Device);
+    // Tier 2: bounded medium tables.
+    WddmSummaryTables(wddm);
+    // Tier 3: long variable-length observation, event, witness, and probe lists last.
+    WddmSummaryRecords(wddm);
+    ConnectorLogChildEvents(Device);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    Bd289ProbeSummary();
+#endif
 }
 
 // BC250_ESCAPE_GET_INFO (2026-09-22, the overlay's live panel): the two counters worth a glance from outside
@@ -4906,15 +5209,16 @@ void WddmCounters(_In_ const BC250_DEVICE* Device, _Out_ LONG* Blits, _Out_ LONG
 BOOLEAN WddmPrimaryProgrammed(_In_ const BC250_DEVICE* Device, _Out_ ULONG* Sequence)
 {
     BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+    BC250_SOURCE_SCANOUT* source = WddmSource(wddm, 0u);
     LONG generation;
     ULONG programmed;
 
     *Sequence = 0;
-    if (wddm == NULL) return FALSE;
-    generation = InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0);
+    if (source == NULL) return FALSE;
+    generation = InterlockedCompareExchange(&source->PrimarySequence, 0, 0);
     if (generation & 1) return FALSE;
-    programmed = (ULONG)InterlockedCompareExchange(&wddm->PrimaryProgrammedSequence, 0, 0);
-    if (InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0) != generation) return FALSE;
+    programmed = (ULONG)InterlockedCompareExchange(&source->PrimaryProgrammedSequence, 0, 0);
+    if (InterlockedCompareExchange(&source->PrimarySequence, 0, 0) != generation) return FALSE;
     *Sequence = programmed;
     return TRUE;
 }
@@ -4939,6 +5243,329 @@ static void WddmResetDesktopStart(_Inout_ BC250_DEVICE* Device)
     InterlockedExchange(&Device->ApertureOffered, 0);
 }
 
+static void WddmUnbindAllOtgs(_Inout_ BC250_DEVICE* Device)
+{
+    ULONG k;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+        Bc250OtgUnbind(Device->Otg, &Device->OtgActiveMask, k);
+    InterlockedExchange(&Device->OtgActiveMask, 0);
+}
+
+static void WddmOtgInvalidateAll(_Inout_ BC250_DEVICE* Device)
+{
+    ULONG k;
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+        (void)WddmOtgInvalidateEpoch(Device, k);
+}
+
+void WddmOtgInvalidateAllEpochs(_Inout_ BC250_DEVICE* Device)
+{
+    WddmOtgInvalidateAll(Device);
+}
+
+static void WddmBindInitialOtg(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm)
+{
+    WddmUnbindAllOtgs(Device);
+    Wddm->VSyncTargetId = BC250_CHILD_UID;
+    if (Wddm->SourceCount > 0u) {
+        Bc250OtgBind(Device->Otg, &Device->OtgActiveMask, 0u, Wddm->VSyncTargetId, 0u);
+        Wddm->Source[0].LastTargetId = Wddm->VSyncTargetId;
+    }
+}
+
+typedef struct _BC250_WDDM_OTG_EPOCH {
+    BC250_DEVICE* Device;
+    ULONG OtgIndex;
+} BC250_WDDM_OTG_EPOCH;
+
+#define BC250_WRITER_D3_EXEMPT_MASK \
+    (BC250_WRITER_KIND_BIT(BC250_WRITER_MODESET_D3) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_MODESET_D0) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_LINK_SUSPEND) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_LINK_RESUME) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_HDMI_START) | \
+     BC250_WRITER_KIND_BIT(BC250_WRITER_HDMI_STOP))
+#define BC250_WRITER_TDR_EXEMPT_MASK BC250_WRITER_D3_EXEMPT_MASK
+#define BC250_WDDM_TDR_WRITER_DRAIN_MS 250u
+
+typedef struct _BC250_WDDM_WRITER_GATE_REQ {
+    BC250_DEVICE* Device;
+    ULONG BarrierBits;
+    ULONG ExemptKindMask;
+    BOOLEAN Pause;
+    BOOLEAN AdvanceEpoch;
+    BOOLEAN Ran;
+    BOOLEAN AlreadyClosed;
+} BC250_WDDM_WRITER_GATE_REQ;
+
+static __inline ULONG WddmSyncUncertainBits(_In_ const BC250_DEVICE* Device)
+{
+    return (ULONG)InterlockedCompareExchange(
+        (volatile LONG*)&Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain, 0, 0);
+}
+
+static __inline void WddmSyncUncertainSet(_Inout_ BC250_DEVICE* Device, ULONG Bits)
+{
+    volatile LONG* cell = &Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain;
+    LONG cur, next;
+    do {
+        cur = InterlockedCompareExchange(cell, 0, 0);
+        next = (LONG)((ULONG)cur | Bits);
+    } while (InterlockedCompareExchange(cell, next, cur) != cur);
+}
+
+static __inline void WddmSyncUncertainClearBits(_Inout_ BC250_DEVICE* Device, ULONG Bits)
+{
+    volatile LONG* cell = &Device->DisplayLifecycle.WriterGate.ScanoutSyncUncertain;
+    LONG cur, next;
+    do {
+        cur = InterlockedCompareExchange(cell, 0, 0);
+        next = (LONG)((ULONG)cur & ~Bits);
+    } while (InterlockedCompareExchange(cell, next, cur) != cur);
+}
+
+static __inline BOOLEAN WddmSyncUncertainAny(_In_ const BC250_DEVICE* Device)
+{
+    return WddmSyncUncertainBits(Device) != 0ul ? TRUE : FALSE;
+}
+
+static __inline BOOLEAN WddmDisplayReadyPictureAllowed(_Inout_ BC250_DEVICE* Device)
+{
+    BOOLEAN allowed = (Device != NULL &&
+                       Device->DisplayLifecycle.AccessLostFence == BC250_DISPLAY_FENCE_NONE &&
+                       !WddmSyncUncertainAny(Device)) ? TRUE : FALSE;
+    if (allowed && InterlockedCompareExchange(&Device->DisplayLifecycle.ReadyGateBlockedState, 0L, 0L) != 0L)
+        InterlockedExchange(&Device->DisplayLifecycle.ReadyGateBlockedState, 0L);
+    return allowed;
+}
+
+static void WddmWuCloseEpochRetiredLocked(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                          _In_ const BC250_SOURCE_SCANOUT* Source, ULONG Generation);
+
+static void WddmResetSourceRestoreStateLocked(_Inout_ BC250_WDDM* Wddm)
+{
+    ULONG s, count = (Wddm->SourceCount < BC250_SCANOUT_SOURCES) ? Wddm->SourceCount : BC250_SCANOUT_SOURCES;
+    if (count == 0u) count = 1u;
+    for (s = 0u; s < count; s++)
+        Wddm->Source[s].PrimaryNeedsRestore = TRUE;
+}
+
+static void WddmRetireWritersOnEpochLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm)
+{
+    ULONG s, count = (Wddm->SourceCount < BC250_SCANOUT_SOURCES) ? Wddm->SourceCount : BC250_SCANOUT_SOURCES;
+    if (count == 0u) count = 1u;
+    if (Device != NULL) (void)InterlockedCompareExchange(&Device->CommitBlankPending, 1L, 2L);
+    WddmResetSourceRestoreStateLocked(Wddm);
+    for (s = 0u; s < count; s++) {
+        BC250_SOURCE_SCANOUT* src = &Wddm->Source[s];
+        ULONG seq = (ULONG)src->PrimarySequence;
+        if (src->WriterActive) {
+            WddmWuCloseEpochRetiredLocked(Device, Wddm, src, seq);
+            src->WriterActive = FALSE;
+            src->WriterReady = FALSE;
+            src->WriterResumed = FALSE;
+            src->WriterDeposit = FALSE;
+            src->WriterEpoch = 0u;
+            seq = ((seq & 1u) != 0u) ? (seq + 1u) : ((seq == 0u) ? 2u : seq);
+            InterlockedExchange(&src->PrimarySequence, (LONG)seq);
+        } else if (seq == 0u) {
+            seq = 2u;
+            InterlockedExchange(&src->PrimarySequence, (LONG)seq);
+        }
+    }
+}
+
+static void WddmFlushPendingEpochLocked(_Inout_ BC250_DEVICE* Device)
+{
+    BC250_WDDM* wddm;
+    if (Device == NULL) return;
+    if ((WddmSyncUncertainBits(Device) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) == 0ul) return;
+    (void)Bc250WriterGateAdvanceEpoch(&Device->DisplayLifecycle.WriterGate);
+    wddm = (BC250_WDDM*)Device->Wddm;
+    if (wddm != NULL) WddmRetireWritersOnEpochLocked(Device, wddm);
+    WddmSyncUncertainClearBits(Device, BC250_SYNC_UNCERTAIN_EPOCH_PENDING);
+}
+
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmWriterGateLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_WRITER_GATE_REQ* req = (BC250_WDDM_WRITER_GATE_REQ*)Context;
+    BC250_DEVICE* device = req->Device;
+    BC250_WRITER_GATE* gate = &device->DisplayLifecycle.WriterGate;
+    BC250_WDDM* wddm = (BC250_WDDM*)device->Wddm;
+
+    req->Ran = TRUE;
+    if (req->Pause && req->BarrierBits != BC250_WRITER_BARRIER_NONE) {
+        req->AlreadyClosed = ((gate->AdmissionClosed & req->BarrierBits) == req->BarrierBits) ? TRUE : FALSE;
+        Bc250WriterGateClose(gate, req->BarrierBits, req->ExemptKindMask);
+    }
+    if (req->AdvanceEpoch) {
+        (void)Bc250WriterGateAdvanceEpoch(gate);
+        if (wddm != NULL) WddmRetireWritersOnEpochLocked(device, wddm);
+        WddmSyncUncertainClearBits(device, BC250_SYNC_UNCERTAIN_EPOCH_PENDING);
+    } else if (!req->Pause) {
+        WddmFlushPendingEpochLocked(device);
+    }
+    if (!req->Pause && req->BarrierBits != BC250_WRITER_BARRIER_NONE)
+        Bc250WriterGateOpen(gate, req->BarrierBits);
+    return TRUE;
+}
+
+static BOOLEAN WddmRunWriterGate(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                                 BOOLEAN Pause, BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan,
+                                 _Out_opt_ BOOLEAN* AlreadyClosed)
+{
+    BC250_WDDM_WRITER_GATE_REQ req;
+    BC250_WDDM* wddm;
+    BOOLEAN returned = FALSE;
+    NTSTATUS status;
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (AlreadyClosed != NULL) *AlreadyClosed = FALSE;
+    if (Device == NULL) return FALSE;
+    wddm = (BC250_WDDM*)Device->Wddm;
+    RtlZeroMemory(&req, sizeof(req));
+    req.Device = Device;
+    req.BarrierBits = BarrierBits;
+    req.ExemptKindMask = ExemptKindMask;
+    req.Pause = Pause;
+    req.AdvanceEpoch = AdvanceEpoch;
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL) {
+        status = STATUS_INVALID_DEVICE_STATE;
+    } else {
+        status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                         WddmWriterGateLocked, &req, 0, &returned);
+    }
+    if (CallbackRan != NULL) *CallbackRan = req.Ran;
+    if (AlreadyClosed != NULL) *AlreadyClosed = req.AlreadyClosed;
+    if (!NT_SUCCESS(status) || !returned) {
+        ULONG bits = req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB;
+        if (wddm != NULL) InterlockedIncrement(&wddm->WriterSyncFailed);
+        if (Pause && AdvanceEpoch && !req.Ran) bits |= BC250_SYNC_UNCERTAIN_EPOCH_PENDING;
+        WddmSyncUncertainSet(Device, bits);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOLEAN WddmWriterGatePauseEx(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                              BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan,
+                              _Out_opt_ BOOLEAN* AlreadyClosed)
+{
+    return WddmRunWriterGate(Device, BarrierBits, ExemptKindMask, TRUE, AdvanceEpoch, CallbackRan, AlreadyClosed);
+}
+
+BOOLEAN WddmWriterGatePause(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, ULONG ExemptKindMask,
+                            BOOLEAN AdvanceEpoch, _Out_opt_ BOOLEAN* CallbackRan)
+{
+    return WddmRunWriterGate(Device, BarrierBits, ExemptKindMask, TRUE, AdvanceEpoch, CallbackRan, NULL);
+}
+
+BOOLEAN WddmWriterGateResume(_Inout_ BC250_DEVICE* Device, ULONG BarrierBits, _Out_opt_ BOOLEAN* CallbackRan)
+{
+    return WddmRunWriterGate(Device, BarrierBits, 0ul, FALSE, FALSE, CallbackRan, NULL);
+}
+
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmOtgInvalidateEpochLocked(_In_ PVOID Context)
+{
+    const BC250_WDDM_OTG_EPOCH* req = (const BC250_WDDM_OTG_EPOCH*)Context;
+    Bc250OtgInvalidateEpoch(req->Device->Otg, req->OtgIndex);
+    return TRUE;
+}
+
+BOOLEAN WddmOtgInvalidateEpoch(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex)
+{
+    BC250_WDDM_OTG_EPOCH req;
+    BOOLEAN returned = FALSE;
+
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return FALSE;
+    Bc250OtgMarkInvalidationPending(Device->Otg, OtgIndex);
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)
+        return FALSE;
+    req.Device = Device;
+    req.OtgIndex = OtgIndex;
+    return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                              WddmOtgInvalidateEpochLocked, &req, 0, &returned)) &&
+            returned) ? TRUE : FALSE;
+}
+
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmOtgFlushPendingLocked(_In_ PVOID Context)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)Context;
+    Bc250OtgFlushPendingLocked(device->Otg);
+    return TRUE;
+}
+
+BOOLEAN WddmOtgFlushPendingInvalidations(_Inout_ BC250_DEVICE* Device)
+{
+    BOOLEAN returned = FALSE;
+
+    if (Device == NULL) return FALSE;
+    if (!Bc250OtgAnyInvalidationPending(Device->Otg)) return TRUE;
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL || Device->Dxgk.DxgkCbSynchronizeExecution == NULL)
+        return FALSE;
+    return (NT_SUCCESS(Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                              WddmOtgFlushPendingLocked, Device, 0, &returned)) &&
+            returned) ? TRUE : FALSE;
+}
+
+static ULONG WddmInitialSourceCount(_In_ const BC250_DEVICE* Device)
+{
+    const BC250_DISPLAY_INVENTORY inv = Bc250DisplayStartInventory(Device->DisplayBackend, Device->DcnCaps);
+    return inv.Sources < BC250_SCANOUT_SOURCES ? inv.Sources : BC250_SCANOUT_SOURCES;
+}
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmIsVcnNodeEnabled(UINT NodeOrdinal, UINT NodeCount)
+{
+    return (BOOLEAN)(NodeOrdinal == BC250_WDDM_NODE_VCN && NodeCount > BC250_WDDM_NODE_VCN);
+}
+
+static UINT WddmPhoenixNodeCount(_In_ const BC250_DEVICE *Device)
+{
+    return PhoenixKmdHasVcn(Device) ? (BC250_WDDM_NODE_VCN + 1u) : (BC250_WDDM_NODE_COMPUTE + 1u);
+}
+
+static void WddmLogNodeLayout(UINT NodeCount)
+{
+    GuardLog("wddm: %u nodes: 3D%s%s%s", NodeCount, NodeCount > BC250_WDDM_NODE_COPY ? ", paging" : "",
+             NodeCount > BC250_WDDM_NODE_COMPUTE ? ", compute (MEC ring 1)" : "",
+             NodeCount > BC250_WDDM_NODE_VCN ? ", vcn (VCN0)" : "");
+}
+
+static NTSTATUS WddmVcnContextAcquire(_Inout_ BC250_WDDM_OBJECT *Object)
+{
+    NTSTATUS status;
+    if (Object->NodeOrdinal != BC250_WDDM_NODE_VCN || !Object->UmdContext) return STATUS_SUCCESS;
+    status = PhoenixKmdVcnContextAcquire(Object->Device);
+    if (NT_SUCCESS(status)) Object->VcnContextHeld = TRUE;
+    return status;
+}
+
+static void WddmVcnContextRelease(_Inout_ BC250_WDDM_OBJECT *Object)
+{
+    if (Object->VcnContextHeld) {
+        Object->VcnContextHeld = FALSE;
+        PhoenixKmdVcnContextRelease(Object->Device);
+    }
+}
+
+static void WddmStopReleaseObject(_Inout_ BC250_WDDM_OBJECT *Object)
+{
+    WddmVcnContextRelease(Object);
+    WddmReleaseCaptures(Object);
+}
+#else
+#define WddmPhoenixNodeCount(Device) (BC250_WDDM_NODE_COMPUTE + 1u)
+#define WddmLogNodeLayout(NodeCount) \
+    GuardLog("wddm: %u nodes: 3D%s%s", (NodeCount), (NodeCount) > BC250_WDDM_NODE_COPY ? ", paging" : "", \
+             (NodeCount) > BC250_WDDM_NODE_COMPUTE ? ", compute (MEC ring 1)" : "")
+#define WddmVcnContextRelease(obj) ((void)0)
+#define WddmStopReleaseObject(Object) WddmReleaseCaptures(Object)
+#endif
+
 NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
 {
     BC250_WDDM* wddm;
@@ -4948,7 +5575,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     NTSTATUS status;
     ULONGLONG segmentOffset, segmentLength, tableOffset, tableLength;
     RTL_OSVERSIONINFOW osVersion;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     const BOOLEAN phoenixLive = PhoenixKmdIsLiveWddm(Device);
 #else
     const BOOLEAN phoenixLive = FALSE;
@@ -4973,8 +5600,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     Device->PendingVrrVTotalMax = 0u;
     RtlZeroMemory(&Device->CommittedVrrRange, sizeof(Device->CommittedVrrRange));
     RtlZeroMemory(&Device->CommittedVrrTiming, sizeof(Device->CommittedVrrTiming));
-    RtlZeroMemory(&Device->AdjustedColorimetry, sizeof(Device->AdjustedColorimetry));
-    Device->TargetSdrWhiteLevel = 0;
+    RtlZeroMemory(Device->TargetColor, sizeof(Device->TargetColor));
     Device->LargePageLayout = FALSE;
     Device->LargePages = FALSE;
     if (!g_FullWddm) return STATUS_SUCCESS;                            // gate closed: this file does nothing at all
@@ -5028,7 +5654,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     Bc250ObjectIndexInit(&wddm->ObjectIndex,buckets,(unsigned long)FIELD_OFFSET(BC250_WDDM_OBJECT,HashNext));
-    wddm->Device = Device;
+    wddm->Device = Device; wddm->SourceCount = WddmInitialSourceCount(Device);
     wddm->OsBuildNumber = osVersion.dwBuildNumber;
     GuardLog("wddm: OS build %lu, CDD shadow backing %s", wddm->OsBuildNumber,
              wddm->OsBuildNumber >= 26100 ? "coherent aperture" : "local memory");
@@ -5134,7 +5760,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     {
         const BOOLEAN aligned =
             ((Device->VramMcBase | (ULONGLONG)Device->VramPhysical.QuadPart) & 0xFFFull) == 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         const BOOLEAN mmioReady = (BOOLEAN)(Device->Mmio != NULL || PhoenixDcn314IsActive(Device));
 #else
         const BOOLEAN mmioReady = (BOOLEAN)(Device->Mmio != NULL);
@@ -5269,7 +5895,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     // existence for this whole device start is decided here. gfx.c's own gate (GfxStart) decides separately
     // whether GfxSubmitPaging itself may ever run; this one decides whether the table admits the node at all.
     if (phoenixLive) {
-        wddm->NodeCount = BC250_WDDM_NODE_COMPUTE + 1u;
+        wddm->NodeCount = WddmPhoenixNodeCount(Device);
     } else {
         wddm->NodeCount = (GuardReadSetting(L"EnablePagingNode", 0) == 1) ? BC250_WDDM_NODE_COPY + 1u : BC250_WDDM_NODE_COUNT;
         // Node 2 (docs/design/compute-node.md): GfxStart ran before this function (pnp.c) and latched the node 2 selector
@@ -5278,8 +5904,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         if (wddm->NodeCount == BC250_WDDM_NODE_COPY + 1u && GfxComputeNodeGate(Device))
             wddm->NodeCount = BC250_WDDM_NODE_COMPUTE + 1u;
     }
-    GuardLog("wddm: %u nodes: 3D%s%s", wddm->NodeCount, wddm->NodeCount > BC250_WDDM_NODE_COPY ? ", paging" : "",
-             wddm->NodeCount > BC250_WDDM_NODE_COMPUTE ? ", compute (MEC ring 1)" : "");
+    WddmLogNodeLayout(wddm->NodeCount);
     // What this start can do with node 2, for the control app ("Compute queue" shows only where the switch has an
     // effect): Features\ComputeQueue, volatile, 1 open, 2 closed by EnableComputeQueue 0 alone, 0 closed by a gate
     // the person cannot open. A failed write leaves the switch hidden; the node itself does not depend on it.
@@ -5348,7 +5973,6 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     // took Post.TargetId here, which is whatever the previous owner of the display called its target, and
     // D3DDDI_ID_UNINITIALIZED after a driver reload (E16 step 1: "target 4294967295"): every VSync report would
     // have named a target that does not exist, no flip would have retired, and the run would have measured that.
-    wddm->VSyncTargetId = BC250_CHILD_UID;
     if (Device->Post.TargetId != BC250_CHILD_UID)
         GuardLog("wddm: POST display target %u is not ours, vsync reports name child 0x%X",
                  (ULONG)Device->Post.TargetId, (ULONG)BC250_CHILD_UID);
@@ -5445,6 +6069,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     ExFreePoolWithTag(startup,BC250_WDDM_TAG);
     startup=NULL;
     // DPC readers may begin only after the complete CPU and GPU setup.
+    WddmBindInitialOtg(Device, wddm);
     InterlockedExchangePointer(&Device->Wddm,wddm);
     GuardLog("wddm: GPU initialized before adapter admission");
     // dxgkrnl fills DXGKRNL_INTERFACE to the size the declared version defines, and pnp.c copies only that much,
@@ -5483,7 +6108,7 @@ Failed:
 static ULONG WddmPowerBusyLocked(const BC250_WDDM* Wddm)
 {
     UINT node;
-    ULONG busy=0;
+    ULONG busy=0, s, count;
     if (WddmRingPendingLocked(Wddm,BC250_WDDM_NODE_3D)) busy|=BC250_POWER_BUSY_GFX_HW;
     if (Wddm->Gfx.DeferredValid) busy|=BC250_POWER_BUSY_GFX_DEFERRED;
     if (WddmRingPendingLocked(Wddm,BC250_WDDM_NODE_COMPUTE)) busy|=BC250_POWER_BUSY_COMPUTE_HW;
@@ -5498,7 +6123,48 @@ static ULONG WddmPowerBusyLocked(const BC250_WDDM* Wddm)
         if (Wddm->RefusalPending[node] || Wddm->RejectedPending[node]) busy|=BC250_POWER_BUSY_REFUSAL;
         if (Wddm->WatchdogFaulted[node]) busy|=BC250_POWER_BUSY_WATCHDOG;
     }
+    count = WddmActiveSources(Wddm);
+    if (count == 0u) count = 1u;
+    for (s = 0u; s < count; s++) {
+        if (Wddm->Source[s].WriterActive) { busy |= BC250_POWER_BUSY_WRITER; break; }
+    }
     return busy;
+}
+
+static BOOLEAN WddmAnyOwedFlip(_In_ const BC250_WDDM* Wddm)
+{
+    ULONG s, count = WddmActiveSources(Wddm);
+    for (s = 0; s < count; s++)
+        if (WddmHasOwedFlip(&Wddm->Source[s])) return TRUE;
+    return FALSE;
+}
+
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmClearStoppedRoutesLocked(_In_ PVOID Context)
+{
+    BC250_WDDM* wddm = (BC250_WDDM*)Context;
+    ULONG s, count = WddmActiveSources(wddm);
+    for (s = 0u; s < count; s++)
+        wddm->Source[s].StoppedRouteEpoch = 0u;
+    return TRUE;
+}
+
+static void WddmClearStoppedRoutes(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm)
+{
+    BOOLEAN returned = FALSE;
+    NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
+    if (KeGetCurrentIrql() <= DISPATCH_LEVEL && Device->Dxgk.DxgkCbSynchronizeExecution != NULL)
+    {
+        status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle,
+                                                         WddmClearStoppedRoutesLocked, wddm, 0, &returned);
+        if (NT_SUCCESS(status) && returned) return;
+    }
+    GuardLog("WddmClearStoppedRoutes: sync failed status=0x%08X returned=%u\n", (ULONG)status, (ULONG)returned);
+    {
+        ULONG s, count = WddmActiveSources(wddm);
+        for (s = 0u; s < count; s++)
+            InterlockedExchange((volatile LONG*)&wddm->Source[s].StoppedRouteEpoch, 0);
+    }
 }
 
 // The second half of both pauses, with Lock held, Stopping and RetainedPowerPause set and VSyncArmed clear (the callers
@@ -5506,7 +6172,8 @@ static ULONG WddmPowerBusyLocked(const BC250_WDDM* Wddm)
 // Releases Lock. Device->Wddm, Objects, aperture, capture state and all fence values stay.
 static void WddmRetainedPauseTail(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm, KIRQL irql)
 {
-    wddm->PrimaryNeedsRestore=TRUE;
+    ULONG s, count = WddmActiveSources(wddm);
+    for (s = 0; s < count; s++) wddm->Source[s].PrimaryNeedsRestore = TRUE;
     // M15.14: the plane's format registers may change with its address. Unknown (NONE) makes the next flip
     // write the format, whatever it is, and keeps the CPU blit off the plane until then (dcn.c).
     if (Device->DcnPlaneFormats) Device->DcnPlaneFormat=BC250_PLANE_FORMAT_NONE;
@@ -5516,6 +6183,7 @@ static void WddmRetainedPauseTail(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WD
     KeCancelTimer(&wddm->PagingDrainTimer);  // the normal pause: no queued paging job; the forced one requeues at D0
     WddmRingTimerCancelLocked(&wddm->Compute);
     KeReleaseSpinLock(&wddm->Lock,irql);
+    WddmClearStoppedRoutes(Device, wddm);
     KeRemoveQueueDpc(&wddm->Gfx.Dpc);
     KeRemoveQueueDpc(&wddm->Compute.Dpc);
     KeRemoveQueueDpc(&wddm->PagingSubmitDpc);
@@ -5523,6 +6191,8 @@ static void WddmRetainedPauseTail(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WD
     KeRemoveQueueDpc(&wddm->VSyncDpc);
     KeRemoveQueueDpc(&wddm->ReportDpc);
     KeFlushQueuedDpcs();
+    (void)WddmWriterGatePause(Device, BC250_WRITER_BARRIER_D3, BC250_WRITER_D3_EXEMPT_MASK, TRUE, NULL);
+    WddmOtgInvalidateAll(Device);
 }
 
 NTSTATUS WddmSuspendRetained(_Inout_ BC250_DEVICE* Device)
@@ -5535,6 +6205,9 @@ NTSTATUS WddmSuspendRetained(_Inout_ BC250_DEVICE* Device)
     LARGE_INTEGER step;
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     if (!wddm) return STATUS_DEVICE_NOT_READY;
+    /* Close writer admission under WddmSection before sampling drain outside it; fail closed on sync refusal. */
+    if (!WddmWriterGatePause(Device,BC250_WRITER_BARRIER_D3,BC250_WRITER_D3_EXEMPT_MASK,FALSE,NULL))
+        return STATUS_DEVICE_NOT_READY;
     // BD-188: SetPowerState is Level Three and the OS has idled its work, but the last completions can still be on
     // their way (the interrupt, the DPC, the OS report). Wait for them on their normal path, a bounded time
     // (power_drain.h). Each round flushes the queued DPCs. Nothing here polls hardware, clears pending work or
@@ -5554,6 +6227,7 @@ NTSTATUS WddmSuspendRetained(_Inout_ BC250_DEVICE* Device)
         if (rounds==0) first=busy;
         waited=(ULONG)((KeQueryInterruptTime()-start)/10000u);
         if (!Bc250PowerDrainWorthWaiting(busy) || waited>=BC250_WDDM_SUSPEND_DRAIN_MS) {
+            (void)WddmWriterGateResume(Device,BC250_WRITER_BARRIER_D3,NULL);
             GuardLog("wddm: retained way down refused after %lu ms, %lu rounds: busy 0x%04lX (first 0x%04lX)",
                      waited,rounds,busy,first);
             return STATUS_DEVICE_BUSY;
@@ -5569,6 +6243,7 @@ NTSTATUS WddmSuspendRetained(_Inout_ BC250_DEVICE* Device)
     if (!NT_SUCCESS(status)) {
         wddm->Stopping=FALSE;
         KeReleaseSpinLock(&wddm->Lock,irql);
+        (void)WddmWriterGateResume(Device,BC250_WRITER_BARRIER_D3,NULL);
         return status;
     }
     wddm->RetainedPowerPause=TRUE;
@@ -5588,12 +6263,13 @@ void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device)
     KIRQL irql;
     UINT node;
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL || !wddm) return;
+    (void)WddmWriterGatePause(Device,BC250_WRITER_BARRIER_D3,BC250_WRITER_D3_EXEMPT_MASK,FALSE,NULL);
     KeAcquireSpinLock(&wddm->Lock,&irql);
     if (wddm->RetainedPowerPause) {
         KeReleaseSpinLock(&wddm->Lock,irql);
         return;
     }
-    wddm->PowerLostWork=WddmPowerBusyLocked(wddm);
+    wddm->PowerLostWork=WddmPowerBusyLocked(wddm) & ~BC250_POWER_BUSY_WRITER;
     for (node=0;node<BC250_WDDM_NODE_COUNT_MAX;node++) {
         wddm->PowerLostSeq[node]=0;
         if (node!=BC250_WDDM_NODE_3D && node!=BC250_WDDM_NODE_COMPUTE) continue;
@@ -5608,6 +6284,34 @@ void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device)
     GuardLog("wddm: forced pause for power loss: busy 0x%04lX, lost seq node 0 %lu, node 2 %lu, vsync off 0x%08X",
              wddm->PowerLostWork,wddm->PowerLostSeq[BC250_WDDM_NODE_3D],wddm->PowerLostSeq[BC250_WDDM_NODE_COMPUTE],
              (ULONG)vsync);
+}
+
+static NTSTATUS WddmResumeRecoverSync(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* wddm)
+{
+    (void)wddm;
+    if (!WddmSyncUncertainAny(Device) && !Bc250OtgAnyInvalidationPending(Device->Otg))
+        return STATUS_SUCCESS;
+    WddmOtgInvalidateAll(Device);
+    if (!WddmRecoverTransientSync(Device)) return STATUS_DEVICE_NOT_READY;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS WddmResumeArmAndOpenLocked(_Inout_ BC250_DEVICE* Device, BOOLEAN ArmVsync)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    BOOLEAN vsyncArmedNow = FALSE;
+
+    if (ArmVsync && Device->VidPnFlipEnabled) {
+        status = DcnVsyncEnable(Device, TRUE);
+        vsyncArmedNow = NT_SUCCESS(status);
+    } else if (!WddmOtgFlushPendingInvalidations(Device)) {
+        status = STATUS_DEVICE_NOT_READY;
+    }
+    if (NT_SUCCESS(status) && !WddmWriterGateResume(Device, BC250_WRITER_BARRIER_D3, NULL)) {
+        if (vsyncArmedNow) (void)DcnVsyncEnable(Device, FALSE);
+        status = STATUS_DEVICE_NOT_READY;
+    }
+    return status;
 }
 
 // Call only after the hardware coordinator restored private backing, engines,
@@ -5626,13 +6330,21 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device)
     // empty, so those jobs keep the normal readiness answer false until the adapter reset after D0 retires them.
     // Only the restored engines are checked then.
     lost=wddm->PowerLostWork;
-    if (Device->SourceVisible || !Device->DcnBlanked ||
+    if (!Bc250DisplayAllSourcesBlanked(&Device->DisplayLifecycle,
+                                       Device->SourceVisible ? 1 : 0,
+                                       Device->DcnBlanked ? 1 : 0) ||
+        (Device->DisplayLifecycle.AccessLostFence & BC250_DISPLAY_FENCE_ACCESS_LOST) != 0ul ||
         (lost==0 && (!GfxSubmitReady(Device) || !GfxPagingSubmitReady(Device))) ||
         (lost!=0 && !GfxSubmitRestoredWithLostWork(Device)))
         return STATUS_DEVICE_NOT_READY;
+    if (!wddm->RetainedPowerPause || !wddm->Stopping)
+        return STATUS_INVALID_DEVICE_STATE;
+    status = WddmResumeRecoverSync(Device, wddm);
+    if (!NT_SUCCESS(status)) return status;
     KeAcquireSpinLock(&wddm->Lock,&irql);
     // The pending work must be the work that the forced pause recorded: nothing ran in between.
-    if (!wddm->RetainedPowerPause || !wddm->Stopping || WddmPowerBusyLocked(wddm)!=lost) {
+    if (!wddm->RetainedPowerPause || !wddm->Stopping ||
+        (WddmPowerBusyLocked(wddm) & ~BC250_POWER_BUSY_WRITER)!=lost) {
         KeReleaseSpinLock(&wddm->Lock,irql);
         return STATUS_INVALID_DEVICE_STATE;
     }
@@ -5640,9 +6352,8 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device)
     // an armed VSync source to retire it (BD-439). Hardware blanking does not mean timing stopped; leave
     // pixels black until the OS supplies its first frame.
     {
-        const BOOLEAN armVsync = (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0) || WddmHasOwedFlip(wddm);
-        if (armVsync && Device->VidPnFlipEnabled)
-            status=DcnVsyncEnable(Device,TRUE);
+        const BOOLEAN armVsync = (InterlockedCompareExchange(&wddm->VSyncEnabled, 0, 0) != 0) || WddmAnyOwedFlip(wddm);
+        status = WddmResumeArmAndOpenLocked(Device, armVsync);
         if (NT_SUCCESS(status)) {
             wddm->VSyncLast=KeQueryPerformanceCounter(&wddm->VSyncFrequency);
             wddm->RetainedPowerPause=FALSE;
@@ -5762,7 +6473,7 @@ void WddmStop(_Inout_ BC250_DEVICE* Device)
     KeRemoveQueueDpc(&wddm->VSyncDpc);
     KeRemoveQueueDpc(&wddm->ReportDpc);
     InterlockedExchangePointer(&Device->Wddm, NULL);
-    KeFlushQueuedDpcs();                // join readers admitted before detach, even while IH remains enabled
+    KeFlushQueuedDpcs(); WddmUnbindAllOtgs(Device); // join readers admitted before detach, then unbind OTGs
     // OS level-three exclusion has stopped flip DDIs and our DPCs are joined.
     // Restore the reserved POST surface before VidMm/object release can retire
     // the buffer DCN was scanning. Keep failure distinct from StopDevice success.
@@ -5788,7 +6499,7 @@ void WddmStop(_Inout_ BC250_DEVICE* Device)
     while (!IsListEmpty(&wddm->Objects))
     {
         entry = RemoveHeadList(&wddm->Objects);
-        WddmReleaseCaptures(CONTAINING_RECORD(entry, BC250_WDDM_OBJECT, Link));
+        WddmStopReleaseObject(CONTAINING_RECORD(entry, BC250_WDDM_OBJECT, Link));
         ExFreePoolWithTag(CONTAINING_RECORD(entry, BC250_WDDM_OBJECT, Link), BC250_WDDM_TAG);
         freed++;
     }
@@ -6648,6 +7359,73 @@ static void WddmResolvePreStartIommuPolicy(int DmaRemappingCapable, ULONG Device
                                 ExclusiveAccessImpl, MapAperture2Impl, OutPolicy);
 }
 
+// M15.14 increment 2: the second optional trailer of the UMDRIVERPRIVATE answer, by the rule of the first one.
+// Two start-latched facts the compositor's user-mode driver must have before it may answer
+// CheckDirectFlipSupport TRUE: the operator's switch (ANDed at WddmStart with the kernel gate and with every
+// start-latched fact the flip path needs) and the source geometry Bc250ScanoutAdmit admits now. That is the
+// committed source mode (display modes, modeset.c), or the POST geometry when none is committed; the field
+// names keep "post" for the ABI. Both are read at each query, so the trailer and the admission change together
+// when a mode is committed. A reader that queried the shorter buffer gets exactly what it got before, and a
+// shell against a driver without this trailer reads zeros and refuses.
+//   Nothing is written at all while the handshake is off, not even a header with flags 0: a start with the
+// switch closed is then byte for byte 0.7.207.1 for every buffer size, and a reader that keys on the magic and
+// forgets the flag cannot act on a closed switch or read a live geometry out of a start that offers no flip.
+static void WddmWriteScanoutCapsTrailer(_Inout_ BC250_DEVICE* Device, BC250_WDDM* Wddm,
+                                        _In_ const DXGKARG_QUERYADAPTERINFO* QueryAdapterInfo)
+{
+    PUCHAR trailer = (PUCHAR)QueryOutput(QueryAdapterInfo, BC250_SCANOUT_CAPS_TOTAL);
+    struct bc250_scanout_caps scanout = {0};
+    if (Wddm == NULL || !Wddm->DirectFlipHandshake || trailer == NULL) return;
+    scanout.magic = BC250_SCANOUT_CAPS_MAGIC;
+    scanout.version = BC250_SCANOUT_CAPS_VERSION;
+    scanout.size = sizeof(scanout);
+    // BD-247: no DirectFlip while the path is rotated. The plane does not rotate, so only a chain that its
+    // application drew already rotated could be scanned out, and the shells cannot tell one from another;
+    // with the flag clear they compose (rule "gated"), and the compositor rotates the chain with the
+    // desktop. The scan-out primaries of the shells follow the same flag.
+    scanout.flags = (Wddm->SourceCount > 0u && Bc250RotationAngle((ULONG)Device->Rotation, TRUE) == 0)
+        ? BC250_SCANOUT_CAPS_DIRECT_FLIP : 0u;
+    // M15.14 (0.7.216.20): the plane takes the table's non-firmware SCANOUT_PRIMARY rows (R8G8B8A8,
+    // R10G10B10A2) only after the firmware's format was captured at WddmStart, which ran before this.
+    // BD-197: and only while the flip path programs them, which is the rule of DcnPlaneFormatsOpen.
+    if (DcnPlaneFormatsOpen(Device)) scanout.flags |= BC250_SCANOUT_CAPS_PLANE_FORMATS;
+    if (Bc250DcnCapsHdr10(Device->DcnCaps) &&
+        (scanout.flags & BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
+        InterlockedCompareExchange(&Device->CommittedWireBpc, 0, 0) == 10 &&
+        ReadULongNoFence(&Device->CommittedSourceFormat) == (ULONG)D3DDDIFMT_A2B10G10R10)
+        scanout.flags |= BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
+    // BD-223 step R3: this parser admits the scan-out record of a displayable surface
+    // (surface_resource_private.h). A version answer, so both flavours say it, and only with DIRECT_FLIP.
+    if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) scanout.flags |= BC250_SCANOUT_CAPS_DISPLAYABLE;
+    // BD-223 Part S (docs/design/mpo.md): the user-mode half of the MPO contract follows DRIVERCAPS
+    // SupportMultiPlaneOverlay (WddmDriverCaps), with the same plane count, and rides only with DIRECT_FLIP
+    // so BD-247 rotation closes both together. Release never emits MPO_PLANE1.
+    if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)
+        scanout.flags |= WddmMpoFlags(Wddm->ScaledPlane, Device->WddmLevel);
+    if (WddmDesktopOnGpu(Device))
+        scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
+    {
+        ULONG singleActiveSource = 0u;
+        const ULONG activeSources = Bc250OtgActiveSourceTopology(
+            Device->Otg, (ULONG)InterlockedCompareExchange(&Device->OtgActiveMask, 0, 0),
+            Wddm->SourceCount, &singleActiveSource);
+        scanout.flags |= bc250_scanout_pack_source_topology(
+            Wddm->SourceCount, activeSources, singleActiveSource);
+        Bc250ScanoutSourceDimensions(Wddm->Source, Wddm->SourceCount, activeSources, singleActiveSource,
+            DisplaySourceWidth(Device), DisplaySourceHeight(Device), &scanout.post_width, &scanout.post_height);
+    }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    scanout.flags = bc250_scanout_window_flags(scanout.flags, GuardLabComposeWindows(), Wddm->ScaledPlane);
+#endif
+    RtlCopyMemory(trailer+BC250_SCANOUT_CAPS_OFFSET,
+                  &scanout,sizeof(scanout));
+    // BD-247: one line each time the answer changes (a rotation opens or closes DirectFlip), not one per query.
+    if (InterlockedExchange(&Wddm->ScanoutCapsLogged, (LONG)scanout.flags + 1) != (LONG)scanout.flags + 1)
+        GuardLog("wddm: scan-out caps trailer flags 0x%X direct-flip %u rotation %u source %ux%u", scanout.flags,
+                 (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) ? 1u : 0u,
+                 Bc250RotationAngle((ULONG)Device->Rotation, TRUE), scanout.post_width, scanout.post_height);
+}
+
 static DXGKDDI_QUERYADAPTERINFO Bc250WddmQueryAdapterInfo;
 static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const DXGKARG_QUERYADAPTERINFO* QueryAdapterInfo)
 {
@@ -6886,63 +7664,8 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             RtlCopyMemory(trailer+BC250_ADAPTER_IDENTITY_OFFSET,
                           &identity,sizeof(identity));
         }
-        // M15.14 increment 2: the second optional trailer, by the same rule. Two start-latched facts the
-        // compositor's user-mode driver must have before it may answer CheckDirectFlipSupport TRUE: the
-        // operator's switch (ANDed at WddmStart with the kernel gate and with every start-latched fact
-        // the flip path needs) and the source geometry Bc250ScanoutAdmit admits now. That is the committed
-        // source mode (display modes, modeset.c), or the POST geometry when none is committed; the field
-        // names keep "post" for the ABI. Both are read at each query, so the trailer and the admission
-        // change together when a mode is committed. A reader that queried
-        // the shorter buffer gets exactly what it got before, and a shell against a driver without this
-        // trailer reads zeros and refuses.
-        //   Nothing is written at all while the handshake is off, not even a header with flags 0: a start
-        // with the switch closed is then byte for byte 0.7.207.1 for every buffer size, and a reader that
-        // keys on the magic and forgets the flag cannot act on a closed switch or read a live geometry
-        // out of a start that offers no flip.
-        trailer = (PUCHAR)QueryOutput(QueryAdapterInfo, BC250_SCANOUT_CAPS_TOTAL);
-        if (wddm != NULL && wddm->DirectFlipHandshake && trailer != NULL) {
-            struct bc250_scanout_caps scanout = {0};
-            scanout.magic = BC250_SCANOUT_CAPS_MAGIC;
-            scanout.version = BC250_SCANOUT_CAPS_VERSION;
-            scanout.size = sizeof(scanout);
-            // BD-247: no DirectFlip while the path is rotated. The plane does not rotate, so only a chain that its
-            // application drew already rotated could be scanned out, and the shells cannot tell one from another;
-            // with the flag clear they compose (rule "gated"), and the compositor rotates the chain with the
-            // desktop. The scan-out primaries of the shells follow the same flag.
-            scanout.flags = Bc250RotationAngle((ULONG)device->Rotation, TRUE) == 0 ? BC250_SCANOUT_CAPS_DIRECT_FLIP : 0u;
-            // M15.14 (0.7.216.20): the plane takes the table's non-firmware SCANOUT_PRIMARY rows (R8G8B8A8,
-            // R10G10B10A2) only after the firmware's format was captured at WddmStart, which ran before this.
-            // BD-197: and only while the flip path programs them, which is the rule of DcnPlaneFormatsOpen.
-            if (DcnPlaneFormatsOpen(device)) scanout.flags |= BC250_SCANOUT_CAPS_PLANE_FORMATS;
-            if (Bc250DcnCapsHdr10(device->DcnCaps) &&
-                (scanout.flags & BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
-                InterlockedCompareExchange(&device->CommittedWireBpc, 0, 0) == 10 &&
-                ReadULongNoFence(&device->CommittedSourceFormat) == (ULONG)D3DDDIFMT_A2B10G10R10)
-                scanout.flags |= BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
-            // BD-223 step R3: this parser admits the scan-out record of a displayable surface
-            // (surface_resource_private.h). A version answer, so both flavours say it, and only with DIRECT_FLIP.
-            if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) scanout.flags |= BC250_SCANOUT_CAPS_DISPLAYABLE;
-            // BD-223 Part S (docs/design/mpo.md): the user-mode half of the MPO contract follows DRIVERCAPS
-            // SupportMultiPlaneOverlay (WddmDriverCaps), with the same plane count, and rides only with DIRECT_FLIP
-            // so BD-247 rotation closes both together. Release never emits MPO_PLANE1.
-            if (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)
-                scanout.flags |= WddmMpoFlags(wddm->ScaledPlane, device->WddmLevel);
-            // BD-223: sandbox-proof GPU desktop route for AppContainer shells. Read Reported before
-            // DesktopCpuCompositor to pair with WddmDesktopCompositorEscape's write order.
-            if (InterlockedCompareExchange(&device->DesktopCompositorReported, 0, 0) != 0 &&
-                InterlockedCompareExchange(&device->DesktopCpuCompositor, 0, 0) == 0 &&
-                !GuardDesktopKillSwitch())
-                scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
-            scanout.post_width = (unsigned int)DisplaySourceWidth(device);
-            scanout.post_height = (unsigned int)DisplaySourceHeight(device);
-            RtlCopyMemory(trailer+BC250_SCANOUT_CAPS_OFFSET,
-                          &scanout,sizeof(scanout));
-            // BD-247: one line each time the answer changes (a rotation opens or closes DirectFlip), not one per query.
-            if (InterlockedExchange(&wddm->ScanoutCapsLogged, (LONG)scanout.flags + 1) != (LONG)scanout.flags + 1)
-                GuardLog("wddm: scan-out caps trailer flags 0x%X direct-flip %u rotation %u source %ux%u", scanout.flags,
-                         (scanout.flags & BC250_SCANOUT_CAPS_DIRECT_FLIP) ? 1u : 0u,
-                         Bc250RotationAngle((ULONG)device->Rotation, TRUE), scanout.post_width, scanout.post_height);
-        }
+        // M15.14 increment 2: the second optional trailer, by the same rule. The function above states it.
+        WddmWriteScanoutCapsTrailer(device, wddm, QueryAdapterInfo);
         break;
     }
     default:
@@ -7006,6 +7729,13 @@ static NTSTATUS Bc250WddmGetNodeMetadata(_In_ const HANDLE hAdapter, UINT NodeOr
         pGetNodeMetadata->EngineType = DXGK_ENGINE_TYPE_OTHER;
         RtlStringCchCopyW(pGetNodeMetadata->FriendlyName, DXGK_MAX_METADATA_NAME_LENGTH, L"BC-250 Compute0");
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    else if (node == BC250_WDDM_NODE_VCN)
+    {
+        pGetNodeMetadata->EngineType = DXGK_ENGINE_TYPE_VIDEO_DECODE;
+        RtlStringCchCopyW(pGetNodeMetadata->FriendlyName, DXGK_MAX_METADATA_NAME_LENGTH, L"AMD VCN0");
+    }
+#endif
     else
     {
         pGetNodeMetadata->EngineType = DXGK_ENGINE_TYPE_3D;     // graphics, and compute when node 2 is closed
@@ -7053,7 +7783,7 @@ static NTSTATUS Bc250WddmDestroyDevice(_In_ const HANDLE hDevice)
 static BOOLEAN WddmJournalEligible(const BC250_WDDM_OBJECT *Object,
                                    const struct umd_context_view *View)
 {
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Object->Device->PhoenixKmd != NULL)
         return (BOOLEAN)(!Object->SystemContext && View->compute &&
                          View->ip_type == UMD_BLOB_IP_COMPUTE &&
@@ -7063,6 +7793,30 @@ static BOOLEAN WddmJournalEligible(const BC250_WDDM_OBJECT *Object,
 #endif
     return (BOOLEAN)!Object->SystemContext;
 }
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmContextExtraNodeAllowed(_In_ const DXGKARG_CREATECONTEXT *CreateContext, UINT NodeCount)
+{
+    UINT node = CreateContext->NodeOrdinal;
+    if (node == BC250_WDDM_NODE_COPY && NodeCount > BC250_WDDM_NODE_COPY) return TRUE;
+    if (node == BC250_WDDM_NODE_COMPUTE && NodeCount > BC250_WDDM_NODE_COMPUTE) return TRUE;
+    if (WddmIsVcnNodeEnabled(node, NodeCount)) {
+        if (CreateContext->Flags.GdiContext) return FALSE;
+        if (CreateContext->Flags.SystemContext && CreateContext->PrivateDriverDataSize == 0) return TRUE;
+        return (BOOLEAN)(CreateContext->PrivateDriverDataSize != 0 && CreateContext->Flags.VirtualAddressing);
+    }
+    return FALSE;
+}
+
+#define WDDM_ACQUIRE_VCN_CONTEXT(obj) \
+    do { NTSTATUS _vcnSt = WddmVcnContextAcquire(obj); \
+         if (!NT_SUCCESS(_vcnSt)) { WddmFreeObject(obj); return _vcnSt; } } while (0)
+#else
+#define WddmContextExtraNodeAllowed(CreateContext, NodeCount) \
+    (((CreateContext)->NodeOrdinal == BC250_WDDM_NODE_COPY && (NodeCount) > BC250_WDDM_NODE_COPY) || \
+     ((CreateContext)->NodeOrdinal == BC250_WDDM_NODE_COMPUTE && (NodeCount) > BC250_WDDM_NODE_COMPUTE))
+#define WDDM_ACQUIRE_VCN_CONTEXT(obj) ((void)0)
+#endif
 
 static DXGKDDI_CREATECONTEXT Bc250WddmCreateContext;
 static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext)
@@ -7081,9 +7835,7 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
     nodeCount = (parentWddm != NULL) ? parentWddm->NodeCount : BC250_WDDM_NODE_COUNT;
     // ADR 0008 stage D: node 1 accepted only once wddm->NodeCount says it exists - one more value the check
     // accepts, the same check otherwise (design note section 6).
-    if (pCreateContext->NodeOrdinal != BC250_WDDM_NODE_3D &&
-        !(pCreateContext->NodeOrdinal == BC250_WDDM_NODE_COPY && nodeCount > BC250_WDDM_NODE_COPY) &&
-        !(pCreateContext->NodeOrdinal == BC250_WDDM_NODE_COMPUTE && nodeCount > BC250_WDDM_NODE_COMPUTE))
+    if (pCreateContext->NodeOrdinal != BC250_WDDM_NODE_3D && !WddmContextExtraNodeAllowed(pCreateContext, nodeCount))
         return STATUS_INVALID_PARAMETER;
     // Empty private data stays the GDI / VidMm path. A blob is a UMD context: GFX, node 0, virtual
     // addressing, and a private-data slot big enough for the submit blob. CreateContext may fail.
@@ -7127,6 +7879,7 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
             if (!NT_SUCCESS(journalStatus)) { WddmFreeObject(object); return journalStatus; }
         }
     }
+    WDDM_ACQUIRE_VCN_CONTEXT(object);
     // BD-127: the compute statement of an accepted blob, counted after the last path that can still fail, so the
     // count never carries a context that was never created. DestroyContext counts it out again, also for a dying
     // process (dxgkrnl destroys its contexts). With the time of the last submission the count selects the DPM
@@ -7257,12 +8010,14 @@ static NTSTATUS Bc250WddmDestroyContext(_In_ const HANDLE hContext)
         object->ComputeContext = FALSE;
         DpmComputeContextAdd(object->Device, -1);
     }
+    WddmVcnContextRelease(object);
     wddm=(BC250_WDDM*)object->Device->Wddm;
     // Captures are CPU-only but builders may still be reading their arrays.
     // Join that owner before detaching/freeing the context; the lock outlives it.
     if(wddm){KeEnterCriticalRegion();ExAcquirePushLockExclusive(&wddm->PagingBuildLock);}
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    VidMmForgetContextRoot(object->Device, hContext);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (object->Device->PhoenixKmd != NULL)
+        VidMmForgetContextRoot(object->Device, hContext);
 #endif
     WddmFreeObject(object);
     if(wddm){ExReleasePushLockExclusive(&wddm->PagingBuildLock);KeLeaveCriticalRegion();}
@@ -7552,15 +8307,19 @@ typedef struct _BC250_CREATE_CALL {
     unsigned long CpuViewClass;
 } BC250_CREATE_CALL;
 
-// The two placement overrides of an admitted allocation, and the witness of each. Neither changes the object, its
-// private blob, its resource record or its type: each changes the segment the allocation is created in, which the
-// caller reads back from Policy. The two can never both fire, because one acts on a standard GDI texture (type 1)
-// and the other on a type-0 resource record, so the order of the two clauses carries no meaning.
-static void WddmPlacementOverrides(_Inout_ BC250_DEVICE* Device, unsigned long GdiType, int ApertureOffered,
-                                   unsigned long CpuViewClass,
-                                   _In_ const BC250_WDDM_ALLOCATION_PRIVATE* Private,
-                                   _Inout_ BC250_GDI_ALLOCATION_POLICY* Policy)
+static int WddmSharedResidency(_In_opt_ const BC250_WDDM* Wddm)
 {
+    return Wddm != NULL && Wddm->SharedResidency;
+}
+
+// Set the segment order and CPU view together. None of these overrides
+// changes whether the display core can scan out the allocation.
+static void WddmPlacementOverrides(_In_ const BC250_CREATE_CALL* Call, unsigned long GdiType, int ApertureOffered,
+                                   _In_ const BC250_WDDM_ALLOCATION_PRIVATE* Private,
+                                   _Inout_ BC250_GDI_ALLOCATION_POLICY* Policy, _Inout_ DXGK_ALLOCATIONINFO* info)
+{
+    BC250_DEVICE* Device = Call->Device;
+
     // BD-296 part (b): with the CPU compositor reported for this start (WddmDesktopCompositorEscape), a standard
     // texture gets the type 2 placement, the aperture with a cached CPU view, so that the CPU UMD can map the window
     // contents that GDI draws into it. The GDI paths address the texture through its GPU virtual address in either
@@ -7576,12 +8335,29 @@ static void WddmPlacementOverrides(_Inout_ BC250_DEVICE* Device, unsigned long G
     // its record need not keep it in the aperture. The aperture is system memory through the GART, and the engine
     // pays that on every read and every write of the surface. Because AccessedPhysically stays as it is, the
     // scan-out answer of the caller stays as it is too (Bc250GdiLocalWindowPlacement).
-    if (Bc250GdiLocalWindowPlacement(GdiType, CpuViewClass, Policy)) {
+    if (Bc250GdiLocalWindowPlacement(GdiType, Call->CpuViewClass, Policy)) {
         const LONG placed = InterlockedIncrement(&Device->GdiLocalWindowPlaced);
         if (Bc250LogFirst(placed, 4) || (ULONG)placed % 1000u == 0)
             GuardLog("wddm: gpu-only surface %lu in the local segment instead of the aperture (%lux%lu, %llu bytes)",
                      (ULONG)placed, (ULONG)Private->Width, (ULONG)Private->Height, (ULONGLONG)Private->Size);
     }
+
+    info->PreferredSegment.SegmentId0 = Policy->Aperture ? BC250_WDDM_SEGMENT_APERTURE : BC250_WDDM_SEGMENT_VRAM;
+    info->SupportedReadSegmentSet = BC250_WDDM_SEGMENT_SET(info->PreferredSegment.SegmentId0);
+    info->SupportedWriteSegmentSet = info->SupportedReadSegmentSet;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (GuardLabSharedV1Local() &&
+        Bc250GdiSharedLocalFirst(GdiType, Call->RecordVersion, Call->CpuViewClass, ApertureOffered,
+                                 WddmDesktopOnGpu(Device), WddmSharedResidency(Call->Wddm), Policy)) {
+        // Windows requires aperture-only placement for a CPU-visible shared
+        // buffer. Give up the CPU view even if the second choice wins.
+        Policy->CpuVisible = 0;
+        info->PreferredSegment.SegmentId0 = BC250_WDDM_SEGMENT_VRAM;
+        info->PreferredSegment.SegmentId1 = BC250_WDDM_SEGMENT_APERTURE;
+        info->SupportedReadSegmentSet |= BC250_WDDM_SEGMENT_SET(BC250_WDDM_SEGMENT_VRAM);
+        info->SupportedWriteSegmentSet = info->SupportedReadSegmentSet;
+    }
+#endif
 }
 
 static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Slot)
@@ -7677,7 +8453,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         struct umd_placement placement;
         {
             const int shared = UmdBlobPlacement(&view, BC250_WDDM_SEGMENT_VRAM, BC250_WDDM_SEGMENT_APERTURE,
-                                                wddm != NULL && wddm->SharedResidency, &placement);
+                                                WddmSharedResidency(wddm), &placement);
             info->PreferredSegment.Value = 0;
             info->PreferredSegment.SegmentId0 = placement.preferred[0];
             info->PreferredSegment.SegmentId1 = placement.preferred[1];
@@ -7831,11 +8607,8 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     //   WddmPlacementOverrides then clears Aperture for the GPU-only class, and user mode does not see that. It
     // changes no WddmGdiScannable answer. A rule that changes one must be in the shared derivation instead.
     if (!gdiType) policy = call->RecordPolicy;
-    WddmPlacementOverrides(device, gdiType, apertureOffered, call->CpuViewClass, private, &policy);
+    WddmPlacementOverrides(call, gdiType, apertureOffered, private, &policy, info);
     object->Scannable = (BOOLEAN)(!gdiType && WddmGdiScannable(&policy));
-    info->PreferredSegment.SegmentId0 = policy.Aperture ? BC250_WDDM_SEGMENT_APERTURE : BC250_WDDM_SEGMENT_VRAM;
-    info->SupportedReadSegmentSet = BC250_WDDM_SEGMENT_SET(info->PreferredSegment.SegmentId0);
-    info->SupportedWriteSegmentSet = info->SupportedReadSegmentSet;
     info->EvictionSegmentSet = 0;                   // no explicit eviction segment; VidMm owns backing-store eviction
     info->PhysicalAdapterIndex = 0;
     WddmCpuVisibleAllocationFlags(&info->FlagsWddm2);
@@ -7844,8 +8617,8 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     info->FlagsWddm2.Cached = policy.Cached;
     // BD-352: a type-0 allocation of a plain E26R record (no CPU_READ, no display intent) whose placement is the
     // aperture alone gets its CPU view at the first Lock2, by the same rule as the UMD blobs above. The CDD shadow
-    // and the BD-156 staging surface (CPU_READ), the display surfaces and every local placement keep the view at
-    // the create. Same lever as BD-210 G1 (LabCpuVisibleOnDemand in the lab flavour).
+    // and the BD-156 staging surface (CPU_READ), the display surfaces and other CPU-visible allocations keep the view at
+    // creation. A surface without CPU access cannot acquire an on-demand view.
     if (!gdiType && (wddm == NULL || wddm->CpuVisibleOnDemand) &&
         Bc250CpuViewOnDemandAllowed(call->CpuViewClass, (int)policy.CpuVisible, info->SupportedReadSegmentSet,
                                     BC250_WDDM_SEGMENT_SET(BC250_WDDM_SEGMENT_APERTURE))) {
@@ -7971,6 +8744,27 @@ static NTSTATUS Bc250WddmCreateAllocation(_In_ const HANDLE hAdapter, _Inout_ DX
 }
 
 static NTSTATUS WddmDestroyRestore(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, ULONGLONG Serial);
+
+// A teardown of Pipe 1 stops the route and clears its records first, and stops the hardware after that. In between, no
+// record names a surface that the pipe still fetches. The records therefore cannot say that the free is safe: storage
+// that a plane can read waits until the transition ends.
+static void WddmDestroyWaitScanoutTransition(_In_ BC250_DEVICE* Device, _In_ const DXGKARG_DESTROYALLOCATION* Args)
+{
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    UINT i;
+    for (i = 0; i < Args->NumAllocations; i++) {
+        const BC250_WDDM_OBJECT* object = WddmObject(Args->pAllocationList[i], BC250_WDDM_MAGIC_ALLOCATION);
+        if (object != NULL && object->Scannable) {
+            PhoenixDcn314WaitPipe1Transition(Device);
+            return;
+        }
+    }
+#else
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Args);
+#endif
+}
+
 static DXGKDDI_DESTROYALLOCATION Bc250WddmDestroyAllocation;
 static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
                                            _In_ const DXGKARG_DESTROYALLOCATION* pDestroyAllocation)
@@ -7986,11 +8780,12 @@ static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
     for (i = 0; i < pDestroyAllocation->NumAllocations; i++) {
         BC250_WDDM_OBJECT* object = WddmObject(pDestroyAllocation->pAllocationList[i], BC250_WDDM_MAGIC_ALLOCATION);
         if (object != NULL && wddm != NULL && object->Serial != 0 &&
-            InterlockedCompareExchange64(&wddm->ScanoutObject, 0, 0) == (LONG64)object->Serial) {
+            WddmAllocationScanned(wddm, object->Serial)) {
             NTSTATUS retired = WddmDestroyRestore(device, wddm, object->Serial);
             if (!NT_SUCCESS(retired)) return retired;
         }
     }
+    WddmDestroyWaitScanoutTransition(device, pDestroyAllocation);
     for (i = 0; i < pDestroyAllocation->NumAllocations; i++) {
         BC250_WDDM_OBJECT* object = WddmObject(pDestroyAllocation->pAllocationList[i], BC250_WDDM_MAGIC_ALLOCATION);
         if (object != NULL)
@@ -9090,6 +9885,32 @@ static void WddmCountTransfer(_Inout_ BC250_WDDM* Wddm, _In_ BC250_WDDM_XFER Kin
     }
 }
 
+static void WddmLogBuildPagingBuffer(_In_opt_ BC250_WDDM* Wddm,
+                                     _In_ const DXGKARG_BUILDPAGINGBUFFER* Args)
+{
+    ULONG operation = (ULONG)Args->Operation;
+    ULONG segment = 0;
+
+    (void)WddmFirstCalls(Wddm, WddmDdiBuildPagingBuffer);
+    if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) segment = Args->MapApertureSegment.SegmentId;
+    else if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) segment = Args->MapApertureSegment2.SegmentId;
+    else if (operation == DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) segment = Args->UnmapApertureSegment.SegmentId;
+    if (Wddm != NULL && operation < RTL_NUMBER_OF(Wddm->PagingOpSeen) &&
+        Bc250LogFirst(InterlockedIncrement(&Wddm->PagingOpSeen[operation]), 4) &&
+        KeGetCurrentIrql() <= DISPATCH_LEVEL)
+        GuardLog("wddm: BuildPagingBuffer operation %u segment %u, %u bytes free, pass offset %u", operation, segment,
+                 Args->DmaSize, Args->MultipassOffset);
+    // TDR recovery S1: what VidMm asks for between a successful ResetFromTimeout and its RestartFromTimeout.
+    if (Wddm != NULL && Wddm->AdapterResetWindow && KeGetCurrentIrql() <= DISPATCH_LEVEL) {
+        LONG n = InterlockedIncrement(&Wddm->WindowDdiCalls);
+        if (Bc250LogFirst(n, BC250_WDDM_WINDOW_LOG_CALLS))
+            GuardLog("wddm: tdr window: BuildPagingBuffer operation %u segment %u size %llu (window call %ld)",
+                     operation, segment,
+                     operation == DXGK_OPERATION_TRANSFER ? (ULONGLONG)Args->Transfer.TransferSize : 0ull,
+                     n);
+    }
+}
+
 static DXGKDDI_BUILDPAGINGBUFFER Bc250WddmBuildPagingBuffer;
 static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKARG_BUILDPAGINGBUFFER* pBuildPagingBuffer)
 {
@@ -9111,29 +9932,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
     if (wddm != NULL) WddmNoteKind(wddm->PagingOps, (ULONG)pBuildPagingBuffer->Operation, &wddm->PagingOpsOverflow);
     // The first few calls of EACH operation, not of the DDI: a thousand page table updates come first (E16 run 005)
     // and would use up the DDI's allowance before the first aperture mapping shows.
-    {
-        ULONG operation = (ULONG)pBuildPagingBuffer->Operation;
-        ULONG segment = 0;
-
-        (void)WddmFirstCalls(wddm, WddmDdiBuildPagingBuffer);
-        if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->MapApertureSegment.SegmentId;
-        else if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) segment = pBuildPagingBuffer->MapApertureSegment2.SegmentId;
-        else if (operation == DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->UnmapApertureSegment.SegmentId;
-        if (wddm != NULL && operation < RTL_NUMBER_OF(wddm->PagingOpSeen) &&
-            Bc250LogFirst(InterlockedIncrement(&wddm->PagingOpSeen[operation]), 4) &&
-            KeGetCurrentIrql() <= DISPATCH_LEVEL)
-            GuardLog("wddm: BuildPagingBuffer operation %u segment %u, %u bytes free, pass offset %u", operation, segment,
-                     pBuildPagingBuffer->DmaSize, pBuildPagingBuffer->MultipassOffset);
-        // TDR recovery S1: what VidMm asks for between a successful ResetFromTimeout and its RestartFromTimeout.
-        if (wddm != NULL && wddm->AdapterResetWindow && KeGetCurrentIrql() <= DISPATCH_LEVEL) {
-            LONG n = InterlockedIncrement(&wddm->WindowDdiCalls);
-            if (Bc250LogFirst(n, BC250_WDDM_WINDOW_LOG_CALLS))
-                GuardLog("wddm: tdr window: BuildPagingBuffer operation %u segment %u size %llu (window call %ld)",
-                         operation, segment,
-                         operation == DXGK_OPERATION_TRANSFER ? (ULONGLONG)pBuildPagingBuffer->Transfer.TransferSize : 0ull,
-                         n);
-        }
-    }
+    WddmLogBuildPagingBuffer(wddm, pBuildPagingBuffer);
     // TDR recovery S1. After a successful DxgkDdiResetFromTimeout, VidMm reports each eviction as a TRANSFER of
     // size 0: "No content transfer is involved because the content was lost during the reset"
     // (thread-synchronization-and-tdr.md). There is nothing to build, so the buffer stays as it is. Before S1 no
@@ -9144,7 +9943,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         InterlockedIncrement(&wddm->PagingEvictionNotices);
         return STATUS_SUCCESS;
     }
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device != NULL && device->PhoenixKmd != NULL) {
         return PhoenixWddmBuildPagingBuffer(device, pBuildPagingBuffer);
     }
@@ -9598,6 +10397,64 @@ static __declspec(noinline) void WddmTraceUmdSubmitProbe(_Inout_ BC250_WDDM* Wdd
     InterlockedIncrement(&Wddm->UmdProbeCalls);
 }
 
+static BOOLEAN WddmIsRingNode(_In_opt_ const BC250_WDDM* Wddm, UINT Node)
+{
+    if (Node == BC250_WDDM_NODE_3D) return TRUE;
+    if (Node == BC250_WDDM_NODE_COMPUTE && Wddm != NULL && Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE) return TRUE;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Wddm != NULL && WddmIsVcnNodeEnabled(Node, Wddm->NodeCount)) return TRUE;
+#endif
+    return FALSE;
+}
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmPhoenixSubmitClosed(_In_ const BC250_DEVICE* Device, _Inout_opt_ BC250_WDDM* Wddm, UINT Node)
+{
+    KIRQL irql;
+    BOOLEAN closed;
+
+    if (!PhoenixKmdIsLiveWddm(Device)) return TRUE;
+    if (Wddm == NULL || Node >= BC250_WDDM_NODE_COUNT_MAX) return FALSE;
+    KeAcquireSpinLock(&Wddm->Lock, &irql);
+    closed = (Wddm->Stopping || Wddm->WatchdogFaulted[Node] ||
+              Wddm->AdapterResetWindow != 0 ||
+              Wddm->Recovery[Node].ResetActive != 0 ||
+              !PhoenixKmdIsLiveWddm(Device)) ? TRUE : FALSE;
+    KeReleaseSpinLock(&Wddm->Lock, irql);
+    return closed;
+}
+
+static NTSTATUS WddmSubmitUmdPhoenix(_Inout_ BC250_DEVICE* Device, _Inout_opt_ BC250_WDDM* Wddm,
+                                     _In_opt_ const BC250_WDDM_OBJECT* Context,
+                                     _In_ const DXGKARG_SUBMITCOMMANDVIRTUAL* Submit,
+                                     UINT Node, BOOLEAN RingNode)
+{
+    const unsigned umdLen = Submit->DmaBufferUmdPrivateDataSize;
+    const unsigned bufLen = Submit->DmaBufferPrivateDataSize;
+    const void* bytes = Submit->pDmaBufferPrivateData;
+    NTSTATUS phxStatus;
+
+    if (Context == NULL || !RingNode || bytes == NULL || umdLen == 0 || umdLen > bufLen)
+        return STATUS_INVALID_PARAMETER;
+    if (WddmPhoenixSubmitClosed(Device, Wddm, Node)) {
+        WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
+        return STATUS_SUCCESS;
+    }
+    phxStatus = PhoenixWddmSubmitUmd(Device, Node, Context->RootPhysical, Context->Serial,
+                                     &Context->HipJournalOwner, bytes, umdLen, Submit->SubmissionFenceId);
+    if (phxStatus == STATUS_INVALID_PARAMETER) return STATUS_INVALID_PARAMETER;
+    if (!NT_SUCCESS(phxStatus)) {
+        if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitSoft), 128))
+            GuardLog("wddm: phoenix umd submit fence %u node %u failed 0x%08X",
+                     Submit->SubmissionFenceId, Node, (ULONG)phxStatus);
+        WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
+    } else if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitHw), 128)) {
+        GuardLog("wddm: phoenix umd submit fence %u node %u ok", Submit->SubmissionFenceId, Node);
+    }
+    return STATUS_SUCCESS;
+}
+#endif
+
 // SubmitCommandVirtual permits STATUS_INVALID_PARAMETER for malformed private data.
 // The OS faults that calling device. Ordered bookkeeping below retires its rejected
 // fence only after previous work; no DMA_COMPLETED interrupt is invented for it.
@@ -9628,44 +10485,10 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
     if (bytes != NULL && umdLen != 0 && umdLen <= bufLen)
         st = UmdBlobParseSubmit(bytes, umdLen, &ib);
     // The IB nodes are node 0 and, when it exists, node 2; each runs one IP (UmdBlobIpRunsOnNode).
-    ringNode = Node == BC250_WDDM_NODE_3D ||
-               (Node == BC250_WDDM_NODE_COMPUTE && Wddm != NULL && Wddm->NodeCount > BC250_WDDM_NODE_COMPUTE);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    ringNode = WddmIsRingNode(Wddm, Node);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (Device->PhoenixKmd != NULL) {
-        NTSTATUS phxStatus;
-        if (Context == NULL || !ringNode || bytes == NULL || umdLen == 0 || umdLen > bufLen)
-            return STATUS_INVALID_PARAMETER;
-        if (!PhoenixKmdIsLiveWddm(Device)) {
-            WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
-            return STATUS_SUCCESS;
-        }
-        if (Wddm != NULL && Node < BC250_WDDM_NODE_COUNT_MAX) {
-            KIRQL irql;
-            BOOLEAN closed;
-            KeAcquireSpinLock(&Wddm->Lock, &irql);
-            closed = (Wddm->Stopping || Wddm->WatchdogFaulted[Node] ||
-                      Wddm->AdapterResetWindow != 0 ||
-                      Wddm->Recovery[Node].ResetActive != 0 ||
-                      !PhoenixKmdIsLiveWddm(Device)) ? TRUE : FALSE;
-            KeReleaseSpinLock(&Wddm->Lock, irql);
-            if (closed) {
-                WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
-                return STATUS_SUCCESS;
-            }
-        }
-        phxStatus = PhoenixWddmSubmitUmd(Device, Node, Context->RootPhysical, Context->Serial,
-                                         &Context->HipJournalOwner, bytes, umdLen, Submit->SubmissionFenceId);
-        if (phxStatus == STATUS_INVALID_PARAMETER)
-            return STATUS_INVALID_PARAMETER;
-        if (!NT_SUCCESS(phxStatus)) {
-            if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitSoft), 128))
-                GuardLog("wddm: phoenix umd submit fence %u node %u failed 0x%08X",
-                         Submit->SubmissionFenceId, Node, (ULONG)phxStatus);
-            WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
-        } else if (Wddm != NULL && Bc250LogFirst(InterlockedIncrement(&Wddm->UmdSubmitHw), 128)) {
-            GuardLog("wddm: phoenix umd submit fence %u node %u ok", Submit->SubmissionFenceId, Node);
-        }
-        return STATUS_SUCCESS;
+        return WddmSubmitUmdPhoenix(Device, Wddm, Context, Submit, Node, ringNode);
     }
 #endif
     if (st != UMD_BLOB_OK || ib.num_ibs == 0 || ib.num_ibs > UMD_BLOB_SUBMIT_MAX_IBS ||
@@ -10256,6 +11079,39 @@ static ULONG WddmAdapterQueueResets(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_
     return plan;
 }
 
+typedef struct _BC250_ADAPTER_RESET_SUMMARY {
+    ULONGLONG Start;
+    UINT NodeCount;
+    ULONG Seq;
+    ULONG Kills;
+    ULONG PagingOpen;
+    ULONG QresetPlan;
+    ULONG PagingReleased;
+    UINT Fence[BC250_WDDM_NODE_COUNT_MAX];
+    int Known[BC250_WDDM_NODE_COUNT_MAX];
+} BC250_ADAPTER_RESET_SUMMARY;
+
+static void WddmAdapterResetFinish(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                   _In_ const BC250_ADAPTER_RESET_SUMMARY* Summary)
+{
+    ULONG micros = (ULONG)((KeQueryInterruptTime() - Summary->Start) / 10ull);
+    UINT n;
+
+    WddmTdrPreserveDisplayState(Device);
+    InterlockedIncrement(&Wddm->AdapterResets);
+    GuardRecordHangRecoveryPath(BC250_HANG_PATH_ADAPTER, BC250_HANG_VERDICT_ADAPTER_RESET, Summary->Seq,
+                                Summary->Fence[0], Summary->Kills, micros, FALSE);
+    GuardLog("wddm: *** ResetFromTimeout: every engine proven idle, success after %lu us (%lu kill(s)) ***", micros,
+             Summary->Kills);
+    for (n = 0; n < Summary->NodeCount; n++)
+        GuardLog("wddm: adapter reset: node %u last completed fence advanced to %u (known %d)", n, Summary->Fence[n],
+                 Summary->Known[n]);
+    GuardLog("wddm: adapter reset: paging node %s for the cleanup, render nodes closed until RestartFromTimeout",
+             Summary->PagingOpen ? "open" : "NOT reopened");
+    GuardLog("wddm: adapter reset: queue reset plan 0x%lX ran, %lu queued paging job(s) released by the fence advance",
+             Summary->QresetPlan, Summary->PagingReleased);
+}
+
 // The S1 attempt. TRUE: every node is committed and ResetFromTimeout returns success. FALSE: nothing advanced; the
 // caller takes the old failure path. PASSIVE_LEVEL (the DDI's level).
 static BOOLEAN WddmAdapterReset(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm)
@@ -10422,18 +11278,13 @@ static BOOLEAN WddmAdapterReset(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM
     InterlockedExchange(&Wddm->WindowDdiCalls, 0);
     KeReleaseSpinLock(&Wddm->Lock, irql);
 
-    micros = (ULONG)((KeQueryInterruptTime() - start) / 10ull);
-    InterlockedIncrement(&Wddm->AdapterResets);
-    GuardRecordHangRecoveryPath(BC250_HANG_PATH_ADAPTER, BC250_HANG_VERDICT_ADAPTER_RESET, seq, fence[0], kills, micros,
-                                FALSE);
-    GuardLog("wddm: *** ResetFromTimeout: every engine proven idle, success after %lu us (%lu kill(s)) ***", micros,
-             kills);
-    for (n = 0; n < nodeCount; n++)
-        GuardLog("wddm: adapter reset: node %u last completed fence advanced to %u (known %d)", n, fence[n], known[n]);
-    GuardLog("wddm: adapter reset: paging node %s for the cleanup, render nodes closed until RestartFromTimeout",
-             pagingOpen ? "open" : "NOT reopened");
-    GuardLog("wddm: adapter reset: queue reset plan 0x%lX ran, %lu queued paging job(s) released by the fence advance",
-             qresetPlan, pagingReleased);
+    {
+        BC250_ADAPTER_RESET_SUMMARY summary = { start, nodeCount, seq, kills, pagingOpen ? 1ul : 0ul,
+                                                qresetPlan, pagingReleased, { 0 }, { 0 } };
+        RtlCopyMemory(summary.Fence, fence, sizeof(summary.Fence));
+        RtlCopyMemory(summary.Known, known, sizeof(summary.Known));
+        WddmAdapterResetFinish(Device, Wddm, &summary);
+    }
     return TRUE;
 
 refuse:
@@ -10451,65 +11302,90 @@ refuse:
     return FALSE;
 }
 
+static BOOLEAN WddmProfileSupportsReset(_In_ const BC250_DEVICE* Device)
+{
+    if (Device == NULL) return FALSE;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device->PhoenixKmd != NULL) return TRUE;
+#endif
+    return Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) ? TRUE : FALSE;
+}
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void WddmPhoenixResetFromTimeoutCommit(_Inout_ BC250_WDDM* Wddm)
+{
+    UINT nodeCount = Wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
+        ? Wddm->NodeCount : BC250_WDDM_NODE_COUNT_MAX;
+    UINT n;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Wddm->Lock, &irql);
+    for (n = 0; n < nodeCount; n++) {
+        UINT fence = 0;
+        int known = Bc250AdapterResetFence(Wddm->LastSubmittedValid[n] != 0,
+                                           (unsigned)Wddm->LastSubmittedFence[n],
+                                           Wddm->LastReportedValid[n] != 0,
+                                           (unsigned)Wddm->LastReportedFence[n],
+                                           &fence);
+        if (known) {
+            Wddm->LastReportedFence[n] = (LONG)fence;
+            Wddm->LastReportedValid[n] = TRUE;
+            Wddm->SubmittedFence[n] = (LONG)fence;
+        }
+        Wddm->WatchdogFaulted[n] = TRUE;
+        Wddm->RefusalPending[n] = FALSE;
+        Wddm->RejectedPending[n] = FALSE;
+        Wddm->CompletionPending[n] = 0;
+        Wddm->CompletionRetries[n] = 0;
+        Wddm->PreemptionPending[n] = 0;
+        Bc250LogRateReset(&Wddm->PreemptQueuedRate[n]);
+        Bc250LogRateReset(&Wddm->PreemptReportRate[n]);
+        Wddm->WindowSubmits[n] = 0;
+        Wddm->WindowNonEmpty[n] = 0;
+        Wddm->WindowFence[n] = 0;
+        Wddm->PowerLostSeq[n] = 0;
+        Wddm->Recovery[n].Epoch++;
+        Wddm->Recovery[n].ResetActive = 1;
+        Bc250AdapterResetCommitNode(&Wddm->Recovery[n], known, fence);
+    }
+    Wddm->Gfx.DeferredValid = FALSE;
+    Wddm->Compute.DeferredValid = FALSE;
+    InterlockedExchange(&Wddm->AdapterResetWindow, 1);
+    InterlockedExchange(&Wddm->WindowDdiCalls, 0);
+    KeReleaseSpinLock(&Wddm->Lock, irql);
+    InterlockedIncrement(&Wddm->AdapterResets);
+    GuardLog("wddm: phoenix ResetFromTimeout succeeded (GPU DMA halted cleanly)");
+}
+#endif
+
 static DXGKDDI_RESETFROMTIMEOUT Bc250WddmResetFromTimeout;
 static NTSTATUS Bc250WddmResetFromTimeout(_In_ const HANDLE hAdapter)
 {
     BC250_DEVICE* device=(BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm=WddmOf(hAdapter);
+    BOOLEAN tdrBarrierOwned = FALSE;
     (void)WddmFirstCalls(wddm,WddmDdiResetFromTimeout);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (device != NULL && wddm != NULL && wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF &&
+        WddmProfileSupportsReset(device) &&
+        InterlockedCompareExchange(&wddm->AdapterResetWindow, 0, 0) == 0) {
+        BOOLEAN alreadyClosed = FALSE;
+        if (WddmTdrWriterBarrierEnter(device, &alreadyClosed) && !alreadyClosed)
+            tdrBarrierOwned = TRUE;
+    }
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (device != NULL && wddm != NULL && device->PhoenixKmd != NULL &&
-        wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF)
+        wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF &&
+        PhoenixWddmResetFromTimeout(device))
     {
-        if (PhoenixWddmResetFromTimeout(device)) {
-            UINT nodeCount = wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
-                ? wddm->NodeCount : BC250_WDDM_NODE_COUNT_MAX;
-            UINT n;
-            KIRQL irql;
-
-            KeAcquireSpinLock(&wddm->Lock, &irql);
-            for (n = 0; n < nodeCount; n++) {
-                UINT fence = 0;
-                int known = Bc250AdapterResetFence(wddm->LastSubmittedValid[n] != 0,
-                                                   (unsigned)wddm->LastSubmittedFence[n],
-                                                   wddm->LastReportedValid[n] != 0,
-                                                   (unsigned)wddm->LastReportedFence[n],
-                                                   &fence);
-                if (known) {
-                    wddm->LastReportedFence[n] = (LONG)fence;
-                    wddm->LastReportedValid[n] = TRUE;
-                    wddm->SubmittedFence[n] = (LONG)fence;
-                }
-                wddm->WatchdogFaulted[n] = TRUE;
-                wddm->RefusalPending[n] = FALSE;
-                wddm->RejectedPending[n] = FALSE;
-                wddm->CompletionPending[n] = 0;
-                wddm->CompletionRetries[n] = 0;
-                wddm->PreemptionPending[n] = 0;
-                Bc250LogRateReset(&wddm->PreemptQueuedRate[n]);
-                Bc250LogRateReset(&wddm->PreemptReportRate[n]);
-                wddm->WindowSubmits[n] = 0;
-                wddm->WindowNonEmpty[n] = 0;
-                wddm->WindowFence[n] = 0;
-                wddm->PowerLostSeq[n] = 0;
-                wddm->Recovery[n].Epoch++;
-                wddm->Recovery[n].ResetActive = 1;
-                Bc250AdapterResetCommitNode(&wddm->Recovery[n], known, fence);
-            }
-            wddm->Gfx.DeferredValid = FALSE;
-            wddm->Compute.DeferredValid = FALSE;
-            InterlockedExchange(&wddm->AdapterResetWindow, 1);
-            InterlockedExchange(&wddm->WindowDdiCalls, 0);
-            KeReleaseSpinLock(&wddm->Lock, irql);
-            InterlockedIncrement(&wddm->AdapterResets);
-            GuardLog("wddm: phoenix ResetFromTimeout succeeded (GPU DMA halted cleanly)");
-            return STATUS_SUCCESS;
-        }
+        WddmPhoenixResetFromTimeoutCommit(wddm);
+        return STATUS_SUCCESS;
     }
 #endif
     if (device != NULL && wddm != NULL && wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF &&
         Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile) &&
         WddmAdapterReset(device, wddm)) return STATUS_SUCCESS;
+    if (tdrBarrierOwned && wddm != NULL && InterlockedCompareExchange(&wddm->AdapterResetWindow, 0, 0) == 0)
+        (void)WddmTdrWriterBarrierRelease(device);
     if (device!=NULL) { StartHealthClose(device); GfxSubmitFail(device); GfxPagingSubmitFail(device); GfxComputeClose(device); }
     // Microsoft requires all GPU memory access stopped before a successful return.
     // Closing software gates does not prove that. Preserve outstanding fences and
@@ -10560,6 +11436,7 @@ static void WddmAdapterRestart(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM*
         if (open[n] && outcome[n] == BC250_ADAPTER_WINDOW_COMPLETE)
             WddmCompleteSoftware(Device, windowFence[n], n);
     WddmQueueReport(Wddm);
+    (void)WddmTdrWriterBarrierRelease(Device);
     InterlockedIncrement(&Wddm->AdapterRestarts);
     GuardRecordAdapterRestart();
 
@@ -10579,64 +11456,75 @@ static void WddmAdapterRestart(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM*
     DpmLogSummary(Device);
 }
 
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static BOOLEAN WddmPhoenixRestartFromTimeout(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                             _Out_ BC250_START_HEALTH_RECOVERY* WitnessOut,
+                                             _Out_ ULONGLONG* WitnessEpochOut)
+{
+    UINT nodeCount = Wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
+        ? Wddm->NodeCount : BC250_WDDM_NODE_COUNT_MAX;
+    BOOLEAN recovered = PhoenixWddmRestartFromTimeout(Device);
+    BOOLEAN open[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
+    unsigned outcome[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
+    UINT windowFence[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
+    BC250_START_HEALTH_RECOVERY witness = BC250_START_HEALTH_RECOVERY_STICKY;
+    ULONGLONG witnessEpoch = 0;
+    UINT n;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Wddm->Lock, &irql);
+    InterlockedExchange(&Wddm->AdapterResetWindow, 0);
+    for (n = 0; n < nodeCount; n++) {
+        windowFence[n] = Wddm->WindowFence[n];
+        outcome[n] = Bc250AdapterWindowOutcome(Wddm->WindowSubmits[n], Wddm->WindowNonEmpty[n]);
+        Bc250AdapterRestartNode(&Wddm->Recovery[n]);
+        if (recovered && outcome[n] != BC250_ADAPTER_WINDOW_CLOSE) {
+            open[n] = TRUE;
+            Wddm->WatchdogFaulted[n] = FALSE;
+            Wddm->RefusalPending[n] = FALSE;
+            Wddm->RejectedPending[n] = FALSE;
+        } else {
+            open[n] = FALSE;
+            Wddm->WatchdogFaulted[n] = TRUE;
+        }
+    }
+    if (recovered && open[BC250_WDDM_NODE_3D]) {
+        witness = StartHealthRecovered(Device, &witnessEpoch);
+    }
+    KeReleaseSpinLock(&Wddm->Lock, irql);
+    if (recovered) {
+        for (n = 0; n < nodeCount; n++) {
+            if (open[n] && outcome[n] == BC250_ADAPTER_WINDOW_COMPLETE && windowFence[n] != 0) {
+                WddmCompleteSoftware(Device, windowFence[n], n);
+                WddmQueueReport(Wddm);
+            }
+        }
+    }
+    InterlockedIncrement(&Wddm->AdapterRestarts);
+    *WitnessOut = witness;
+    *WitnessEpochOut = witnessEpoch;
+    return recovered;
+}
+#endif
+
 static DXGKDDI_RESTARTFROMTIMEOUT Bc250WddmRestartFromTimeout;
 static NTSTATUS Bc250WddmRestartFromTimeout(_In_ const HANDLE hAdapter)
 {
     BC250_WDDM* wddm = WddmOf(hAdapter);
 
     (void)WddmFirstCalls(wddm, WddmDdiRestartFromTimeout);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && wddm != NULL && ((BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL && wddm->AdapterResetWindow) {
         BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-        UINT nodeCount = wddm->NodeCount < BC250_WDDM_NODE_COUNT_MAX
-            ? wddm->NodeCount : BC250_WDDM_NODE_COUNT_MAX;
-        BOOLEAN recovered = PhoenixWddmRestartFromTimeout(device);
-        BOOLEAN open[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
-        unsigned outcome[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
-        UINT windowFence[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
-        ULONG submits[BC250_WDDM_NODE_COUNT_MAX] = { 0 }, nonEmpty[BC250_WDDM_NODE_COUNT_MAX] = { 0 };
         BC250_START_HEALTH_RECOVERY witness = BC250_START_HEALTH_RECOVERY_STICKY;
         ULONGLONG witnessEpoch = 0;
-        UINT n;
-        KIRQL irql;
-
-        KeAcquireSpinLock(&wddm->Lock, &irql);
-        InterlockedExchange(&wddm->AdapterResetWindow, 0);
-        for (n = 0; n < nodeCount; n++) {
-            submits[n] = wddm->WindowSubmits[n];
-            nonEmpty[n] = wddm->WindowNonEmpty[n];
-            windowFence[n] = wddm->WindowFence[n];
-            outcome[n] = Bc250AdapterWindowOutcome(submits[n], nonEmpty[n]);
-            Bc250AdapterRestartNode(&wddm->Recovery[n]);
-            if (recovered && outcome[n] != BC250_ADAPTER_WINDOW_CLOSE) {
-                open[n] = TRUE;
-                wddm->WatchdogFaulted[n] = FALSE;
-                wddm->RefusalPending[n] = FALSE;
-                wddm->RejectedPending[n] = FALSE;
-            } else {
-                open[n] = FALSE;
-                wddm->WatchdogFaulted[n] = TRUE;
-            }
-        }
-        if (recovered && open[BC250_WDDM_NODE_3D]) {
-            witness = StartHealthRecovered(device, &witnessEpoch);
-        }
-        KeReleaseSpinLock(&wddm->Lock, irql);
-        if (recovered) {
-            for (n = 0; n < nodeCount; n++) {
-                if (open[n] && outcome[n] == BC250_ADAPTER_WINDOW_COMPLETE && windowFence[n] != 0) {
-                    WddmCompleteSoftware(device, windowFence[n], n);
-                    WddmQueueReport(wddm);
-                }
-            }
-        }
-        InterlockedIncrement(&wddm->AdapterRestarts);
-        if (!recovered) {
+        if (!WddmPhoenixRestartFromTimeout(device, wddm, &witness, &witnessEpoch)) {
             StartHealthClose(device);
             if (device->PhysicalDeviceObject != NULL)
                 IoInvalidateDeviceState(device->PhysicalDeviceObject);
             GuardLog("wddm: phoenix RestartFromTimeout kept adapter closed (Basic Display fallback requested)");
         } else {
+            (void)WddmTdrWriterBarrierRelease(device);
             GuardLog("wddm: phoenix RestartFromTimeout succeeded (witness %u epoch %llu)",
                      (UINT)witness, witnessEpoch);
         }
@@ -10691,7 +11579,7 @@ static NTSTATUS Bc250WddmQueryEngineStatus(_In_ const HANDLE hAdapter, _Inout_ D
         pQueryEngineStatus->EngineStatus.Responsive = !wddm->WatchdogFaulted[pQueryEngineStatus->NodeOrdinal];
         KeReleaseSpinLock(&wddm->Lock,irql);
     } else pQueryEngineStatus->EngineStatus.Responsive = 1;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && ((const BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL) {
         pQueryEngineStatus->EngineStatus.Responsive =
             (pQueryEngineStatus->EngineStatus.Responsive &&
@@ -10740,7 +11628,7 @@ static ULONG WddmResetAdmit(BC250_DEVICE* Device, BC250_WDDM* Wddm, UINT Node, K
     }
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
 void WddmPhoenixFailSubmission(_Inout_ BC250_DEVICE *Device, UINT FenceId, UINT Node)
 {
     if (Device == NULL) return;
@@ -10884,7 +11772,8 @@ BOOLEAN WddmPhoenixResetCommit(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, U
     wddm->RejectedPending[NodeOrdinal] = FALSE;
     wddm->CompletionPending[NodeOrdinal] = 0;
     wddm->CompletionRetries[NodeOrdinal] = 0;
-    if (NodeOrdinal != BC250_WDDM_NODE_COPY) WddmRing(wddm, NodeOrdinal)->DeferredValid = FALSE;
+    if (NodeOrdinal == BC250_WDDM_NODE_3D || NodeOrdinal == BC250_WDDM_NODE_COMPUTE)
+        WddmRing(wddm, NodeOrdinal)->DeferredValid = FALSE;
     wddm->PreemptionPending[NodeOrdinal] = 0;
     wddm->SubmittedFence[NodeOrdinal] = (LONG)aborted;
     Bc250HangResetEnd(&wddm->Recovery[NodeOrdinal], TRUE, aborted);
@@ -10917,6 +11806,24 @@ void WddmPhoenixResetAbort(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal)
     GfxRetireSignal(Device);
 }
 #endif
+static void WddmLogResetCommitRefused(unsigned Node, BOOLEAN Stopping, int ResetActive, ULONGLONG Cur, ULONGLONG Exp);
+static void WddmLogResetEngineRecovered(UINT NodeOrdinal, UINT HungFence, int AbortReported)
+{
+    if (AbortReported)
+        GuardLog("wddm: *** ResetEngine node %u: nothing on the ring, completed fence %u named as"
+                 " aborted, node reopened ***", NodeOrdinal, HungFence);
+    else
+        GuardLog("wddm: *** ResetEngine node %u: SOFT RECOVERED, aborted fence %u, node reopened ***",
+                 NodeOrdinal, HungFence);
+}
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static NTSTATUS WddmPhoenixResetEngine(_Inout_ BC250_DEVICE* Device, _Inout_ DXGKARG_RESETENGINE* ResetEngine)
+{
+    if (!PhoenixKmdIsLiveWddm(Device)) return STATUS_NOT_SUPPORTED;
+    return PhoenixWddmResetEngine(Device, ResetEngine);
+}
+#endif
 
 static DXGKDDI_RESETENGINE Bc250WddmResetEngine;
 static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_RESETENGINE* pResetEngine)
@@ -10925,11 +11832,8 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
     BC250_WDDM* wddm = WddmOf(hAdapter);
     (void)WddmFirstCalls(wddm, WddmDdiResetEngine);
     if (device == NULL || pResetEngine == NULL) return STATUS_INVALID_PARAMETER;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (device != NULL && device->PhoenixKmd != NULL) {
-        if (!PhoenixKmdIsLiveWddm(device)) return STATUS_NOT_SUPPORTED;
-        return PhoenixWddmResetEngine(device, pResetEngine);
-    }
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (device->PhoenixKmd != NULL) return WddmPhoenixResetEngine(device, pResetEngine);
 #endif
 
     // M15.12 stage 1 (docs/archive/design/hang-recovery.md), behind HangRecoveryMode, for the two IB nodes: node 0 (3D)
@@ -11063,12 +11967,12 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
             if (wddm->Stopping || !wddm->Recovery[node].ResetActive ||
                 wddm->Recovery[node].Epoch != epoch ||
                 !(node == BC250_WDDM_NODE_COMPUTE ? GfxComputeReopenAfterAbort(device) : GfxReopenAfterAbort(device))) {
+                BOOLEAN stop = wddm->Stopping; int active = wddm->Recovery[node].ResetActive; ULONGLONG cur = wddm->Recovery[node].Epoch;
                 Bc250HangResetEnd(&wddm->Recovery[node], FALSE, 0);
                 KeReleaseSpinLock(&wddm->Lock, irql);
-                // The empty-queue path has not written PENDING (which counts an
-                // attempt); retain its refusal class so the counters stay balanced.
                 verdict = abortReported ? BC250_HANG_VERDICT_NOTHING_ON_RING : BC250_HANG_VERDICT_NOT_DRAINED;
                 GuardRecordHangRecovery(verdict, seq, hungFence, kills, micros, FALSE);
+                WddmLogResetCommitRefused(node, stop, active, cur, epoch);
                 goto refuseReset;
             }
             // Drop the hung job (and anything queued behind it on this node) so no stale entry double-reports;
@@ -11126,12 +12030,7 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
             pResetEngine->LastAbortedFenceId = hungFence;
             // Two lines, not one: the log ring's line is 159 characters and the worst-case width gate
             // (tools/quality/guardlog_width.py, BD-070) counts every %lu at ten.
-            if (abortReported)
-                GuardLog("wddm: *** ResetEngine node %u: nothing on the ring, completed fence %u named as"
-                         " aborted, node reopened ***", pResetEngine->NodeOrdinal, hungFence);
-            else
-                GuardLog("wddm: *** ResetEngine node %u: SOFT RECOVERED, aborted fence %u, node reopened ***",
-                         pResetEngine->NodeOrdinal, hungFence);
+            WddmLogResetEngineRecovered(pResetEngine->NodeOrdinal, hungFence, abortReported);
             GuardLog("wddm: soft recovery: verdict %lu seq %lu vmid %lu, %lu kill(s) in %lu us", verdict, seq, vmid,
                      kills, micros);
             // BD-120. Which of the three the witness did, and the epoch a health reader now sees. The middle one
@@ -11228,7 +12127,7 @@ static VOID Bc250WddmSetStablePowerState(_In_ const HANDLE hAdapter, _In_ const 
 {
     if (WddmFirstCalls(WddmOf(hAdapter), WddmDdiSetStablePowerState))
         GuardLog("wddm: SetStablePowerState enabled %u (the DPM governor pins the floor)", pArgs->Enabled ? 1u : 0u);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (hAdapter != NULL && ((const BC250_DEVICE*)hAdapter)->PhoenixKmd != NULL) {
         PhoenixKmdSetStablePowerState((BC250_DEVICE*)hAdapter, pArgs->Enabled ? TRUE : FALSE);
         return;
@@ -11268,12 +12167,16 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
     UNREFERENCED_PARAMETER(EngineOrdinal);
     // ADR 0008 stage D: node 1 accepted once wddm->NodeCount says it exists (design note section 6).
     if (NodeOrdinal != BC250_WDDM_NODE_3D && !(NodeOrdinal == BC250_WDDM_NODE_COPY && nodeCount > BC250_WDDM_NODE_COPY) &&
-        !(NodeOrdinal == BC250_WDDM_NODE_COMPUTE && nodeCount > BC250_WDDM_NODE_COMPUTE))
+        !(NodeOrdinal == BC250_WDDM_NODE_COMPUTE && nodeCount > BC250_WDDM_NODE_COMPUTE)
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        && !WddmIsVcnNodeEnabled(NodeOrdinal, nodeCount)
+#endif
+       )
         return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(pClockCalibration, sizeof(*pClockCalibration));
     {
         BOOLEAN canReadTsc = (device != NULL && device->Mmio != NULL && device->ClockTsc.MmioValid != 0);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
         if (!canReadTsc && device != NULL && PhoenixKmdIsLiveWddm(device) && device->ClockTsc.MmioValid != 0)
             canReadTsc = TRUE;
 #endif
@@ -11405,6 +12308,19 @@ static void WddmEndBlitSource(_Inout_ BC250_DEVICE* Device, _In_ const UCHAR* Ma
     UNREFERENCED_PARAMETER(Map);
     UNREFERENCED_PARAMETER(Probed);
 #endif
+}
+
+static BOOLEAN WddmAddressMatchesSource0(_In_ const BC250_DEVICE* Device, _In_ const BC250_WDDM* Wddm,
+                                         _In_ ULONGLONG Physical)
+{
+    const BC250_SOURCE_SCANOUT* source = WddmSource((BC250_WDDM*)Wddm, 0u);
+    ULONGLONG primaryPhysical = 0;
+
+    return (BOOLEAN)(source != NULL && DcnTranslateCardAddress((ULONGLONG)source->PrimaryAddress.QuadPart,
+                                                               Device->VramMcBase,
+                                                               (ULONGLONG)Device->VramPhysical.QuadPart,
+                                                               Device->VramLength, &primaryPhysical) &&
+                     primaryPhysical == Physical);
 }
 
 static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXGKARG_PRESENT* Present)
@@ -11563,7 +12479,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
     if (raw[8] != 0)
     {
         BC250_WDDM_OBJECT* destination = WddmIndexedObject(wddm, (HANDLE)(ULONG_PTR)raw[8], BC250_WDDM_MAGIC_OPENED);
-        ULONGLONG dstFirst = 0, dstLast = 0, primaryPhysical = 0;
+        ULONGLONG dstFirst = 0, dstLast = 0;
         const BC250_WDDM_ALLOCATION_PRIVATE* d = destination ? &destination->Allocation : NULL;
         if (d == NULL || d->Width == 0 || d->Height == 0 || d->Pitch < d->Width * 4ull ||
             d->Size < (ULONGLONG)d->Pitch * d->Height || d->Size > 0x10000000ull ||
@@ -11592,9 +12508,7 @@ static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXG
         dstLength = (SIZE_T)d->Size;
         dstPitch = d->Pitch; dstWidth = d->Width; dstHeight = d->Height;
         destinationRedFirst = WddmRedFirst(d->Format);
-        destinationPrimary = DcnTranslateCardAddress((ULONGLONG)wddm->PrimaryAddress.QuadPart,
-            device->VramMcBase, (ULONGLONG)device->VramPhysical.QuadPart,
-            device->VramLength, &primaryPhysical) && primaryPhysical == dstFirst;
+        destinationPrimary = WddmAddressMatchesSource0(device, wddm, dstFirst);
         toFlip = FALSE; // this mapping follows the requested destination, not the diagnostic flip fallback
         if (verbose) GuardLog("wddm: blit destination %ux%u pitch %u va 0x%llX physical 0x%llX %s",
             dstWidth, dstHeight, dstPitch, raw[9], dstFirst, destinationPrimary ? "primary" : "offscreen");
@@ -12951,6 +13865,12 @@ static NTSTATUS WddmSection(_In_ BC250_DEVICE* Device, _In_ PKSYNCHRONIZE_ROUTIN
     return NT_SUCCESS(status) && !returned ? STATUS_UNSUCCESSFUL : status;
 }
 
+NTSTATUS WddmRunSection(_Inout_ BC250_DEVICE* Device, _In_ PKSYNCHRONIZE_ROUTINE Routine, _In_ PVOID Context)
+{
+    if (Device == NULL || Routine == NULL) return STATUS_INVALID_PARAMETER;
+    return WddmSection(Device, Routine, Context);
+}
+
 // E5 (section 7.2, E5 steps 1 to 3), inside L: FAULTING, the blank request, and the notification handed to the DPC.
 // DxgkCbNotifyInterrupt is not made here: this may run inside dxgmms2's own DIRQL flip call, and the callback is not
 // documented as reentrant (d3dkmddi.md:2467-2481). The DPC that DxgkCbQueueDpc asks for makes it through WddmReport's
@@ -13018,7 +13938,7 @@ void WddmFlipFaultDpc(_Inout_ BC250_DEVICE* Device)
     data.DmaPageFaulted.FaultErrorCode.IsDeviceSpecificCode = 1;
     data.DmaPageFaulted.FaultErrorCode.DeviceSpecificCode = wddm->FaultCode;
     data.DmaPageFaulted.FaultedProcessHandle = NULL;
-    notified = WddmReport(Device, &data, FALSE);
+    notified = WddmReport(Device, &data, NULL, FALSE);
     InterlockedIncrement(notified ? &wddm->FaultNotified : &wddm->FaultNotifyFailed);
     for (reads = 1;; reads++)
     {
@@ -13040,18 +13960,23 @@ void WddmFlipFaultDpc(_Inout_ BC250_DEVICE* Device)
 typedef struct _BC250_WDDM_WRITER {
     BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
+    BC250_SOURCE_SCANOUT* Source;
     ULONG Kind;
     ULONG Generation;
+    ULONG WriterEpoch;
+    ULONG ClaimEpoch;
     BOOLEAN Invalidate;
     NTSTATUS Status;
     ULONG Answer;
     BOOLEAN Claimed;
     BOOLEAN Wrote;
+    BOOLEAN StaleEpoch;
     BC250_DCN_WRITER_BRIDGE Bridge;
 } BC250_WDDM_WRITER;
 
 // W-u (section 7.2), inside L: the record of a deposit that the flip transaction just made, in the next ring slot.
-static void WddmWuRecord(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args, ULONG Generation)
+static void WddmWuRecord(_Inout_ BC250_WDDM* Wddm, _In_ const BC250_SOURCE_SCANOUT* Source,
+                         _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args, ULONG Generation)
 {
     const LONG record = InterlockedIncrement(&Wddm->WuRecordNext);
     BC250_WDDM_WU_RECORD* r = &Wddm->WuRecords[(ULONG)(record - 1) % BC250_WDDM_WU_RECORDS];
@@ -13061,9 +13986,10 @@ static void WddmWuRecord(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSO
     r->Code = BC250_FLIP_RECORD_WRITER_UNPROVEN;
     r->Request = (ULONGLONG)Args->PrimaryAddress.QuadPart;
     r->Flags = Args->Flags.Value;
+    r->SourceId = WddmSourceId(Wddm, Source);
     r->Generation = Generation;
-    r->Writer = Wddm->WriterKind;
-    r->Deposit = Wddm->DepositSequence;
+    r->Writer = Source->WriterKind;
+    r->Deposit = Source->DepositSequence;
     r->End = BC250_WU_OPEN;
     r->DepositQpc = KeQueryPerformanceCounter(NULL).QuadPart;
     r->ToEndUs = -1;
@@ -13071,22 +13997,29 @@ static void WddmWuRecord(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSO
 
 // W-u, inside L, at the writer's End: each open record of this writer gets its time to End and how it left the writer
 // (Bc250WuEnd). Answer and Result are End's own (Result only for BC250_WRITER_END_PROGRAM).
-static void WddmWuClose(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, ULONG Generation, ULONG Answer,
-                        ULONG Result)
+static void WddmWuClose(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                        _In_ const BC250_SOURCE_SCANOUT* Source, ULONG Generation, ULONG Answer, ULONG Result)
 {
     const LONGLONG now = KeQueryPerformanceCounter(NULL).QuadPart;
+    const ULONG sourceId = WddmSourceId(Wddm, Source);
     ULONG n;
 
     for (n = 0; n < BC250_WDDM_WU_RECORDS; n++)
     {
         BC250_WDDM_WU_RECORD* r = &Wddm->WuRecords[n];
         LONGLONG us = now - r->DepositQpc;
-        if (r->Record == 0 || r->End != BC250_WU_OPEN || r->Generation != Generation) continue;
+        if (r->Record == 0 || r->End != BC250_WU_OPEN || r->SourceId != sourceId || r->Generation != Generation) continue;
         us = Device->DcnQpcFrequency > 0 && us > 0 ? us * 1000000 / Device->DcnQpcFrequency : 0;
         r->ToEndUs = us > 0x7FFFFFFF ? 0x7FFFFFFF : (LONG)us;
-        r->End = Bc250WuEnd(r->Unblank ? 1u : 0u, r->Deposit == Wddm->DepositSequence ? 1u : 0u, Answer, Result);
+        r->End = Bc250WuEnd(r->Unblank ? 1u : 0u, r->Deposit == Source->DepositSequence ? 1u : 0u, Answer, Result);
         if (r->ToEndUs > Wddm->WuToEndMaxUs) Wddm->WuToEndMaxUs = r->ToEndUs;
     }
+}
+
+static void WddmWuCloseEpochRetiredLocked(_In_ const BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                          _In_ const BC250_SOURCE_SCANOUT* Source, ULONG Generation)
+{
+    WddmWuClose(Device, Wddm, Source, Generation, BC250_WRITER_END_NOTHING, BC250_FLIP_RESULT_REFUSED);
 }
 
 // The summary's copy of the W-u records, in one section (the records change only inside L). FALSE when the section
@@ -13207,51 +14140,78 @@ static BOOLEAN WddmWitnessCopy(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm,
 }
 #endif
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmWriterBeginLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     BC250_WDDM* wddm = w->Wddm;
-    const ULONG generation = (ULONG)wddm->PrimarySequence;
+    BC250_SOURCE_SCANOUT* source = w->Source;
+    ULONG generation;
+    WddmFlushPendingEpochLocked(w->Device);
+    generation = (ULONG)source->PrimarySequence;
     (void)WddmWriterRecoveryLocked(w->Device);
     w->Answer = Bc250WriterBegin(wddm->Faulting != 0 ? 1u : 0u, generation & 1u);
     if (w->Answer != BC250_WRITER_BEGIN_TAKE) return TRUE;
+    if (!Bc250WriterGateAdmits(&w->Device->DisplayLifecycle.WriterGate, w->Kind)) {
+        w->Status = STATUS_DEVICE_BUSY;
+        w->Answer = BC250_WRITER_BEGIN_REFUSED;
+        return TRUE;
+    }
     // Publish BUSY before programming. Keep the old application allocation
     // retained while EARLIEST catches up outside L, possibly at the next VSync.
     w->Generation = generation;
+    w->WriterEpoch = Bc250WriterGateEnsureEpoch(&w->Device->DisplayLifecycle.WriterGate);
+    w->ClaimEpoch = w->WriterEpoch;
     w->Claimed = TRUE;
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));
-    wddm->WriterActive = TRUE;
-    wddm->WriterReady = FALSE;
-    wddm->WriterResumed = FALSE;
-    wddm->WriterDeposit = FALSE;
-    wddm->WriterKind = w->Kind;
+    InterlockedExchange(&source->PrimarySequence, (LONG)(generation + 1u));
+    source->WriterActive = TRUE;
+    source->WriterReady = FALSE;
+    source->WriterResumed = FALSE;
+    source->WriterDeposit = FALSE;
+    source->WriterKind = w->Kind;
+    source->WriterEpoch = w->WriterEpoch;
     w->Status = w->Device->VidPnFlipEnabled ?
-        DcnWriterBridge(w->Device, &wddm->PrimarySequence, generation + 1u, &w->Wrote, &w->Bridge) : STATUS_SUCCESS;
+        DcnWriterBridge(w->Device, &source->PrimarySequence, generation + 1u, &w->Wrote, &w->Bridge) : STATUS_SUCCESS;
     if (w->Wrote) InterlockedIncrement(&wddm->WriterBridgePrograms);
     if (!NT_SUCCESS(w->Status)) {
         if (w->Wrote) {
             InterlockedIncrement(&wddm->WriterBridgeFailures);
             WddmFlipFault(w->Device, wddm, BC250_FLIP_FAULT_BRIDGE, BC250_WDDM_NODE_3D);
         } else {
-            wddm->WriterActive = FALSE;
-            InterlockedExchange(&wddm->PrimarySequence, (LONG)generation);
+            source->WriterActive = FALSE;
+            source->WriterEpoch = 0u;
+            InterlockedExchange(&source->PrimarySequence, (LONG)generation);
             w->Claimed = FALSE;
         }
         w->Answer = w->Wrote ? BC250_WRITER_BEGIN_FAULTING : BC250_WRITER_BEGIN_REFUSED;
         return TRUE;
     }
-    wddm->PrimaryNeedsRestore = TRUE;
+    source->PrimaryNeedsRestore = TRUE;
     return TRUE;
 }
 
-// Commit the PASSIVE retirement proof under L. A fault or changed owner during
-// the observation cannot grant the long operation, including allocation free.
+static BOOLEAN WddmWriterIsStaleLocked(_In_ const BC250_DEVICE* Device, ULONG ClaimEpoch)
+{
+    const BC250_WRITER_GATE* gate = &Device->DisplayLifecycle.WriterGate;
+    if ((WddmSyncUncertainBits(Device) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) != 0ul) return TRUE;
+    return (ClaimEpoch == 0ul || !Bc250WriterGateEpochMatches(gate, ClaimEpoch)) ? TRUE : FALSE;
+}
+
+// Commit the PASSIVE retirement proof under L. Check epoch FIRST so a stale writer from a prior epoch
+// never touches a new epoch's active writer (even if Generation was reused) and never triggers E5.
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmWriterRetiredLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     BC250_WDDM* wddm = w->Wddm;
+    BC250_SOURCE_SCANOUT* source = w->Source;
     (void)WddmWriterRecoveryLocked(w->Device);
-    if (!wddm->WriterActive || (ULONG)wddm->PrimarySequence != w->Generation + 1u) {
+    if (WddmWriterIsStaleLocked(w->Device, w->ClaimEpoch)) {
+        w->StaleEpoch = TRUE;
+        w->Answer = BC250_WRITER_END_NOTHING;
+        w->Status = STATUS_INVALID_DEVICE_STATE;
+    } else if (!source->WriterActive || (ULONG)source->PrimarySequence != w->Generation + 1u ||
+               source->WriterEpoch != w->ClaimEpoch) {
         w->Status = STATUS_INVALID_DEVICE_STATE;
         WddmFlipFault(w->Device, wddm, BC250_FLIP_FAULT_SECTION, BC250_WDDM_NODE_3D);
     } else if (wddm->Faulting) {
@@ -13261,7 +14221,7 @@ static BOOLEAN WddmWriterRetiredLocked(_In_ PVOID Context)
         WddmFlipFault(w->Device, wddm, BC250_FLIP_FAULT_BRIDGE, BC250_WDDM_NODE_3D);
     } else {
         if (w->Device->VidPnFlipEnabled) InterlockedIncrement(&wddm->WriterBridgeRetired);
-        wddm->WriterReady = TRUE;
+        source->WriterReady = TRUE;
     }
     return TRUE;
 }
@@ -13291,7 +14251,7 @@ static LONGLONG WddmExclusiveElapsedUs(LONGLONG StartQpc, LONGLONG Frequency)
     return (LONGLONG)((delta * 1000000ull) / (ULONGLONG)Frequency);
 }
 
-// BD-195: where WddmPrimaryExclusiveBegin answered FALSE. 31v2's refused LINK_DISABLE (a bridge admission without a
+// BD-195: where WddmPrimaryExclusiveBeginClaim answered FALSE. 31v2's refused LINK_DISABLE (a bridge admission without a
 // write) left no counter and no line, only the caller's BUSY.
 #define BC250_WRITER_REFUSED_IRQL 0u        // above PASSIVE_LEVEL (also WriterHigh)
 #define BC250_WRITER_REFUSED_SECTION 1u     // a section failed (also WriterSyncFailed, or recovery when claimed)
@@ -13314,81 +14274,124 @@ static void WddmWriterRefused(_Inout_ BC250_WDDM* Wddm, _In_ const BC250_WDDM_WR
     GuardLog("wddm: writer kind %lu refused at %s answer %lu status %08lX wrote %u",
              W->Kind, WddmWriterRefusedSite(Site), W->Answer, (ULONG)Status, W->Wrote);
     GuardLog("wddm: writer refused sequence %ld holder %lu faulting %ld changed %ld post-valid %ld pitch %lu",
-             Wddm->PrimarySequence, Wddm->WriterKind, Wddm->Faulting, W->Device->RuntimeDisplayChanged,
+             W->Source != NULL ? W->Source->PrimarySequence : 0,
+             W->Source != NULL ? W->Source->WriterKind : 0u, Wddm->Faulting, W->Device->RuntimeDisplayChanged,
              W->Device->RuntimePostValid, W->Device->RuntimePost.Pitch);
 }
 
-BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out_ ULONG* Generation)
+static BOOLEAN WddmWriterBeginSetup(_Out_ BC250_WDDM_WRITER* W, _Inout_ BC250_DEVICE* Device,
+                                    _Inout_ BC250_WDDM* Wddm, ULONG SourceId, ULONG Kind,
+                                    _Inout_ BOOLEAN* Untouched)
+{
+    RtlZeroMemory(W, sizeof(*W));
+    W->Device = Device;
+    W->Wddm = Wddm;
+    W->Source = WddmWriterSource(Wddm, SourceId);
+    W->Kind = Kind;
+    if (W->Source == NULL) {
+        WddmWriterRefused(Wddm, W, BC250_WRITER_REFUSED_SECTION, STATUS_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        InterlockedIncrement(&Wddm->WriterHigh);
+        *Untouched = TRUE;
+        WddmWriterRefused(Wddm, W, BC250_WRITER_REFUSED_IRQL, STATUS_INVALID_DEVICE_STATE);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOLEAN WddmWriterTryClaim(_Inout_ BC250_WDDM_WRITER* W)
+{
+    BC250_DEVICE* Device = W->Device;
+    BC250_WDDM* wddm = W->Wddm;
+    NTSTATUS status;
+
+    W->Answer = 0;
+    W->Claimed = FALSE;
+    W->Wrote = FALSE;
+    W->Status = STATUS_SUCCESS;
+    status = WddmSection(Device, WddmWriterBeginLocked, W);
+    if (NT_SUCCESS(status)) return TRUE;
+    // Without a claim or write, a failed section needs no recovery.
+    if (W->Claimed) WddmWriterSectionFailure(Device, wddm, status);
+    else InterlockedIncrement(&wddm->WriterSyncFailed);
+    WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_SECTION, status);
+    return FALSE;
+}
+
+_Success_(return)
+static BOOLEAN WddmWriterFinishClaim(_Inout_ BC250_WDDM_WRITER* W, _Inout_ BC250_WRITER_CLAIM* Claim)
+{
+    BC250_DEVICE* Device = W->Device;
+    BC250_WDDM* wddm = W->Wddm;
+    NTSTATUS status;
+    if (Device->VidPnFlipEnabled)
+        W->Status = DcnWriterBridgeRetire(Device, &W->Source->PrimarySequence, W->Generation + 1u, &W->Bridge);
+    status = WddmSection(Device, WddmWriterRetiredLocked, W);
+    if (!NT_SUCCESS(status)) {
+        WddmWriterSectionFailure(Device, wddm, status);
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_SECTION, status);
+        return FALSE;
+    }
+    if (!NT_SUCCESS(W->Status)) {
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_RETIRE, W->Status);
+        return FALSE;
+    }
+    // BD-195: the lab line that says a link writer went on without a bridge write (DcnWriterBridge). Link
+    // writers are rare (a plug, a commit, a power transition), so every one is logged.
+    if (W->Bridge.NoApplicationSource)
+        GuardLog("wddm: writer kind %lu bridge without a write: link changed, no runtime mode applied",
+                 W->Kind);
+    Claim->Generation = W->Generation;
+    Claim->Epoch = W->WriterEpoch;
+    return TRUE;
+}
+
+static BOOLEAN WddmWriterRejectClaim(_In_ const BC250_WDDM_WRITER* W, _Out_ BOOLEAN* Untouched)
+{
+    BC250_WDDM* wddm = W->Wddm;
+    // A fault can follow a bridge write. Only a clean refusal preserves the picture.
+    *Untouched = (BOOLEAN)(W->Answer == BC250_WRITER_BEGIN_REFUSED && !W->Wrote);
+    if (W->Answer == BC250_WRITER_BEGIN_REFUSED) {
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_BRIDGE, W->Status);
+        return FALSE;
+    }
+    if (W->Answer == BC250_WRITER_BEGIN_FAULTING) {
+        InterlockedIncrement(&wddm->WriterFaulting);
+        // An existing fault refused entry before the bridge supplied a status.
+        WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_FAULTING,
+                          NT_SUCCESS(W->Status) ? STATUS_DEVICE_HARDWARE_ERROR : W->Status);
+        return FALSE;
+    }
+    WddmWriterRefused(wddm, W, BC250_WRITER_REFUSED_SECTION, STATUS_INVALID_DEVICE_STATE);
+    return FALSE;
+}
+
+BOOLEAN WddmPrimaryExclusiveBeginClaim(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Kind,
+                                       _Out_ BC250_WRITER_CLAIM* Claim, _Out_opt_ BOOLEAN* Untouched)
 {
     BC250_WDDM* wddm = WddmOf(Device);
     BC250_WDDM_WRITER w;
-    NTSTATUS status;
     LARGE_INTEGER startQpc;
     ULONG fastTries = 0;
     ULONG delayTries = 0;
+    BOOLEAN localUntouched = FALSE;
+    BOOLEAN* untouchedOut = (Untouched != NULL) ? Untouched : &localUntouched;
 
-    *Generation = 0;
+    *untouchedOut = FALSE;
+    if (Claim == NULL) return FALSE;
+    RtlZeroMemory(Claim, sizeof(*Claim));
+    Claim->SourceId = SourceId;
     if (wddm == NULL) return TRUE;
-    RtlZeroMemory(&w, sizeof(w));
-    w.Device = Device;
-    w.Wddm = wddm;
-    w.Kind = Kind;
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
-        InterlockedIncrement(&wddm->WriterHigh);
-        WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_IRQL, STATUS_INVALID_DEVICE_STATE);
-        return FALSE;
-    }
+    if (!WddmWriterBeginSetup(&w, Device, wddm, SourceId, Kind, untouchedOut)) return FALSE;
     const LONGLONG qpcFrequency = Device->DcnQpcFrequency;
     startQpc.QuadPart = 0;
     for (;;)
     {
-        w.Answer = 0;
-        w.Claimed = FALSE;
-        w.Wrote = FALSE;
-        w.Status = STATUS_SUCCESS;
-        status = WddmSection(Device, WddmWriterBeginLocked, &w);
-        if (!NT_SUCCESS(status))
-        {
-            // No acquired owner and no write: ordinary BEGIN_REFUSED, no E5.
-            if (w.Claimed) WddmWriterSectionFailure(Device, wddm, status);
-            else InterlockedIncrement(&wddm->WriterSyncFailed);
-            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_SECTION, status);
-            return FALSE;
-        }
-        if (w.Answer == BC250_WRITER_BEGIN_TAKE) {
-            if (Device->VidPnFlipEnabled)
-                w.Status = DcnWriterBridgeRetire(Device, &wddm->PrimarySequence, w.Generation + 1u, &w.Bridge);
-            status = WddmSection(Device, WddmWriterRetiredLocked, &w);
-            if (!NT_SUCCESS(status)) {
-                WddmWriterSectionFailure(Device, wddm, status);
-                WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_SECTION, status);
-                return FALSE;
-            }
-            if (!NT_SUCCESS(w.Status)) {
-                WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETIRE, w.Status);
-                return FALSE;
-            }
-            // BD-195: the lab line that says a link writer went on without a bridge write (DcnWriterBridge). Link
-            // writers are rare (a plug, a commit, a power transition), so every one is logged.
-            if (w.Bridge.NoApplicationSource)
-                GuardLog("wddm: writer kind %lu bridge without a write: link changed, no runtime mode applied",
-                         w.Kind);
-            *Generation = w.Generation;
-            return TRUE;
-        }
-        if (w.Answer == BC250_WRITER_BEGIN_REFUSED) {
-            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_BRIDGE, w.Status);
-            return FALSE;
-        }
-        if (w.Answer == BC250_WRITER_BEGIN_FAULTING) {
-            InterlockedIncrement(&wddm->WriterFaulting);
-            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_FAULTING, w.Status);
-            return FALSE;
-        }
-        if (w.Answer != BC250_WRITER_BEGIN_RETRY) {
-            WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_SECTION, STATUS_INVALID_DEVICE_STATE);
-            return FALSE;
-        }
+        if (!WddmWriterTryClaim(&w)) return FALSE;
+        if (w.Answer == BC250_WRITER_BEGIN_TAKE) return WddmWriterFinishClaim(&w, Claim);
+        if (w.Answer != BC250_WRITER_BEGIN_RETRY) return WddmWriterRejectClaim(&w, untouchedOut);
         if (fastTries < BC250_WDDM_EXCLUSIVE_FAST_TRIES) {
             if (fastTries == 0 && qpcFrequency > 0) startQpc = KeQueryPerformanceCounter(NULL);
             fastTries++;
@@ -13407,31 +14410,47 @@ BOOLEAN WddmPrimaryExclusiveBegin(_Inout_ BC250_DEVICE* Device, ULONG Kind, _Out
             (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
         }
     }
+    *untouchedOut = TRUE;
     WddmWriterRefused(wddm, &w, BC250_WRITER_REFUSED_RETRY, STATUS_DEVICE_BUSY);
     return FALSE;
 }
 
-// Only driver-owned bridge storage may escape L during a writer. Resume
-// grants that operation, never an application address or a stale Desired copy.
+// Only driver-owned bridge storage may escape L during a writer. Resume requires a live
+// claim token carrying a non-zero matching epoch and generation; tokenless calls are rejected.
 static BOOLEAN WddmWriterResumeLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
+    BC250_SOURCE_SCANOUT* source = w->Source;
     (void)WddmWriterRecoveryLocked(w->Device);
+    if (WddmWriterIsStaleLocked(w->Device, w->ClaimEpoch)) {
+        w->StaleEpoch = TRUE;
+        w->Status = STATUS_INVALID_DEVICE_STATE;
+        return TRUE;
+    }
     w->Status = w->Wddm->Faulting ? STATUS_DEVICE_HARDWARE_ERROR :
-        (w->Wddm->WriterActive && w->Wddm->WriterReady ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
-    if (NT_SUCCESS(w->Status)) w->Wddm->WriterResumed = TRUE;
+        (source->WriterActive && source->WriterReady &&
+         (ULONG)source->PrimarySequence == w->Generation + 1u &&
+         source->WriterEpoch == w->ClaimEpoch
+         ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
+    if (NT_SUCCESS(w->Status)) source->WriterResumed = TRUE;
     return TRUE;
 }
 
-NTSTATUS WddmWriterResume(_Inout_ BC250_DEVICE* Device)
+NTSTATUS WddmWriterResumeClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim)
 {
     BC250_WDDM* wddm = WddmOf(Device);
     BC250_WDDM_WRITER w;
     NTSTATUS status;
+    if (Claim == NULL) return STATUS_INVALID_PARAMETER;
     if (wddm == NULL) return STATUS_SUCCESS;
+    if (Claim->Epoch == 0ul) return STATUS_INVALID_DEVICE_STATE;
     RtlZeroMemory(&w, sizeof(w));
     w.Device = Device;
     w.Wddm = wddm;
+    w.Source = WddmWriterSource(wddm, Claim->SourceId);
+    if (w.Source == NULL) return STATUS_INVALID_PARAMETER;
+    w.Generation = Claim->Generation;
+    w.ClaimEpoch = Claim->Epoch;
     status = WddmSection(Device, WddmWriterResumeLocked, &w);
     if (!NT_SUCCESS(status)) {
         WddmWriterSectionFailure(Device, wddm, status);
@@ -13445,39 +14464,121 @@ static BOOLEAN WddmLatchProbeCheckLocked(_In_ PVOID Context)
 {
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     BC250_WDDM* d = w->Wddm;
+    BC250_SOURCE_SCANOUT* source = w->Source;
     (void)WddmWriterRecoveryLocked(w->Device);
     w->Status = STATUS_INVALID_DEVICE_STATE;
-    if (!d->WriterActive || d->WriterKind != BC250_WRITER_LATCH_PROBE ||
-        (ULONG)d->PrimarySequence != w->Generation + 1u) return TRUE;
+    if (WddmWriterIsStaleLocked(w->Device, w->ClaimEpoch) || source->WriterEpoch != w->ClaimEpoch)
+        return TRUE;
+    if (!source->WriterActive || source->WriterKind != BC250_WRITER_LATCH_PROBE ||
+        (ULONG)source->PrimarySequence != w->Generation + 1u) return TRUE;
     if (w->Invalidate) WddmFlipFault(w->Device,d,BC250_FLIP_FAULT_SECTION,BC250_WDDM_NODE_3D);
-    if (!d->WriterReady || !d->WriterResumed) return TRUE;
+    if (!source->WriterReady || !source->WriterResumed) return TRUE;
     w->Status = d->Faulting ? STATUS_DEVICE_HARDWARE_ERROR : STATUS_SUCCESS;
     return TRUE;
 }
 
-NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, ULONG Generation, BOOLEAN Fail)
+NTSTATUS WddmLatchProbeCheck(BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim, BOOLEAN Fail)
 {
     BC250_WDDM_WRITER w;
     NTSTATUS status;
+    if (Claim == NULL) return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(&w,sizeof(w));
-    w.Device=Device;w.Wddm=WddmOf(Device);w.Generation=Generation;w.Invalidate=Fail;
+    w.Device=Device;w.Wddm=WddmOf(Device);
     if (!w.Wddm || KeGetCurrentIrql()!=PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    w.Source=WddmWriterSource(w.Wddm,Claim->SourceId);
+    if (!w.Source) return STATUS_INVALID_PARAMETER;
+    w.Generation=Claim->Generation;w.ClaimEpoch=Claim->Epoch;w.Invalidate=Fail;
     status=WddmSection(Device,WddmLatchProbeCheckLocked,&w);
     if (!NT_SUCCESS(status)) { WddmWriterSectionFailure(Device,w.Wddm,status);return status; }
     return w.Status;
 }
 #endif
 
+// The pending teardown record (PendingScanoutObject and PendingScanoutAddress) belongs to these three functions
+// and to nothing else. Its life has exactly three events:
+//   Take     a flip was accepted while no route of the source ran, so the plane did not receive that surface and
+//            only a later restore will program it. ScanoutObject is not touched: stopping a route writes no
+//            register, so the plane still reads the surface of the last programmed flip and still needs its own
+//            record (WddmAllocationScanned matches either record, so a destroy of either is found).
+//   Promote  a restore programmed the pending address, so the plane reads that surface from now on.
+//   Drop     the pending restore died, whatever killed it. A record that outlives its restore is worse than no
+//            record, because the next Promote would install it over the record of the surface the plane has.
+// Every caller is one of those three events. Before you write the pair anywhere else, say which event it is.
+static void WddmPendingScanoutDrop(_Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    Source->PendingScanoutAddress = 0ULL;
+    InterlockedExchange64(&Source->PendingScanoutObject, 0);
+}
+
+static void WddmPendingScanoutTake(_Inout_ BC250_SOURCE_SCANOUT* Source, ULONGLONG Serial, ULONGLONG Address)
+{
+    Source->PendingScanoutAddress = Address;
+    InterlockedExchange64(&Source->PendingScanoutObject, (LONG64)Serial);
+}
+
+// Promote only for the address the record was taken for. A deposit, a software flip or an inherited flip can
+// replace what the plane shows while a pending record still stands; promoting then would name the wrong object
+// and hide the one the plane really has. The restore has happened either way, so the record goes.
+static void WddmPendingScanoutPromote(_Inout_ BC250_SOURCE_SCANOUT* Source, ULONGLONG Address)
+{
+    const LONG64 pending = InterlockedCompareExchange64(&Source->PendingScanoutObject, 0, 0);
+
+    if (pending != 0 && Address != 0ULL && Source->PendingScanoutAddress == Address)
+        InterlockedExchange64(&Source->ScanoutObject, pending);
+    WddmPendingScanoutDrop(Source);
+}
+
 // The fields DestroyAllocation and an invalidating End reset when the plane goes back to the firmware surface, the
 // plane format included (M15.14): the firmware surface is ARGB8888 (DcnFlipToFirmwareSurface).
-static void WddmPrimaryInvalidate(_Inout_ BC250_WDDM* Wddm)
+static void WddmPrimaryInvalidate(_Inout_ BC250_SOURCE_SCANOUT* Source)
 {
-    Wddm->PrimaryNeedsRestore = TRUE;
-    InterlockedExchange64(&Wddm->PrimaryAddress.QuadPart, 0);
-    Wddm->PrimaryPitch = 0;
-    Wddm->PrimaryPlaneFormat = 0;
-    InterlockedExchange64(&Wddm->ScanoutObject, 0);
-    Bc250Mpo3Invalidate(&Wddm->Mpo3);
+    Source->PrimaryNeedsRestore = TRUE;
+    InterlockedExchange64(&Source->PrimaryAddress.QuadPart, 0);
+    Source->PreviousPrimaryAddress.QuadPart = 0;
+    Source->PrimaryPitch = 0;
+    Source->PrimaryPlaneFormat = 0;
+    Source->StoppedRouteEpoch = 0u;
+    InterlockedExchange64(&Source->ScanoutObject, 0);
+    // Drop: this takes the plane back to the firmware surface, so no restore of the pending address is left.
+    WddmPendingScanoutDrop(Source);
+    Bc250Mpo3Invalidate(&Source->Mpo3);
+}
+
+// The plane never shows the flip that PrimaryAddress names, but the OS still waits for its report (BD-407). The debt
+// moves to RetireOwed with the address of its present, which the software vblank reports. Only the D3 flush ends a debt
+// without a report (docs/design/vidpn-flip.md section 7.2).
+static void WddmFlipDebtRetireLocked(_Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    if (Source->DesiredOwed) {
+        Source->RetireOwed = TRUE;
+        Source->RetireAddress = Source->PrimaryAddress;
+    }
+    Source->DesiredOwed = FALSE;
+}
+
+// The surface that PrimaryAddress names is gone for this source, and no route fetches it: no restore may program it.
+// An owed flip keeps its report. StoppedRouteEpoch and a pending PresentId stay, because the report of a
+// stopped route needs them. The record of the surface that the plane reads is not touched.
+static void WddmPrimaryDropLocked(_Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    WddmFlipDebtRetireLocked(Source);
+    // Drop: the address that a pending restore would have programmed goes away here.
+    WddmPendingScanoutDrop(Source);
+    InterlockedExchange64(&Source->PrimaryAddress.QuadPart, 0);
+    Source->PrimaryNeedsRestore = TRUE;
+}
+
+static BOOLEAN WddmOtgHasStoppedBoundLocked(_In_ const BC250_DEVICE* Device, ULONG SourceId)
+{
+    return (Bc250OtgRunningCloneCount(Device->Otg, SourceId) <
+            Bc250OtgBoundCloneCount(Device->Otg, SourceId)) ? TRUE : FALSE;
+}
+
+static void WddmOtgPreserveRestoreIfStoppedLocked(_In_ const BC250_DEVICE* Device, ULONG SourceId,
+                                                  _Inout_ BC250_SOURCE_SCANOUT* Source)
+{
+    if (WddmOtgHasStoppedBoundLocked(Device, SourceId))
+        Source->PrimaryNeedsRestore = TRUE;
 }
 
 // End chooses the latest Desired while holding L. The long writer used only
@@ -13489,13 +14590,21 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
     BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
     BC250_DEVICE* device = w->Device;
     BC250_WDDM* wddm = w->Wddm;
+    BC250_SOURCE_SCANOUT* source = w->Source;
     BOOLEAN programmed = FALSE;
-    const BOOLEAN owes = wddm->WriterDeposit || wddm->DesiredOwed;
-    const BOOLEAN restore = !w->Invalidate && wddm->PrimaryAddress.QuadPart != 0 && wddm->PrimaryPitch != 0;
+    const BOOLEAN owes = source->WriterDeposit || source->DesiredOwed;
+    const BOOLEAN restore = !w->Invalidate && source->PrimaryAddress.QuadPart != 0 && source->PrimaryPitch != 0;
     ULONG result = BC250_FLIP_RESULT_REFUSED;
 
     w->Status = STATUS_SUCCESS;
-    if (!wddm->WriterActive || (ULONG)wddm->PrimarySequence != w->Generation + 1u) {
+    if (WddmWriterIsStaleLocked(device, w->ClaimEpoch)) {
+        w->StaleEpoch = TRUE;
+        w->Answer = BC250_WRITER_END_NOTHING;
+        w->Status = STATUS_INVALID_DEVICE_STATE;
+        return TRUE;
+    }
+    if (!source->WriterActive || (ULONG)source->PrimarySequence != w->Generation + 1u ||
+        source->WriterEpoch != w->ClaimEpoch) {
         w->Status = STATUS_INVALID_DEVICE_STATE;
         return TRUE;
     }
@@ -13508,24 +14617,27 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
         w->Status = STATUS_DEVICE_HARDWARE_ERROR;
     } else if (w->Answer == BC250_WRITER_END_PROGRAM) {
         BOOLEAN wrote = FALSE;
-        const NTSTATUS status = DcnFlipSourceAddress(device, (ULONGLONG)wddm->PrimaryAddress.QuadPart,
-            wddm->PrimaryPitch, wddm->PrimaryPlaneFormat, wddm->PrimaryBytes, FALSE, NULL, &wrote);
+        const ULONG srcId = (ULONG)(source - wddm->Source);
+        const BC250_FLIP_REQ flipReq = { (ULONGLONG)source->PrimaryAddress.QuadPart, source->PrimaryBytes,
+            NULL, source->PrimaryPitch, source->PrimaryPlaneFormat, FALSE };
+        const NTSTATUS status = DcnFlipSourceAddressForSource(device, srcId, &flipReq, NULL, &wrote);
         result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, 0u, 0u);
+        // Promote: a write gave the plane source->PrimaryAddress, which is the pending record's address when a stopped
+        // route deferred that flip. Without it the plane reads a surface whose only record is the pending one, and the
+        // destroy of that surface then frees it as one the plane never received. The write decides and not the status:
+        // after a failure the plane can have the surface too.
+        if (wrote) WddmPendingScanoutPromote(source, (ULONGLONG)source->PrimaryAddress.QuadPart);
         if (result == BC250_FLIP_RESULT_SUCCESS) {
             programmed = TRUE;
-            wddm->PrimaryNeedsRestore = FALSE;
-            InterlockedExchange(&wddm->PrimaryProgrammedSequence, (LONG)(w->Generation + 2u));
+            if (WddmDisplayReadyPictureAllowed(device)) source->PrimaryNeedsRestore = FALSE;
+            WddmOtgPreserveRestoreIfStoppedLocked(device, srcId, source);
+            InterlockedExchange(&source->PrimaryProgrammedSequence, (LONG)(w->Generation + 2u));
             InterlockedIncrement(&wddm->EndPrograms);
         } else if (result == BC250_FLIP_RESULT_REFUSED) {
-            // BD-407: nothing was written, so the plane cannot show the owed flip. The OS still waits for its
-            // report: the debt moves to RetireOwed, and the next vblank reports the address in software.
             InterlockedIncrement(&wddm->OwedInvalidated);
-            if (wddm->DesiredOwed) {
-                wddm->RetireOwed = TRUE;
-                wddm->RetireAddress = wddm->PrimaryAddress;
-            }
-            wddm->DesiredOwed = FALSE;
-            wddm->PrimaryNeedsRestore = TRUE;
+            WddmFlipDebtRetireLocked(source);
+            source->PreviousPrimaryAddress.QuadPart = 0;
+            source->PrimaryNeedsRestore = TRUE;
             w->Status = status;
         } else {
             WddmFlipFault(device, wddm, BC250_FLIP_FAULT_PROGRAM, BC250_WDDM_NODE_3D);
@@ -13533,59 +14645,670 @@ static BOOLEAN WddmWriterEndLocked(_In_ PVOID Context)
         }
     }
     if (wddm->Faulting) w->Status = STATUS_DEVICE_HARDWARE_ERROR;
-    if (w->Invalidate && !programmed && !(owes && !device->VidPnFlipEnabled)) WddmPrimaryInvalidate(wddm);
-    WddmWuClose(device, wddm, w->Generation + 1u, w->Answer, result);
-    wddm->WriterDeposit = FALSE;
-    wddm->WriterResumed = FALSE;
-    wddm->WriterActive = FALSE;
-    wddm->WriterReady = FALSE;
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(w->Generation + 2u));
+    if (w->Invalidate && !programmed && !(owes && !device->VidPnFlipEnabled)) WddmPrimaryInvalidate(source);
+    WddmWuClose(device, wddm, source, w->Generation + 1u, w->Answer, result);
+    source->WriterDeposit = FALSE;
+    source->WriterResumed = FALSE;
+    source->WriterActive = FALSE;
+    source->WriterReady = FALSE;
+    source->WriterEpoch = 0u;
+    InterlockedExchange(&source->PrimarySequence, (LONG)(w->Generation + 2u));
     return TRUE;
 }
 
-NTSTATUS WddmPrimaryExclusiveEnd(_Inout_ BC250_DEVICE* Device, ULONG Generation, BOOLEAN Invalidate)
+NTSTATUS WddmPrimaryExclusiveEndClaim(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WRITER_CLAIM* Claim,
+                                      BOOLEAN Invalidate)
 {
     BC250_WDDM* wddm = WddmOf(Device);
     BC250_WDDM_WRITER w;
     NTSTATUS status;
+    if (Claim == NULL) return STATUS_INVALID_PARAMETER;
     if (wddm == NULL) return STATUS_SUCCESS;
+    if (Claim->Epoch == 0ul) return STATUS_INVALID_DEVICE_STATE;
     RtlZeroMemory(&w, sizeof(w));
     w.Device = Device;
     w.Wddm = wddm;
-    w.Generation = Generation;
+    w.Source = WddmWriterSource(wddm, Claim->SourceId);
+    if (w.Source == NULL) return STATUS_INVALID_PARAMETER;
+    w.Generation = Claim->Generation;
+    w.ClaimEpoch = Claim->Epoch;
     w.Invalidate = Invalidate;
     status = WddmSection(Device, WddmWriterEndLocked, &w);
     if (!NT_SUCCESS(status)) {
         WddmWriterSectionFailure(Device, wddm, status);
         return status;
     }
-    if (w.Status == STATUS_INVALID_DEVICE_STATE) WddmWriterSectionFailure(Device, wddm, w.Status);
+    if (w.Status == STATUS_INVALID_DEVICE_STATE && !w.StaleEpoch) WddmWriterSectionFailure(Device, wddm, w.Status);
     return w.Status;
 }
 
-// At the start of D3 (pnp.c's Bc250SetPowerState), before the power writers: dxgmms2 flushed the flip queue
-// (VidSchFlushAdapter, VidSchFlushDevice, facts M904), so no next-VSync success is owed any more, and the D3 writers'
-// End must not program one into a pipe that is going down.
+typedef struct _BC250_WDDM_FLUSH_REQ {
+    BC250_DEVICE* Device;
+    BC250_WDDM* Wddm;
+    ULONG SourceMask;
+    BOOLEAN Claimed;
+} BC250_WDDM_FLUSH_REQ;
+
+// Adapter-wide flush for Stop/D3/TDR (SourceMask == 0xFFFFFFFFul) or per-source flush on last-route hot-unplug
+// (SourceMask == (1ul << SourceId)), always serialized inside L.
+_Function_class_(KSYNCHRONIZE_ROUTINE)
 static BOOLEAN WddmFlipFlushedLocked(_In_ PVOID Context)
 {
-    BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
-    w->Wddm->DesiredOwed = FALSE;
-    w->Wddm->RetireOwed = FALSE;
-    Bc250Mpo3Invalidate(&w->Wddm->Mpo3);
+    BC250_WDDM_FLUSH_REQ* w = (BC250_WDDM_FLUSH_REQ*)Context;
+    ULONG s, count = WddmActiveSources(w->Wddm);
+    w->Claimed = TRUE;
+    for (s = 0; s < count; s++) {
+        if ((w->SourceMask & (1ul << s)) == 0ul) continue;
+        w->Wddm->Source[s].DesiredOwed = FALSE;
+        w->Wddm->Source[s].RetireOwed = FALSE;
+        w->Wddm->Source[s].StoppedRouteEpoch = 0u;
+        w->Wddm->Source[s].PreviousPrimaryAddress.QuadPart = 0;
+        Bc250Mpo3Invalidate(&w->Wddm->Source[s].Mpo3);
+        Bc250OtgClearSourceLatches(w->Device->Otg, s);
+    }
+    if (w->SourceMask == 0xFFFFFFFFul) {
+        WddmResetSourceRestoreStateLocked(w->Wddm);
+        if (w->Device->DcnPlaneFormats) w->Device->DcnPlaneFormat = BC250_PLANE_FORMAT_NONE;
+        (void)InterlockedCompareExchange(&w->Device->CommitBlankPending, 1L, 2L);
+        WddmSyncUncertainClearBits(w->Device, BC250_SYNC_UNCERTAIN_BEFORE_CB | BC250_SYNC_UNCERTAIN_AFTER_CB);
+    }
     InterlockedIncrement(&w->Wddm->FlipFlushes);
     return TRUE;
 }
 
-void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device)
+NTSTATUS WddmFlipFlushedChecked(_Inout_ BC250_DEVICE* Device, ULONG SourceMask, _Out_opt_ BOOLEAN* CallbackRan)
 {
     BC250_WDDM* wddm = WddmOf(Device);
-    BC250_WDDM_WRITER w;
+    BC250_WDDM_FLUSH_REQ w;
+    NTSTATUS status;
 
-    if (wddm == NULL) return;
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (wddm == NULL) return STATUS_SUCCESS;
     RtlZeroMemory(&w, sizeof(w));
     w.Device = Device;
     w.Wddm = wddm;
-    if (!NT_SUCCESS(WddmSection(Device, WddmFlipFlushedLocked, &w))) InterlockedIncrement(&wddm->WriterSyncFailed);
+    w.SourceMask = SourceMask;
+    status = WddmSection(Device, WddmFlipFlushedLocked, &w);
+    if (CallbackRan != NULL) *CallbackRan = w.Claimed;
+    if (!NT_SUCCESS(status)) {
+        InterlockedIncrement(&wddm->WriterSyncFailed);
+        WddmSyncUncertainSet(Device,
+                             w.Claimed ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        return status;
+    }
+    return STATUS_SUCCESS;
+}
+
+void WddmFlipFlushed(_Inout_ BC250_DEVICE* Device)
+{
+    (void)WddmFlipFlushedChecked(Device, 0xFFFFFFFFul, NULL);
+}
+
+typedef struct _BC250_WDDM_OTG_DETACH {
+    BC250_DEVICE* Device;
+    BC250_WDDM* Wddm;
+    ULONG OtgMask;
+    ULONG RetiredSourceMask;
+    ULONG RetireReports;
+    BOOLEAN Ran;
+    BOOLEAN NeedDpc;
+} BC250_WDDM_OTG_DETACH;
+
+static BOOLEAN WddmDetachRetireNotifyLocked(_Inout_ BC250_DEVICE* Device,
+                                            _Inout_ BC250_WDDM* Wddm,
+                                            _Inout_ BC250_SOURCE_SCANOUT* Src,
+                                            ULONG SourceId,
+                                            D3DDDI_VIDEO_PRESENT_TARGET_ID DetachedTarget)
+{
+    D3DDDI_VIDEO_PRESENT_TARGET_ID targetId;
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA data;
+
+    // BD-407/BD-439: the caller established the debt, and the debt outlives CRTC_VSYNC being disabled. The owed
+    // flip is reported before its debt is cleared, exactly as WddmNotifyRoutine and WddmDcnVsync do, because no
+    // later step of a detach reports it and dxgmms2 may be draining the flip queue. A faulted or stopping
+    // device, a missing callback and a missing target still refuse: those have no report to give.
+    if (Device->Dxgk.DxgkCbNotifyInterrupt == NULL || Wddm->Faulting != 0 || Wddm->Stopping)
+        return FALSE;
+    targetId = DetachedTarget;
+    if (targetId == 0u || targetId == (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+        targetId = Src->LastTargetId;
+    if (targetId == 0u || targetId == (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+        targetId = (SourceId == 0u) ? Wddm->VSyncTargetId : (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu;
+    if (targetId == 0u || targetId == (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+        return FALSE;
+
+    RtlZeroMemory(&data, sizeof(data));
+    data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+    data.CrtcVsync.VidPnTargetId = targetId;
+    if (Src->RetireOwed && Src->RetireAddress.QuadPart != 0)
+        data.CrtcVsync.PhysicalAddress = Src->RetireAddress;
+    else if (Src->Mpo3.Active != 0u && Src->Mpo3.PendingValid != 0u)
+        data.CrtcVsync.PhysicalAddress.QuadPart = Src->Mpo3.PendingAddress;
+    else
+        data.CrtcVsync.PhysicalAddress = Src->PrimaryAddress;
+    data.CrtcVsync.PhysicalAdapterMask = 0;
+
+    if (InterlockedCompareExchange(&Wddm->VSyncEnabled, 0, 0) == 0)
+        InterlockedIncrement(&Wddm->VSyncOwedWhileDisabled);
+    if (!WddmMpo3Notify(Device, Src, &data))
+        WddmNotifyCall(Device, &data);
+    InterlockedExchange64(&Device->DcnVsyncNotifyTime, (LONG64)KeQueryInterruptTime());
+    InterlockedIncrement(&Wddm->OwedReported);
+    InterlockedIncrement(&Wddm->OwedRetired);
+    InterlockedIncrement(&Wddm->VSyncReports);
+    return TRUE;
+}
+
+static BOOLEAN WddmDetachOtgSourceLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, ULONG SourceId,
+                                         BOOLEAN DetachedRunning, D3DDDI_VIDEO_PRESENT_TARGET_ID DetachedTarget,
+                                         _Inout_ BC250_WDDM_OTG_DETACH* Req)
+{
+    BC250_SOURCE_SCANOUT* src = &Wddm->Source[SourceId];
+    ULONG boundAfter;
+    BOOLEAN hasOwed, hasDebt, retired = FALSE;
+
+    if (Bc250OtgRunningCloneCount(Device->Otg, SourceId) > 0u)
+    {
+        const D3DDDI_VIDEO_PRESENT_TARGET_ID surviving =
+            Bc250OtgRunningTargetForSource(Device->Otg, SourceId, 0u);
+        if (surviving != 0u && surviving != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+            src->LastTargetId = surviving;
+        return FALSE;
+    }
+    boundAfter = Bc250OtgBoundCloneCount(Device->Otg, SourceId);
+    hasOwed = (BOOLEAN)(src->DesiredOwed || src->RetireOwed || src->Mpo3.PendingValid != 0u);
+    hasDebt = (BOOLEAN)(hasOwed || src->StoppedRouteEpoch != 0u ||
+                        src->PreviousPrimaryAddress.QuadPart != 0 || src->Mpo3.CurrentValid != 0u);
+    if (DetachedRunning || (boundAfter == 0u && hasDebt))
+    {
+        if (DetachedTarget != 0u) src->LastTargetId = DetachedTarget;
+        if (hasOwed && WddmDetachRetireNotifyLocked(Device, Wddm, src, SourceId, DetachedTarget))
+        {
+            Req->NeedDpc = TRUE;
+            Req->RetireReports++;
+        }
+        src->DesiredOwed = FALSE;
+        src->RetireOwed = FALSE;
+        src->StoppedRouteEpoch = 0u;
+        src->PreviousPrimaryAddress.QuadPart = 0;
+        Bc250Mpo3Invalidate(&src->Mpo3);
+        Bc250OtgClearSourceLatches(Device->Otg, SourceId);
+        InterlockedIncrement(&Wddm->FlipFlushes);
+        retired = TRUE;
+    }
+    if (boundAfter == 0u)
+    {
+        InterlockedExchange64(&src->ScanoutObject, 0);
+        // Drop: the address this block clears is the one a pending restore would have programmed.
+        WddmPendingScanoutDrop(src);
+        src->PrimaryNeedsRestore = FALSE;
+        InterlockedExchange64(&src->PrimaryAddress.QuadPart, 0);
+        src->PrimaryPitch = 0u;
+        src->PrimaryBytes = 0ULL;
+        src->PrimaryPlaneFormat = 0u;
+    }
+    else if (!retired)
+    {
+        const D3DDDI_VIDEO_PRESENT_TARGET_ID surviving =
+            Bc250OtgBoundTargetForSource(Device->Otg, SourceId, 0u);
+        if (surviving != 0u && surviving != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu)
+            src->LastTargetId = surviving;
+    }
+    return retired;
+}
+
+/* Detach a mask of disconnected OTGs in one WddmSection against the active route set before shrinking counts:
+ * - Pass 1: unbind every OTG in OtgMask without clearing sibling clone LatchedGenToken entries.
+ * - Pass 2: for each affected source, preserve debt and surviving LatchedGenToken if any sibling OTG still
+ *   runs (updating LastTargetId to the surviving running target); otherwise retire the source once when its
+ *   last running OTG leaves (or when the last bound OTG leaves with outstanding debt), emitting one final
+ *   retiring notification under L if a flip was owed and clearing stale primary geometry on last-OTG detach. */
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmDetachOtgMaskLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_OTG_DETACH* req = (BC250_WDDM_OTG_DETACH*)Context;
+    BC250_DEVICE* device = req->Device;
+    BC250_WDDM* wddm = req->Wddm;
+    const ULONG count = WddmActiveSources(wddm);
+    ULONG k, s, affectedSources = 0ul, detachedRunningSources = 0ul, detachedTargetRunning = 0ul;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID detachedTarget[BC250_SCANOUT_SOURCES];
+
+    req->Ran = TRUE;
+    RtlZeroMemory(detachedTarget, sizeof(detachedTarget));
+    for (k = 0u; k < BC250_OTG_COUNT; k++)
+    {
+        BC250_OTG_VSYNC* otg;
+        BOOLEAN wasBound, wasRunning;
+        ULONG sourceId;
+        D3DDDI_VIDEO_PRESENT_TARGET_ID targetId;
+
+        if ((req->OtgMask & (1ul << k)) == 0ul) continue;
+        otg = &device->Otg[k];
+        wasBound = Bc250OtgIsBound(otg);
+        wasRunning = Bc250OtgIsRunning(otg);
+        sourceId = otg->SourceId;
+        targetId = otg->TargetId;
+        Bc250OtgUnbindOne(device->Otg, &device->OtgActiveMask, k);
+        if (!wasBound || sourceId >= count) continue;
+        affectedSources |= (1ul << sourceId);
+        if (wasRunning) detachedRunningSources |= (1ul << sourceId);
+        if (targetId != 0u && targetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu &&
+            (detachedTarget[sourceId] == 0u ||
+             (wasRunning && (detachedTargetRunning & (1ul << sourceId)) == 0ul)))
+        {
+            detachedTarget[sourceId] = targetId;
+            if (wasRunning) detachedTargetRunning |= (1ul << sourceId);
+        }
+    }
+    for (s = 0u; s < count; s++)
+    {
+        if ((affectedSources & (1ul << s)) == 0ul) continue;
+        if (WddmDetachOtgSourceLocked(device, wddm, s,
+                                      (BOOLEAN)((detachedRunningSources & (1ul << s)) != 0ul),
+                                      detachedTarget[s], req))
+            req->RetiredSourceMask |= (1ul << s);
+    }
+    return TRUE;
+}
+
+NTSTATUS WddmDetachOtgMaskChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgMask,
+                                  _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ ULONG* RetiredSourceMask)
+{
+    BC250_WDDM* wddm = WddmOf(Device);
+    BC250_WDDM_OTG_DETACH req;
+    const ULONG validOtgMask = Bc250DisplayLifecycleOtgBitLimit(BC250_OTG_COUNT);
+    NTSTATUS status;
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (RetiredSourceMask != NULL) *RetiredSourceMask = 0ul;
+    if (Device == NULL || OtgMask == 0ul || (OtgMask & ~validOtgMask) != 0ul) return STATUS_INVALID_PARAMETER;
+    if (wddm == NULL) return STATUS_SUCCESS;
+    RtlZeroMemory(&req, sizeof(req));
+    req.Device = Device;
+    req.Wddm = wddm;
+    req.OtgMask = OtgMask;
+    status = WddmSection(Device, WddmDetachOtgMaskLocked, &req);
+    if (CallbackRan != NULL) *CallbackRan = req.Ran;
+    if (RetiredSourceMask != NULL) *RetiredSourceMask = req.RetiredSourceMask;
+    if (req.NeedDpc) {
+        ULONG r;
+        for (r = 0u; r < req.RetireReports; r++)
+            WddmPairingReport(wddm, TRUE);
+        if (Device->Dxgk.DxgkCbQueueDpc != NULL)
+            Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
+    }
+    if (!NT_SUCCESS(status)) {
+        InterlockedIncrement(&wddm->WriterSyncFailed);
+        WddmSyncUncertainSet(Device,
+                             req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        return status;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS WddmDetachOtgChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                              _Out_opt_ BOOLEAN* CallbackRan, _Out_opt_ BOOLEAN* SourceRetired)
+{
+    ULONG retiredMask = 0ul;
+    NTSTATUS status;
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (SourceRetired != NULL) *SourceRetired = FALSE;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+    status = WddmDetachOtgMaskChecked(Device, 1ul << OtgIndex, CallbackRan, &retiredMask);
+    if (SourceRetired != NULL) *SourceRetired = (retiredMask != 0ul) ? TRUE : FALSE;
+    return status;
+}
+
+typedef struct _BC250_WDDM_OTG_RUN_REQ {
+    BC250_DEVICE* Device;
+    BC250_WDDM* Wddm;
+    ULONG OtgIndex;
+    ULONG SourceId;
+    PHYSICAL_ADDRESS PrimaryAddress;
+    ULONGLONG PrimaryBytes;
+    ULONG PrimaryPitch;
+    ULONG PrimaryPlaneFormat;
+    BC250_WRITER_CLAIM Claim;
+    NTSTATUS ProgramStatus;
+    BOOLEAN Running;
+    BOOLEAN ForceRestore;
+    BOOLEAN Ran;
+    BOOLEAN NeedDpc;
+    BOOLEAN NeedRestore;
+    BOOLEAN CommitOk;
+} BC250_WDDM_OTG_RUN_REQ;
+
+static void WddmOtgStopLocked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req,
+                              _Inout_ BC250_SOURCE_SCANOUT* Src,
+                              ULONG SrcId)
+{
+    if (Bc250OtgRunningCloneCount(Req->Device->Otg, SrcId) != 0u) return;
+    if (Req->ForceRestore && Src->PrimaryAddress.QuadPart != 0)
+        Src->PrimaryNeedsRestore = TRUE;
+    if (!Src->DesiredOwed && !Src->RetireOwed && Src->Mpo3.PendingValid == 0u) return;
+    if (Src->StoppedRouteEpoch == 0u)
+        Src->StoppedRouteEpoch = ((ULONG)Src->PrimarySequence | 1u);
+    Req->NeedDpc = TRUE;
+}
+
+// Wrote says that the write sequence reached the plane, which a failing status does not deny (dcn.c: from the
+// first register write on, a failure is not proof that nothing was written). The pending record follows the
+// plane, not the status, so the callers need both answers.
+static NTSTATUS WddmOtgProgramRestoreLocked(_Inout_ BC250_DEVICE* Device,
+                                            _In_ const BC250_WDDM_OTG_RUN_REQ* Req,
+                                            _In_ const BC250_SOURCE_SCANOUT* Src,
+                                            _Inout_ BC250_OTG_VSYNC* Otg,
+                                            _Out_ BOOLEAN* Wrote)
+{
+    const BC250_OTG_STATE prevState = Otg->State;
+    const BC250_FLIP_REQ flipReq = {
+        (ULONGLONG)Src->PrimaryAddress.QuadPart,
+        (Src->PrimaryBytes != 0ULL) ? Src->PrimaryBytes : Req->PrimaryBytes,
+        NULL,
+        (Src->PrimaryPitch != 0u) ? Src->PrimaryPitch : Req->PrimaryPitch,
+        (Src->PrimaryPlaneFormat != 0u) ? Src->PrimaryPlaneFormat : Req->PrimaryPlaneFormat,
+        FALSE
+    };
+    BOOLEAN wrote = FALSE;
+    NTSTATUS status;
+
+    *Wrote = FALSE;
+    /* Temporarily expose RUNNING inside L so hardware flip targets this resuming OTG;
+     * restore prevState immediately before Bc250OtgSetRunning commits the transition on success. */
+    Otg->State = BC250_OTG_RUNNING;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && Req->OtgIndex == 1u) {
+        status = PhoenixDcn314FlipPipe1Ex(Device, &flipReq, NULL, &wrote);
+    } else
+#endif
+    {
+        status = DcnFlipSourceAddressForSource(Device, Req->SourceId, &flipReq, NULL, &wrote);
+    }
+    Otg->State = prevState;
+    *Wrote = wrote;
+    return status;
+}
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+/* DCN 3.1.4 Pipe 1 restore runs directly inside L without WddmPrimaryExclusiveBeginClaim:
+ * the writer bridge targets HUBP0 (Pipe 0) and must never execute for OTG1-only transitions. */
+static void WddmOtgRestorePhoenixPipe1Locked(_Inout_ BC250_WDDM_OTG_RUN_REQ* Req,
+                                             _Inout_ BC250_SOURCE_SCANOUT* Src,
+                                             _Inout_ BC250_OTG_VSYNC* Otg,
+                                             ULONG SrcId)
+{
+    BC250_DEVICE* device = Req->Device;
+    BOOLEAN wrote = FALSE;
+
+    if (Req->Wddm->Faulting != 0) {
+        Req->ProgramStatus = STATUS_DEVICE_HARDWARE_ERROR;
+        return;
+    }
+    if (Src->WriterActive || ((ULONG)Src->PrimarySequence & 1u) != 0u) {
+        Req->ProgramStatus = STATUS_DEVICE_BUSY;
+        return;
+    }
+    Req->SourceId = SrcId;
+    Req->PrimaryAddress = Src->PrimaryAddress;
+    Req->PrimaryBytes = Src->PrimaryBytes;
+    Req->PrimaryPitch = Src->PrimaryPitch;
+    Req->PrimaryPlaneFormat = Src->PrimaryPlaneFormat;
+    Req->ProgramStatus = WddmOtgProgramRestoreLocked(device, Req, Src, Otg, &wrote);
+    // Promote: the write sequence reached Pipe 1, so the plane has Src->PrimaryAddress whatever the status says.
+    if (wrote) WddmPendingScanoutPromote(Src, (ULONGLONG)Src->PrimaryAddress.QuadPart);
+    if (Req->ProgramStatus == STATUS_INVALID_PARAMETER && !wrote) {
+        // The retained primary has the layout of another mode, for example the panel's when only the external monitor
+        // stays on. Pipe 1 starts blank and shows the first flip of its own mode. When no other route shows this
+        // source, nothing can use that primary any more.
+        if (Bc250OtgRunningCloneCount(device->Otg, SrcId) == 0u) WddmPrimaryDropLocked(Src);
+        Bc250OtgSetRunning(device->Otg, Req->OtgIndex, TRUE);
+        Req->ProgramStatus = STATUS_SUCCESS;
+        return;
+    }
+    if (!NT_SUCCESS(Req->ProgramStatus)) return;
+    Bc250OtgSetRunning(device->Otg, Req->OtgIndex, TRUE);
+    if (WddmDisplayReadyPictureAllowed(device) &&
+        Bc250OtgBoundCloneCount(device->Otg, SrcId) == 1u)
+        Src->PrimaryNeedsRestore = FALSE;
+}
+#endif
+
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmOtgSetRunningLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_OTG_RUN_REQ* req = (BC250_WDDM_OTG_RUN_REQ*)Context;
+    BC250_DEVICE* device = req->Device;
+    BC250_WDDM* wddm = req->Wddm;
+    BC250_OTG_VSYNC* otg = &device->Otg[req->OtgIndex];
+    const ULONG count = WddmActiveSources(wddm);
+    const BOOLEAN bound = Bc250OtgIsBound(otg);
+    const ULONG srcId = otg->SourceId;
+
+    req->Ran = TRUE;
+    req->ProgramStatus = STATUS_SUCCESS;
+    if (!req->Running) {
+        Bc250OtgSetRunning(device->Otg, req->OtgIndex, FALSE);
+        if (bound && srcId < count)
+            WddmOtgStopLocked(req, &wddm->Source[srcId], srcId);
+        return TRUE;
+    }
+    if (bound && srcId < count) {
+        BC250_SOURCE_SCANOUT* src = &wddm->Source[srcId];
+        if (src->PrimaryAddress.QuadPart != 0 &&
+            ((src->PrimaryNeedsRestore && !src->WriterActive) || req->ForceRestore)) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+            if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && req->OtgIndex == 1u) {
+                WddmOtgRestorePhoenixPipe1Locked(req, src, otg, srcId);
+                return TRUE;
+            }
+#endif
+            req->NeedRestore = TRUE;
+            req->SourceId = srcId;
+            req->PrimaryAddress = src->PrimaryAddress;
+            req->PrimaryBytes = src->PrimaryBytes;
+            req->PrimaryPitch = src->PrimaryPitch;
+            req->PrimaryPlaneFormat = src->PrimaryPlaneFormat;
+            return TRUE;
+        }
+    }
+    Bc250OtgSetRunning(device->Otg, req->OtgIndex, TRUE);
+    return TRUE;
+}
+
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmOtgSetRunningFinishLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_OTG_RUN_REQ* req = (BC250_WDDM_OTG_RUN_REQ*)Context;
+    BC250_DEVICE* device = req->Device;
+    BC250_WDDM* wddm = req->Wddm;
+    BC250_SOURCE_SCANOUT* src = WddmSource(wddm, req->SourceId);
+    BC250_OTG_VSYNC* otg = &device->Otg[req->OtgIndex];
+    BOOLEAN deposited;
+    BOOLEAN programmed = FALSE;
+
+    req->Ran = TRUE;
+    if (src == NULL || WddmWriterIsStaleLocked(device, req->Claim.Epoch) ||
+        !src->WriterActive || (ULONG)src->PrimarySequence != req->Claim.Generation + 1u ||
+        src->WriterEpoch != req->Claim.Epoch) {
+        return TRUE;
+    }
+    deposited = src->WriterDeposit;
+    if (Bc250OtgIsBound(otg) && otg->SourceId == req->SourceId)
+    {
+        if (src->PrimaryAddress.QuadPart == 0) {
+            req->ProgramStatus = STATUS_SUCCESS;
+        } else {
+            BOOLEAN wrote = FALSE;
+            req->ProgramStatus = WddmOtgProgramRestoreLocked(device, req, src, otg, &wrote);
+            programmed = NT_SUCCESS(req->ProgramStatus);
+            // Promote: the write sequence reached the plane, so it has src->PrimaryAddress whatever the status
+            // says. A record left armed here would name a surface the plane is already reading, and the destroy
+            // of that surface would free it as one the plane never received.
+            if (wrote) WddmPendingScanoutPromote(src, (ULONGLONG)src->PrimaryAddress.QuadPart);
+        }
+    }
+    src->WriterActive = FALSE;
+    src->WriterReady = FALSE;
+    src->WriterResumed = FALSE;
+    src->WriterDeposit = FALSE;
+    src->WriterKind = 0;
+    src->WriterEpoch = 0;
+    InterlockedExchange(&src->PrimarySequence, (LONG)(req->Claim.Generation + 2u));
+    if (NT_SUCCESS(req->ProgramStatus) &&
+        Bc250OtgIsBound(otg) && otg->SourceId == req->SourceId) {
+        Bc250OtgSetRunning(device->Otg, req->OtgIndex, TRUE);
+        if (programmed) {
+            InterlockedExchange(&src->PrimaryProgrammedSequence, (LONG)(req->Claim.Generation + 2u));
+            if (!deposited && WddmDisplayReadyPictureAllowed(device) &&
+                !WddmOtgHasStoppedBoundLocked(device, req->SourceId))
+                src->PrimaryNeedsRestore = FALSE;
+        }
+        req->CommitOk = TRUE;
+    }
+    return TRUE;
+}
+
+static NTSTATUS WddmOtgSetRunningEx(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                    BOOLEAN Running, BOOLEAN ForceRestore,
+                                    _Out_opt_ BOOLEAN* CallbackRan)
+{
+    BC250_WDDM* wddm = WddmOf(Device);
+    BC250_WDDM_OTG_RUN_REQ req;
+    NTSTATUS status;
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+    if (wddm == NULL) return STATUS_SUCCESS;
+    RtlZeroMemory(&req, sizeof(req));
+    req.Device = Device;
+    req.Wddm = wddm;
+    req.OtgIndex = OtgIndex;
+    req.Running = Running;
+    req.ForceRestore = ForceRestore;
+    status = WddmSection(Device, WddmOtgSetRunningLocked, &req);
+    if (CallbackRan != NULL) *CallbackRan = req.Ran;
+    if (!NT_SUCCESS(status)) {
+        InterlockedIncrement(&wddm->WriterSyncFailed);
+        WddmSyncUncertainSet(Device,
+                             req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        return status;
+    }
+    if (!Running) {
+        if (req.NeedDpc && Device->Dxgk.DxgkCbQueueDpc != NULL)
+            Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
+        return STATUS_SUCCESS;
+    }
+    if (!req.NeedRestore) return req.ProgramStatus;
+    {
+        BOOLEAN untouched = FALSE;
+        if (!WddmPrimaryExclusiveBeginClaim(Device, req.SourceId, BC250_WRITER_MODESET_COMMIT,
+                                            &req.Claim, &untouched))
+            return STATUS_DEVICE_BUSY;
+        req.ProgramStatus = STATUS_INVALID_DEVICE_STATE;
+        req.Ran = FALSE;
+        status = WddmSection(Device, WddmOtgSetRunningFinishLocked, &req);
+        if (CallbackRan != NULL) *CallbackRan = req.Ran;
+        if (!NT_SUCCESS(status)) {
+            WddmWriterSectionFailure(Device, wddm, status);
+            return status;
+        }
+        if (!NT_SUCCESS(req.ProgramStatus)) return req.ProgramStatus;
+        return req.CommitOk ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
+    }
+}
+
+NTSTATUS WddmOtgSetRunningChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                  BOOLEAN Running, _Out_opt_ BOOLEAN* CallbackRan)
+{
+    return WddmOtgSetRunningEx(Device, OtgIndex, Running, FALSE, CallbackRan);
+}
+
+NTSTATUS WddmOtgPauseForRecommitChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                        _Out_opt_ BOOLEAN* CallbackRan)
+{
+    return WddmOtgSetRunningEx(Device, OtgIndex, FALSE, TRUE, CallbackRan);
+}
+
+NTSTATUS WddmOtgResumeAfterRecommitChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                           _Out_opt_ BOOLEAN* CallbackRan)
+{
+    return WddmOtgSetRunningEx(Device, OtgIndex, TRUE, TRUE, CallbackRan);
+}
+
+typedef struct _BC250_WDDM_OTG_BIND_REQ {
+    BC250_DEVICE* Device;
+    BC250_WDDM* Wddm;
+    ULONG OtgIndex;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId;
+    ULONG SourceId;
+    BOOLEAN Running;
+    BOOLEAN Ran;
+} BC250_WDDM_OTG_BIND_REQ;
+
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmOtgBindLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_OTG_BIND_REQ* req = (BC250_WDDM_OTG_BIND_REQ*)Context;
+    BC250_WDDM* wddm = req->Wddm;
+
+    req->Ran = TRUE;
+    Bc250OtgBindWithState(req->Device->Otg, &req->Device->OtgActiveMask,
+                          req->OtgIndex, req->TargetId, req->SourceId, req->Running);
+    if (wddm != NULL) {
+        const ULONG count = WddmActiveSources(wddm);
+        if (req->SourceId < count && req->TargetId != 0u &&
+            req->TargetId != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu) {
+            wddm->Source[req->SourceId].LastTargetId = req->TargetId;
+        }
+    }
+    return TRUE;
+}
+
+static NTSTATUS WddmOtgBindWithState(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                     D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                     BOOLEAN Running, _Out_opt_ BOOLEAN* CallbackRan)
+{
+    BC250_WDDM* wddm;
+    BC250_WDDM_OTG_BIND_REQ req;
+
+    if (CallbackRan != NULL) *CallbackRan = FALSE;
+    if (Device == NULL || OtgIndex >= BC250_OTG_COUNT) return STATUS_INVALID_PARAMETER;
+    wddm = WddmOf(Device);
+    RtlZeroMemory(&req, sizeof(req));
+    req.Device = Device;
+    req.Wddm = wddm;
+    req.OtgIndex = OtgIndex;
+    req.TargetId = TargetId;
+    req.SourceId = SourceId;
+    req.Running = Running;
+    if (wddm != NULL) {
+        const NTSTATUS st = WddmSection(Device, WddmOtgBindLocked, &req);
+        if (CallbackRan != NULL) *CallbackRan = req.Ran;
+        if (!NT_SUCCESS(st)) {
+            // The uncertainty record says that this adapter's state is no longer known; it does not establish
+            // the requested binding. A refusal before the callback leaves the old binding in place, so the
+            // caller must not publish anything that depends on the new one.
+            InterlockedIncrement(&wddm->WriterSyncFailed);
+            WddmSyncUncertainSet(Device,
+                                 req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        }
+        return st;
+    }
+    (void)WddmOtgBindLocked(&req);
+    if (CallbackRan != NULL) *CallbackRan = TRUE;
+    return STATUS_SUCCESS;
+}
+
+// Every commit path takes this form: on a refusal it stops before it publishes a mode that the binding did not
+// take. CallbackRan separates the two refusals that the status alone cannot: FALSE means the section never ran
+// the callback and the old binding still stands, TRUE means the binding happened and the failure came after it,
+// so a rollback has something of its own to undo.
+NTSTATUS WddmOtgBindStoppedChecked(_Inout_ BC250_DEVICE* Device, ULONG OtgIndex,
+                                   D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId, ULONG SourceId,
+                                   _Out_opt_ BOOLEAN* CallbackRan)
+{
+    return WddmOtgBindWithState(Device, OtgIndex, TargetId, SourceId, FALSE, CallbackRan);
 }
 
 static BOOLEAN WddmCommitBlankClearLocked(_In_ PVOID Context)
@@ -13602,46 +15325,349 @@ void WddmCommitBlankClear(_Inout_ BC250_DEVICE* Device)
         InterlockedExchange(&Device->CommitBlankPending, 0);
 }
 
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmAnyWriterActiveLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_WRITER* w = (BC250_WDDM_WRITER*)Context;
+    BC250_WDDM* wddm = w->Wddm;
+    ULONG s, count = WddmActiveSources(wddm);
+    if (count == 0u) count = 1u;
+    w->Claimed = FALSE;
+    for (s = 0u; s < count; s++) {
+        if (wddm->Source[s].WriterActive) {
+            w->Claimed = TRUE;
+            break;
+        }
+    }
+    return TRUE;
+}
+
+static BOOLEAN WddmWaitWritersIdle(_Inout_ BC250_DEVICE* Device, ULONG BudgetMs)
+{
+    BC250_WDDM* wddm = WddmOf(Device);
+    LARGE_INTEGER step, freq, start, now;
+    ULONG rounds = 0u;
+
+    if (Device == NULL || wddm == NULL) return TRUE;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return FALSE;
+    step.QuadPart = -10000;
+    freq.QuadPart = 0;
+    start = KeQueryPerformanceCounter(&freq);
+    for (;;) {
+        BC250_WDDM_WRITER probe;
+        NTSTATUS st;
+        RtlZeroMemory(&probe, sizeof(probe));
+        probe.Device = Device;
+        probe.Wddm = wddm;
+        st = WddmSection(Device, WddmAnyWriterActiveLocked, &probe);
+        if (!NT_SUCCESS(st)) return FALSE;
+        if (!probe.Claimed) return TRUE;
+        if (rounds >= BudgetMs) return FALSE;
+        if (freq.QuadPart > 0) {
+            now = KeQueryPerformanceCounter(NULL);
+            if (now.QuadPart >= start.QuadPart) {
+                const ULONG elapsedMs = (ULONG)(((ULONGLONG)(now.QuadPart - start.QuadPart) * 1000ull) /
+                                                (ULONGLONG)freq.QuadPart);
+                if (elapsedMs >= BudgetMs) return FALSE;
+            }
+        }
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &step);
+        rounds++;
+    }
+}
+
+void WddmLogReadyPictureBlockedOnce(_Inout_ BC250_DEVICE* Device, _In_z_ const char* Where)
+{
+    ULONG fence, uncertain;
+    LONG state;
+
+    if (Device == NULL) return;
+    (void)Where;
+    fence = (ULONG)Device->DisplayLifecycle.AccessLostFence;
+    uncertain = WddmSyncUncertainBits(Device);
+    state = (LONG)(((fence & 0xFFul) << 8) | (uncertain & 0xFFul));
+    if (state == 0L) {
+        InterlockedExchange(&Device->DisplayLifecycle.ReadyGateBlockedState, 0L);
+        return;
+    }
+    if (InterlockedExchange(&Device->DisplayLifecycle.ReadyGateBlockedState, state) != state) {
+        GuardLog("ready-picture gate held blank (%s): fence=%lu uncertain=0x%lx",
+                 Where != NULL ? Where : "?", fence, uncertain);
+    }
+}
+
+BOOLEAN WddmRecoverTransientSync(_Inout_ BC250_DEVICE* Device)
+{
+    BOOLEAN flushRan = FALSE;
+
+    if (Device == NULL) return FALSE;
+    if (Device->DisplayLifecycle.AccessLostFence != BC250_DISPLAY_FENCE_NONE) return FALSE;
+    if (Bc250OtgAnyInvalidationPending(Device->Otg) && !WddmOtgFlushPendingInvalidations(Device)) {
+        WddmSyncUncertainSet(Device, BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        return FALSE;
+    }
+    if ((WddmSyncUncertainBits(Device) &
+         (BC250_SYNC_UNCERTAIN_BEFORE_CB | BC250_SYNC_UNCERTAIN_AFTER_CB)) != 0ul) {
+        if (!NT_SUCCESS(WddmFlipFlushedChecked(Device, 0xFFFFFFFFul, &flushRan)))
+            return FALSE;
+    }
+    if ((WddmSyncUncertainBits(Device) & BC250_SYNC_UNCERTAIN_EPOCH_PENDING) != 0ul) {
+        BOOLEAN epochRan = FALSE;
+        if (!WddmWriterGatePause(Device, BC250_WRITER_BARRIER_NONE, 0ul, TRUE, &epochRan))
+            return FALSE;
+    }
+    (void)WddmDisplayReadyPictureAllowed(Device);
+    return TRUE;
+}
+
+BOOLEAN WddmTdrWriterBarrierEnter(_Inout_ BC250_DEVICE* Device, _Out_opt_ BOOLEAN* AlreadyClosed)
+{
+    BOOLEAN closed, ran = FALSE, already = FALSE;
+
+    if (AlreadyClosed != NULL) *AlreadyClosed = FALSE;
+    if (Device == NULL) return FALSE;
+    closed = WddmWriterGatePauseEx(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK,
+                                   FALSE, &ran, &already);
+    if (AlreadyClosed != NULL) *AlreadyClosed = already;
+    if (!closed) {
+        GuardLog("wddm: tdr writer admission close sync failed callback=%u", (ULONG)ran);
+        return FALSE;
+    }
+    if (!WddmWaitWritersIdle(Device, BC250_WDDM_TDR_WRITER_DRAIN_MS)) {
+        BOOLEAN epochRan = FALSE;
+        GuardLog("wddm: tdr writer drain timed out; advancing epoch before hardware reset");
+        if (!WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK,
+                                 TRUE, &epochRan))
+            GuardLog("wddm: tdr timeout epoch advance sync failed callback=%u", (ULONG)epochRan);
+    }
+    return TRUE;
+}
+
+BOOLEAN WddmTdrWriterBarrierRelease(_Inout_ BC250_DEVICE* Device)
+{
+    BC250_WDDM* wddm;
+    BOOLEAN resumeRan = FALSE;
+    BOOLEAN allowRecover;
+
+    if (Device == NULL) return FALSE;
+    if (Device->DisplayLifecycle.AccessLostFence != BC250_DISPLAY_FENCE_NONE) return FALSE;
+    wddm = WddmOf(Device);
+    allowRecover = (InterlockedCompareExchange(&Device->RetainedPowerPhase, 0, 0) == BC250_POWER_ACTIVE &&
+                    (wddm == NULL || !wddm->Stopping)) ? TRUE : FALSE;
+    if (allowRecover && !WddmRecoverTransientSync(Device)) {
+        GuardLog("wddm: tdr restart transient sync recovery failed");
+        return FALSE;
+    }
+    if (!WddmWriterGateResume(Device, BC250_WRITER_BARRIER_TDR, &resumeRan)) {
+        GuardLog("wddm: tdr writer admission open sync failed callback=%u; keeping barrier closed",
+                 (ULONG)resumeRan);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void WddmTdrPreserveDisplayState(_Inout_ BC250_DEVICE* Device)
+{
+    BOOLEAN callbackRan = FALSE;
+    BOOLEAN epochRan = FALSE;
+    NTSTATUS flushStatus;
+
+    if (Device == NULL) return;
+    WddmOtgInvalidateAll(Device);
+    flushStatus = WddmFlipFlushedChecked(Device, 0xFFFFFFFFul, &callbackRan);
+    if (!WddmWriterGatePause(Device, BC250_WRITER_BARRIER_TDR, BC250_WRITER_TDR_EXEMPT_MASK, TRUE, &epochRan))
+        GuardLog("wddm: tdr writer epoch advance sync failed callback=%u", (ULONG)epochRan);
+    if (!NT_SUCCESS(flushStatus))
+        GuardLog("wddm: tdr display flush sync failed status=0x%08X callback=%u",
+                 (ULONG)flushStatus, (ULONG)callbackRan);
+}
+
 // A live writer owns only reserved storage. Its Desired may be invalidated
 // under L without waiting for the PASSIVE operation. Otherwise Begin first
 // retires the scanned application buffer to the reserved bridge.
 typedef struct _BC250_WDDM_DESTROY {
+    BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
+    BC250_SOURCE_SCANOUT* Source;
+    ULONG SourceId;
     ULONGLONG Serial;
     BOOLEAN Taken;
     BOOLEAN NeedWriter;
     BOOLEAN Refused;
+    BOOLEAN Pipe1Only;
+    BOOLEAN HasPipe1;
+    BOOLEAN DrainArmed;
+    BOOLEAN DrainCleared;
 } BC250_WDDM_DESTROY;
 
-static BOOLEAN WddmDestroyTakeLocked(_In_ PVOID Context)
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+static void WddmDestroyEndPipe1DrainLocked(_Inout_ BC250_WDDM_DESTROY* D)
 {
-    BC250_WDDM_DESTROY* d = (BC250_WDDM_DESTROY*)Context;
+    if (D->DrainArmed && !D->DrainCleared) {
+        PhoenixDcn314EndPipe1DrainLocked(D->Device);
+        D->DrainCleared = TRUE;
+    }
+}
+
+static void WddmDestroyAbortPipe1DrainIfArmed(_Inout_ BC250_WDDM_DESTROY* D)
+{
+    if (D->DrainArmed && !D->DrainCleared) {
+        PhoenixDcn314AbortPipe1Drain(D->Device);
+        D->DrainCleared = TRUE;
+    }
+}
+#endif
+
+static BOOLEAN WddmDestroyTakeBodyLocked(_Inout_ BC250_WDDM_DESTROY* d)
+{
     BC250_WDDM* wddm = d->Wddm;
+    BC250_SOURCE_SCANOUT* source = d->Source;
     d->NeedWriter = FALSE;
     d->Taken = FALSE;
     d->Refused = FALSE;
-    if ((ULONGLONG)wddm->ScanoutObject != d->Serial) return TRUE;
-    if (!wddm->WriterActive) { d->NeedWriter = TRUE; return TRUE; }
+    d->Pipe1Only = FALSE;
+    d->HasPipe1 = FALSE;
+    if ((ULONGLONG)source->ScanoutObject != d->Serial) {
+        // Only the restore's surface is going away. The plane never received it, so nothing is written and no
+        // writer is needed: dropping the pending restore is enough, and the next flip programs the plane again.
+        // The plane's own record is NOT touched here. It names the surface the plane is still reading, and this
+        // branch claims no writer, so nothing parks the plane: clearing it would free that surface unseen.
+        if ((ULONGLONG)source->PendingScanoutObject == d->Serial) {
+            WddmPrimaryDropLocked(source);
+            d->Taken = TRUE;
+        }
+        return TRUE;
+    }
+    // No route of this source runs, so the plane is not fetching and no bridge write could retire: a stopped
+    // OTG latches nothing, and waiting for that latch ends in a bridge timeout instead of a free. Nothing needs
+    // to be written either, because the restore programs the plane before it starts the route again.
+    if (d->Device != NULL && Bc250OtgRunningCloneCount(d->Device->Otg, d->SourceId) == 0u) {
+        const ULONGLONG pending = (ULONGLONG)source->PendingScanoutObject;
+        InterlockedExchange64(&source->ScanoutObject, 0);
+        source->PrimaryNeedsRestore = TRUE;
+        // A later flip of another surface can wait for the restore. Its address and record stay, and the restore
+        // programs it. A repeat on the stopped route names this same surface in both records, and then both go.
+        if (pending == 0ull || pending == d->Serial) {
+            WddmPrimaryDropLocked(source);
+            source->PreviousPrimaryAddress.QuadPart = 0;
+            source->PrimaryPitch = 0;
+            source->PrimaryPlaneFormat = 0;
+            if (source->Mpo3.PendingValid == 0u) Bc250Mpo3Invalidate(&source->Mpo3);
+        }
+        d->Taken = TRUE;
+        return TRUE;
+    }
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (d->Device != NULL && d->Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        const BOOLEAN otg0OnSource = (BOOLEAN)(Bc250OtgIsBound(&d->Device->Otg[0]) &&
+                                               d->Device->Otg[0].SourceId == d->SourceId);
+        const BOOLEAN otg1OnSource = (BOOLEAN)(Bc250OtgIsBound(&d->Device->Otg[1]) &&
+                                               d->Device->Otg[1].SourceId == d->SourceId);
+        d->Pipe1Only = (BOOLEAN)(!otg0OnSource && otg1OnSource);
+        d->HasPipe1 = otg1OnSource;
+    }
+#endif
+    if (!source->WriterActive) { d->NeedWriter = TRUE; return TRUE; }
     // Begin has published BUSY but may still be retiring the old application
     // surface at PASSIVE. Active alone does not authorize that object's free.
-    if (!wddm->WriterReady || wddm->Faulting) { d->Refused = TRUE; return TRUE; }
-    wddm->DesiredOwed = FALSE;
-    wddm->WriterDeposit = FALSE;
-    WddmPrimaryInvalidate(wddm);
+    if (!source->WriterReady || wddm->Faulting) { d->Refused = TRUE; return TRUE; }
+    source->DesiredOwed = FALSE;
+    source->WriterDeposit = FALSE;
+    WddmPrimaryInvalidate(source);
     d->Taken = TRUE;
     return TRUE;
 }
 
-static NTSTATUS WddmDestroyRestore(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, ULONGLONG Serial)
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmDestroyTakeLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_DESTROY* d = (BC250_WDDM_DESTROY*)Context;
+    const BOOLEAN ret = WddmDestroyTakeBodyLocked(d);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    WddmDestroyEndPipe1DrainLocked(d);
+#endif
+    return ret;
+}
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmDestroyClearPipe1Locked(_In_ PVOID Context)
+{
+    BC250_WDDM_DESTROY* d = (BC250_WDDM_DESTROY*)Context;
+    BC250_SOURCE_SCANOUT* source = d->Source;
+
+    d->Taken = FALSE;
+    d->Refused = FALSE;
+    if (d->Wddm->Faulting) {
+        d->Refused = TRUE;
+    } else if ((ULONGLONG)source->ScanoutObject == d->Serial) {
+        source->DesiredOwed = FALSE;
+        WddmPrimaryInvalidate(source);
+        d->Taken = TRUE;
+    } else {
+        source->PrimaryNeedsRestore = TRUE;
+    }
+    WddmDestroyEndPipe1DrainLocked(d);
+    return TRUE;
+}
+
+static NTSTATUS WddmDestroyRestorePipe1Only(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM_DESTROY* D)
+{
+    NTSTATUS status = PhoenixDcn314DrainPipe1ForDestroy(Device, &D->DrainArmed);
+    if (!NT_SUCCESS(status)) return status;
+    status = WddmSection(Device, WddmDestroyClearPipe1Locked, D);
+    WddmDestroyAbortPipe1DrainIfArmed(D);
+    if (!NT_SUCCESS(status)) {
+        WddmWriterSectionFailure(Device, D->Wddm, status);
+        return status;
+    }
+    return D->Refused ? STATUS_DEVICE_BUSY : STATUS_SUCCESS;
+}
+#endif
+
+static NTSTATUS WddmDestroyRestoreWithWriter(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                             _Inout_ BC250_WDDM_DESTROY* D)
+{
+    BC250_WRITER_CLAIM claim;
+    NTSTATUS status, ended;
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (D->HasPipe1) {
+        status = PhoenixDcn314DrainPipe1ForDestroy(Device, &D->DrainArmed);
+        if (!NT_SUCCESS(status)) return status;
+    }
+#endif
+    if (!WddmPrimaryExclusiveBeginClaim(Device, D->SourceId, BC250_WRITER_DESTROY, &claim, NULL)) {
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        WddmDestroyAbortPipe1DrainIfArmed(D);
+#endif
+        return STATUS_DEVICE_BUSY;
+    }
+    status = WddmSection(Device, WddmDestroyTakeLocked, D);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    WddmDestroyAbortPipe1DrainIfArmed(D);
+#endif
+    if (!NT_SUCCESS(status)) {
+        WddmWriterSectionFailure(Device, Wddm, status);
+        return status;
+    }
+    ended = WddmPrimaryExclusiveEndClaim(Device, &claim, D->Taken);
+    if (!NT_SUCCESS(ended)) return ended;
+    return D->Refused ? STATUS_DEVICE_BUSY : STATUS_SUCCESS;
+}
+
+static NTSTATUS WddmDestroyRestoreSource(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, ULONG SourceId,
+                                         ULONGLONG Serial, _Out_ BOOLEAN* Taken)
 {
     BC250_WDDM_DESTROY d;
-    ULONG generation = 0;
-    NTSTATUS status, ended;
+    NTSTATUS status;
+    *Taken = FALSE;
+    RtlZeroMemory(&d, sizeof(d));
+    d.Device = Device;
     d.Wddm = Wddm;
+    d.Source = &Wddm->Source[SourceId];
+    d.SourceId = SourceId;
     d.Serial = Serial;
-    d.Taken = FALSE;
-    d.NeedWriter = FALSE;
-    d.Refused = FALSE;
     status = WddmSection(Device, WddmDestroyTakeLocked, &d);
     if (!NT_SUCCESS(status)) {
         WddmWriterSectionFailure(Device, Wddm, status);
@@ -13649,17 +15675,32 @@ static NTSTATUS WddmDestroyRestore(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_W
     }
     if (d.Refused) return STATUS_DEVICE_BUSY;
     if (d.NeedWriter) {
-        if (!WddmPrimaryExclusiveBegin(Device, BC250_WRITER_DESTROY, &generation)) return STATUS_DEVICE_BUSY;
-        status = WddmSection(Device, WddmDestroyTakeLocked, &d);
-        if (!NT_SUCCESS(status)) {
-            WddmWriterSectionFailure(Device, Wddm, status);
-            return status;
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (d.Pipe1Only) {
+            status = WddmDestroyRestorePipe1Only(Device, &d);
+        } else {
+            status = WddmDestroyRestoreWithWriter(Device, Wddm, &d);
         }
-        ended = WddmPrimaryExclusiveEnd(Device, generation, d.Taken);
-        if (!NT_SUCCESS(ended)) return ended;
-        if (d.Refused) return STATUS_DEVICE_BUSY;
+#else
+        status = WddmDestroyRestoreWithWriter(Device, Wddm, &d);
+#endif
+        if (!NT_SUCCESS(status)) return status;
     }
-    if (d.Taken && Bc250LogFirst(InterlockedIncrement(&Wddm->ScanoutTeardowns), BC250_WDDM_LOG_CALLS))
+    *Taken = d.Taken;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS WddmDestroyRestore(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, ULONGLONG Serial)
+{
+    ULONG s, count = WddmActiveSources(Wddm);
+    BOOLEAN anyTaken = FALSE;
+    for (s = 0; s < count; s++) {
+        BOOLEAN taken = FALSE;
+        NTSTATUS status = WddmDestroyRestoreSource(Device, Wddm, s, Serial, &taken);
+        if (!NT_SUCCESS(status)) return status;
+        if (taken) anyTaken = TRUE;
+    }
+    if (anyTaken && Bc250LogFirst(InterlockedIncrement(&Wddm->ScanoutTeardowns), BC250_WDDM_LOG_CALLS))
         GuardLog("wddm: DestroyAllocation retired scanned surface to reserved storage");
     return STATUS_SUCCESS;
 }
@@ -13669,6 +15710,7 @@ static NTSTATUS WddmDestroyRestore(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_W
 typedef struct _BC250_WDDM_FLIP {
     BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
+    BC250_SOURCE_SCANOUT* Source;
     const DXGKARG_SETVIDPNSOURCEADDRESS* Args;
     const BC250_SCALER_PLAN* Shape;
     NTSTATUS Result;
@@ -13694,172 +15736,622 @@ static UINT WddmFlipNode(_In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args)
     return context != NULL && context->NodeOrdinal < BC250_WDDM_NODE_COUNT_MAX ? context->NodeOrdinal : BC250_WDDM_NODE_3D;
 }
 
+// The surface that a flip asks the plane to read, and how the plane would read it.
+typedef struct _BC250_FLIP_SURFACE {
+    const BC250_SCALER_PLAN* Shape;     // source size and place on the screen, NULL for a full-size flip
+    BC250_SCALER_PLAN Kept;             // the shape that the plane has, when Shape points here
+    ULONG Width, Height;                // of the surface itself
+    ULONG Pitch;
+    ULONGLONG Bytes;
+    ULONG PlaneFormat;
+    BC250_WDDM_OBJECT* Scanout;         // the allocation that asked for scan-out, NULL for every other surface
+} BC250_FLIP_SURFACE;
+
+// The state of variable refresh that the frame time of a flip asks for, for ConnectorQueueVrrState.
+typedef struct _BC250_FLIP_REFRESH {
+    BOOLEAN Valid;
+    unsigned State, FixedHz;
+} BC250_FLIP_REFRESH;
+
 // The request published as Desired (section 7.2): the address, the segment, the pitch, the bytes and the format.
-static void WddmFlipPublish(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args, ULONG Pitch,
-                            ULONGLONG Bytes, ULONG PlaneFormat)
+static void WddmFlipPublish(_Inout_ BC250_SOURCE_SCANOUT* Source, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args,
+                            _In_ const BC250_FLIP_SURFACE* Surface, BOOLEAN Immediate)
 {
-    InterlockedExchange64(&Wddm->PrimaryAddress.QuadPart, Args->PrimaryAddress.QuadPart);
-    Wddm->PrimarySegment = Args->PrimarySegment;
-    Wddm->PrimaryPitch = Pitch;
-    Wddm->PrimaryBytes = Bytes;
-    Wddm->PrimaryPlaneFormat = PlaneFormat;
+    const LONGLONG prev = Source->PrimaryAddress.QuadPart;
+    const LONGLONG next = Args->PrimaryAddress.QuadPart;
+    const BOOLEAN owed = Source->DesiredOwed;
+
+    // While a success is owed the earlier address stays, until the new request asks for that address again.
+    if (Immediate || (owed && Source->PreviousPrimaryAddress.QuadPart == next))
+        Source->PreviousPrimaryAddress.QuadPart = 0;
+    else if (!owed) Source->PreviousPrimaryAddress.QuadPart = (prev != 0 && prev != next) ? prev : 0;
+    InterlockedExchange64(&Source->PrimaryAddress.QuadPart, next);
+    Source->PrimarySegment = Args->PrimarySegment;
+    Source->PrimaryPitch = Surface->Pitch;
+    Source->PrimaryBytes = Surface->Bytes;
+    Source->PrimaryPlaneFormat = Surface->PlaneFormat;
+    Source->StoppedRouteEpoch = 0u;
 }
 
 static void WddmLiftSoftwareBlank(_Inout_ BC250_DEVICE* Device)
 {
     // Only DCN 2.01 lifts a commit blank on a software flip.
-    if (Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) DcnCommitBlankLift(Device);
+    if (Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) && WddmDisplayReadyPictureAllowed(Device))
+        DcnCommitBlankLift(Device);
+}
+
+// The kernel-side witness of the OS's flip mode, counted for every call, admitted or refused: these flags describe the
+// video present source's mode, not this allocation. The bitfields are read, never a mask: the trailing comments of
+// DXGK_SETVIDPNSOURCEADDRESS_FLAGS repeat 0x10 twice and are shifted by a bit from FlipStereoPreferRight on, so a
+// transcribed number would report a run that did enter independent flip as a run that never did.
+static void WddmFlipCountFlags(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args)
+{
+    if (Args->Flags.ModeChange) InterlockedIncrement(&Wddm->ScanoutFlipFlags[0]);
+    if (Args->Flags.FlipImmediate) InterlockedIncrement(&Wddm->ScanoutFlipFlags[1]);
+    if (Args->Flags.SharedPrimaryTransition) InterlockedIncrement(&Wddm->ScanoutFlipFlags[2]);
+    if (Args->Flags.IndependentFlipExclusive) InterlockedIncrement(&Wddm->ScanoutFlipFlags[3]);
+}
+
+// The surface as far as the request gives it without its allocation. A NULL allocation keeps the properties of the
+// plane (the DDI's rule), its shape among them. Before the first flip they are the firmware's, whose format is
+// ARGB8888. The size is the source size of the shape, else the committed source mode's (modeset.c). The bytes follow
+// the format's own size, never a literal 4.
+static ULONG WddmSourceModeWidth(_In_ const BC250_DEVICE* Device, _In_opt_ const BC250_SOURCE_SCANOUT* Source)
+{
+    return (Source != NULL && Source->ModeWidth != 0u) ? Source->ModeWidth : DisplaySourceWidth(Device);
+}
+
+static ULONG WddmSourceModeHeight(_In_ const BC250_DEVICE* Device, _In_opt_ const BC250_SOURCE_SCANOUT* Source)
+{
+    return (Source != NULL && Source->ModeHeight != 0u) ? Source->ModeHeight : DisplaySourceHeight(Device);
+}
+
+typedef struct _BC250_WDDM_SOURCE_MODE_REQ {
+    BC250_WDDM* Wddm;
+    ULONG SourceId;
+    ULONG Width;
+    ULONG Height;
+    BOOLEAN Ran;
+} BC250_WDDM_SOURCE_MODE_REQ;
+
+_Function_class_(KSYNCHRONIZE_ROUTINE)
+static BOOLEAN WddmSourceSetModeLocked(_In_ PVOID Context)
+{
+    BC250_WDDM_SOURCE_MODE_REQ* req = (BC250_WDDM_SOURCE_MODE_REQ*)Context;
+    BC250_SOURCE_SCANOUT* src = (req->Wddm != NULL) ? WddmSource(req->Wddm, req->SourceId) : NULL;
+    req->Ran = TRUE;
+    if (src != NULL) {
+        src->ModeWidth = req->Width;
+        src->ModeHeight = req->Height;
+    }
+    return TRUE;
+}
+
+void WddmSourceSetMode(_Inout_ BC250_DEVICE* Device, ULONG SourceId, ULONG Width, ULONG Height)
+{
+    BC250_WDDM* wddm = (Device != NULL) ? WddmOf(Device) : NULL;
+    BC250_WDDM_SOURCE_MODE_REQ req;
+
+    if (wddm == NULL) return;
+    RtlZeroMemory(&req, sizeof(req));
+    req.Wddm = wddm;
+    req.SourceId = SourceId;
+    req.Width = Width;
+    req.Height = Height;
+    if (Device->Dxgk.DxgkCbSynchronizeExecution != NULL) {
+        const NTSTATUS st = WddmSection(Device, WddmSourceSetModeLocked, &req);
+        if (!NT_SUCCESS(st)) {
+            InterlockedIncrement(&wddm->WriterSyncFailed);
+            WddmSyncUncertainSet(Device,
+                                 req.Ran ? BC250_SYNC_UNCERTAIN_AFTER_CB : BC250_SYNC_UNCERTAIN_BEFORE_CB);
+        }
+        return;
+    }
+    (void)WddmSourceSetModeLocked(&req);
+}
+
+/* TRUE when SourceId is driven by any non-OTG0 timing generator or by more than one OTG (clone). */
+static BOOLEAN WddmSourceHasNonOtg0OrClone(_In_ const BC250_DEVICE* Device, ULONG SourceId)
+{
+    ULONG k, count = 0u;
+
+    for (k = 0u; k < BC250_OTG_COUNT; k++) {
+        if (!Bc250OtgIsBound(&Device->Otg[k]) || Device->Otg[k].SourceId != SourceId) continue;
+        if (k != 0u) return TRUE;
+        count++;
+    }
+    return (BOOLEAN)(count > 1u);
+}
+
+static BOOLEAN WddmSourceIsOtg0Only(_In_ const BC250_DEVICE* Device, ULONG SourceId)
+{
+    if (WddmSourceHasNonOtg0OrClone(Device, SourceId)) return FALSE;
+    if (Bc250OtgIsBound(&Device->Otg[0])) return (BOOLEAN)(Device->Otg[0].SourceId == SourceId);
+    return (BOOLEAN)(SourceId == 0u);
+}
+
+static BOOLEAN WddmSourceDrivesOtg0(_In_ const BC250_DEVICE* Device, ULONG SourceId)
+{
+    if (Bc250OtgIsRunning(&Device->Otg[0]) && Device->Otg[0].SourceId == SourceId)
+        return TRUE;
+    return (BOOLEAN)(SourceId == 0u &&
+                     InterlockedCompareExchange((volatile LONG*)&Device->Otg[0].RouteGen, 0, 0) == 0 &&
+                     !Bc250OtgIsBound(&Device->Otg[1]));
+}
+
+static BOOLEAN WddmFlipPendingForSource(_In_ const BC250_DEVICE* Device, ULONG SourceId, ULONGLONG Address)
+{
+    ULONG k;
+    BOOLEAN found = FALSE;
+
+    for (k = 0u; k < BC250_OTG_COUNT; k++) {
+        if (!Bc250OtgIsRunning(&Device->Otg[k]) || Device->Otg[k].SourceId != SourceId) continue;
+        found = TRUE;
+        if (DcnFlipPendingForOtg(Device, k, Address)) return TRUE;
+    }
+    if (!found && SourceId == 0u) return DcnFlipPending(Device, Address);
+    return FALSE;
+}
+
+static NTSTATUS WddmFlipKeptSurface(_In_ const BC250_WDDM_FLIP* Flip, _Out_ BC250_FLIP_SURFACE* Surface)
+{
+    BC250_DEVICE* device = Flip->Device;
+    const BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const BC250_SCALER_PLAN* shape = Flip->Shape;
+    const BC250_PLANE_ENCODING* plane;
+    const BOOLEAN otg0Only = WddmSourceIsOtg0Only(device, Flip->Args->VidPnSourceId);
+
+    if (shape == NULL && Flip->Args->hAllocation == NULL && otg0Only &&
+        DcnPlaneShapeCurrent(device, &Surface->Kept))
+        shape = &Surface->Kept;
+    Surface->Shape = shape;
+    Surface->Width = shape ? shape->SourceWidth : WddmSourceModeWidth(device, source);
+    Surface->Height = shape ? shape->SourceHeight : WddmSourceModeHeight(device, source);
+    if (source->PrimaryPitch != 0u) {
+        Surface->Pitch = source->PrimaryPitch;
+    } else if (!otg0Only && source->ModeWidth != 0u) {
+        Surface->Pitch = DcnPrimaryPitch(source->ModeWidth);
+    } else {
+        Surface->Pitch = device->RuntimePostValid ? device->RuntimePost.Pitch : device->Post.Pitch;
+    }
+    Surface->Bytes = 0;
+    Surface->PlaneFormat = source->PrimaryPlaneFormat ? source->PrimaryPlaneFormat : BC250_PLANE_FORMAT_ARGB8888;
+    Surface->Scanout = NULL;
+    plane = Bc250PlaneEncoding(Surface->PlaneFormat);
+    if (!plane || !DcnLinearSurfaceBytes(Surface->Width, Surface->Height, Surface->Pitch, plane->BytesPerPixel,
+                                         &Surface->Bytes))
+        return STATUS_INVALID_PARAMETER;
+    return STATUS_SUCCESS;
+}
+
+// The allocation as the admission rule reads it. A BC2A allocation has no LB7A description, so its scan-out words are
+// the description; an LB7A one describes itself and left those words zero.
+static void WddmFlipCandidate(_In_ const BC250_WDDM_OBJECT* Allocation, _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* Args,
+                              _Out_ BC250_SCANOUT_CANDIDATE* Candidate)
+{
+    Candidate->UmdAlloc=Allocation->UmdAlloc?1:0;
+    Candidate->ScanoutRequested=Allocation->ScanoutRequested?1:0;
+    Candidate->Scannable=Allocation->Scannable?1:0;
+    Candidate->Width=Allocation->UmdAlloc?Allocation->ScanoutWidth:Allocation->Allocation.Width;
+    Candidate->Height=Allocation->UmdAlloc?Allocation->ScanoutHeight:Allocation->Allocation.Height;
+    Candidate->Pitch=Allocation->UmdAlloc?Allocation->ScanoutPitch:Allocation->Allocation.Pitch;
+    Candidate->Format=Allocation->UmdAlloc?Allocation->ScanoutFormat:Allocation->Allocation.Format;
+    Candidate->Size=Allocation->UmdAlloc?Allocation->UmdBytes:Allocation->Allocation.Size;
+    Candidate->Segment=Args->PrimarySegment;
+    Candidate->Address=(ULONGLONG)Args->PrimaryAddress.QuadPart;
+}
+
+// The surface of a request that names an allocation. The rule lives in scanout_admit.h, is host-tested through each of
+// its refusals, and is still followed by dcn.c's AddressAllowed, which holds the address itself against the firmware
+// plane and the VRAM carve-out. dxgkrnl's own shared primary asks for no scan-out and is admitted by the same checks.
+// A refusal publishes nothing: the plane keeps the surface it has.
+static NTSTATUS WddmFlipAdmit(_Inout_ BC250_WDDM_FLIP* Flip, _Inout_ BC250_FLIP_SURFACE* Surface)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_WDDM_OBJECT* allocation = WddmObject(Flip->Args->hAllocation, BC250_WDDM_MAGIC_ALLOCATION);
+    BC250_SCANOUT_CANDIDATE candidate;
+    int admit;
+
+    RtlZeroMemory(&candidate, sizeof(candidate));
+    if (allocation) WddmFlipCandidate(allocation, Flip->Args, &candidate);
+    // The predicate holds the candidate's 4 KiB alignment against the card address, which is what this DDI carries; the
+    // plane is given the translated physical one (dcn_translate.c). Page alignment survives that subtraction only while
+    // both bases are page-aligned themselves, so the invariant is checked here.
+    if (candidate.ScanoutRequested && !wddm->ScanoutAdmitGate)
+        admit = BC250_SCANOUT_GATED;        // the operator's switch: no scan-out of an application surface in this start
+    else if (candidate.ScanoutRequested && ((device->VramMcBase | (ULONGLONG)device->VramPhysical.QuadPart) & 0xFFFull))
+        admit = BC250_SCANOUT_ALIGNMENT;
+    else
+        admit = Bc250ScanoutAdmit(allocation ? &candidate : NULL, Surface->Width, Surface->Height,
+                                  BC250_WDDM_SEGMENT_VRAM, &Surface->Pitch, &Surface->Bytes);
+    InterlockedIncrement(&wddm->ScanoutAdmits[admit]);
+    if (candidate.ScanoutRequested) InterlockedIncrement(&wddm->ScanoutRequests);
+    if (admit != BC250_SCANOUT_ADMIT_OK) {
+        // The line is logged after L, with a budget of its own (a refusal recurs for the life of the swap chain).
+        if (candidate.ScanoutRequested) { Flip->LogRefusal = TRUE; Flip->Admit = admit; Flip->Candidate = candidate; }
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (candidate.ScanoutRequested) Surface->Scanout = allocation;
+    // Admission guarantees a plane encoding of the row's own size (scanout_admit.h).
+    Surface->PlaneFormat = Bc250PlaneFormatOf(candidate.Format);
+    return STATUS_SUCCESS;
+}
+
+// A panel that keeps the firmware's mode (DCN 3.1.4 with the flip gate closed): no write to the display unit. The
+// primary is published for the software VSync timer, which reports it.
+static NTSTATUS WddmFlipInherited(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface, NTSTATUS Status,
+                                  ULONG Generation)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_SOURCE_SCANOUT* source = Flip->Source;
+
+    if (Flip->Shape != NULL) return STATUS_NOT_SUPPORTED;
+    if (!NT_SUCCESS(Status)) return Status;
+    // The generation is odd while the primary is published here too: no way out between the two exchanges.
+    InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
+    if (WddmDisplayReadyPictureAllowed(device)) source->PrimaryNeedsRestore = FALSE;
+    source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
+    InterlockedIncrement(&wddm->Flips);
+    InterlockedExchange64(&source->ScanoutObject, 0);
+    // Drop: this publish replaced the address a pending restore was taken for.
+    WddmPendingScanoutDrop(source);
+    InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 2u));
+    return STATUS_SUCCESS;
+}
+
+// The edge of flip_state.h that this request takes.
+static ULONG WddmFlipDecide(_In_ const BC250_WDDM_FLIP* Flip, NTSTATUS Status, ULONG Generation)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    const BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const BOOLEAN immediate = Flip->EffectiveImmediate;
+    BC250_FLIP_FACTS facts;
+    ULONG edge;
+
+    RtlZeroMemory(&facts, sizeof(facts));
+    (void)WddmWriterRecoveryLocked(device);
+    facts.Faulting = wddm->Faulting != 0 ? 1u : 0u;
+    facts.GenerationOdd = Generation & 1u;
+    facts.WriterActive = source->WriterActive ? 1u : 0u;
+    facts.Admitted = NT_SUCCESS(Status) ? 1u : 0u;
+    // With the flip gate closed (EnableVidPnFlip) no request reaches the plane, so none is immediate for it.
+    facts.Immediate = immediate && device->VidPnFlipEnabled ? 1u : 0u;
+    facts.Resumed = source->WriterResumed ? 1u : 0u;
+    // A readback only where a rule uses it: an immediate request during a writer (W-i).
+    if (facts.WriterActive && facts.Immediate) facts.Drained = DcnHubpDrained(device) == 1 ? 1u : 0u;
+    edge = Bc250FlipEdge(&facts);
+    InterlockedIncrement(&wddm->FlipEdges[edge]);
+    return edge;
+}
+
+// Whether the request changes what the plane shows. The format is part of it: the same address in another format is a
+// change, and so is the same address in another pipe shape.
+static BOOLEAN WddmFlipChanges(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface)
+{
+    BC250_DEVICE* device = Flip->Device;
+    const BC250_SOURCE_SCANOUT* source = Flip->Source;
+
+    return source->PrimaryNeedsRestore || source->PrimaryAddress.QuadPart != Flip->Args->PrimaryAddress.QuadPart ||
+           Surface->Pitch != source->PrimaryPitch ||
+           Surface->PlaneFormat != source->PrimaryPlaneFormat ||
+           InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 ||
+           !DcnPlaneShapeIs(device, Surface->Shape);
+}
+
+// A refusal cannot report completion: an immediate SUCCESS retires the OS primary. The exclusive queue assertion of the
+// OS is a risk of its error path (facts M904), not permission to acknowledge a request that was not carried out.
+static NTSTATUS WddmFlipRefuse(_In_ const BC250_WDDM_FLIP* Flip, NTSTATUS Status)
+{
+    BC250_WDDM* wddm = Flip->Wddm;
+
+    if (Flip->Args->Flags.IndependentFlipExclusive)
+        InterlockedIncrement(Flip->EffectiveImmediate ? &wddm->ExclusiveRefused : &wddm->ExclusiveFailed);
+    return Status;
+}
+
+// The serial of the primary that a flip names. A flip without an allocation can repeat the published address: after a
+// forced restore, or while the route is stopped. It then still names the primary at that address, so its teardown record
+// stays. An address that a pending restore was taken for belongs to the pending record, and any other published address
+// belongs to the record of the plane. The caller holds L and has not published the flip yet.
+static LONG64 WddmFlipScanoutSerial(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface)
+{
+    const BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const LONGLONG address = Flip->Args->PrimaryAddress.QuadPart;
+
+    if (Surface->Scanout) return (LONG64)Surface->Scanout->Serial;
+    if (Flip->Args->hAllocation || Flip->Args->PrimarySegment != source->PrimarySegment ||
+        address != source->PrimaryAddress.QuadPart)
+        return 0;
+    if (address != 0 && source->PendingScanoutAddress == (ULONGLONG)address) return source->PendingScanoutObject;
+    return source->ScanoutObject;
+}
+
+// A request while a writer owns the pipe. A safe bridge does not implement the requested flip, so neither an immediate
+// nor a next-VSync presentation is promised: the refusal keeps the ownership with the OS and is ordinary contention,
+// not E5. With the flip gate closed the request goes to Desired, which the software timer reports.
+static NTSTATUS WddmFlipDuringWriter(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface, ULONG Edge,
+                                     ULONG Generation, BOOLEAN Changed)
+{
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_SOURCE_SCANOUT* source = Flip->Source;
+
+    if (Flip->Device->VidPnFlipEnabled) {
+        InterlockedIncrement(&wddm->WriterBusy);
+        if (source->WriterKind < BC250_WRITER_KINDS) InterlockedIncrement(&wddm->WriterBusyByKind[source->WriterKind]);
+        return STATUS_DEVICE_BUSY;
+    }
+    InterlockedExchange64(&source->ScanoutObject, WddmFlipScanoutSerial(Flip, Surface));
+    WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
+    // Drop: the deposit replaced the address a pending restore was taken for, and it already named the deposited
+    // surface in the plane's own record above.
+    WddmPendingScanoutDrop(source);
+    source->PrimaryNeedsRestore = TRUE;
+    source->WriterDeposit = TRUE;
+    source->DepositSequence++;
+    source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
+    if (Changed) InterlockedIncrement(&wddm->Flips);
+    if (Edge == BC250_FLIP_EDGE_DEPOSIT_UNPROVEN) WddmWuRecord(wddm, source, Flip->Args, Generation);
+    return STATUS_SUCCESS;
+}
+
+// The variable refresh of a flip, on edge E only (no writer, under L), so that it never crosses a
+// WddmPrimaryExclusiveBeginClaim or ClearDeviceVrrState. TRUE when OTG_V_TOTAL_MIN or MAX moves: that is a hardware change,
+// so a flip to the same address still programs the OPTC and tells the connector worker.
+static BOOLEAN WddmFlipRefresh(_In_ const BC250_WDDM_FLIP* Flip, _Out_ BC250_FLIP_REFRESH* Refresh)
+{
+    BC250_DEVICE* device = Flip->Device;
+    uint32_t low = 0u, high = 0u;
+
+    Refresh->Valid = FALSE;
+    Refresh->State = BC250_VRR_STATE_INACTIVE;
+    Refresh->FixedHz = 0u;
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    if (!device->VidPnFlipEnabled || !Bc250DcnCapsVrr(device->DcnCaps) ||
+        InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) == 0 ||
+        !Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming, Flip->Args->Duration,
+                                          &low, &high, &Refresh->State, &Refresh->FixedHz))
+        return FALSE;
+    Refresh->Valid = TRUE;
+    if ((LONG)low == InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) &&
+        (LONG)high == InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
+        return FALSE;
+    device->PendingVrrVTotalMin = low;
+    device->PendingVrrVTotalMax = high;
+    return TRUE;
+}
+
+// The plane has the request: SUCCESS, or U (E3 without P'), which is E5 (section 7.2; facts M903: P' held in the call
+// for every immediate flip measured, the vertical blank included). Desired is the request in both cases, because the
+// hardware has it.
+static NTSTATUS WddmFlipProgrammed(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface, ULONG Generation,
+                                   BOOLEAN Changed, ULONG Result, ULONGLONG Physical)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const DXGKARG_SETVIDPNSOURCEADDRESS* args = Flip->Args;
+    const BOOLEAN immediate = Flip->EffectiveImmediate;
+
+    if (!Changed) InterlockedIncrement(&wddm->ImmediatePromotions);
+    if (Surface->PlaneFormat < BC250_PLANE_FORMATS)
+        InterlockedIncrement(&wddm->ScanoutFlipsByFormat[Surface->PlaneFormat]);
+    WddmFlipPublish(source, args, Surface, immediate);
+    if (WddmDisplayReadyPictureAllowed(device) &&
+        !WddmOtgHasStoppedBoundLocked(device, args->VidPnSourceId))
+        source->PrimaryNeedsRestore = FALSE;
+    InterlockedExchange(&source->PrimaryProgrammedSequence, (LONG)(Generation + 2u));
+    if (Changed) InterlockedIncrement(&wddm->Flips);
+    if (Changed && Surface->Scanout != NULL)
+    {
+        // Only a flip the hardware was written with counts as a scan-out flip, and its line gives the address the
+        // plane was given, so that the display side of an ETW capture can be matched to this allocation.
+        InterlockedIncrement(&wddm->ScanoutFlips);
+        Flip->LogScanout = TRUE;
+        Flip->Physical = Physical;
+        Flip->Pitch = Surface->Pitch;
+        Flip->Bytes = Surface->Bytes;
+        Flip->PlaneFormat = Surface->PlaneFormat;
+    }
+    if (Result == BC250_FLIP_RESULT_UNPROVEN)
+    {
+        WddmFlipFault(device, wddm, BC250_FLIP_FAULT_UNPROVEN, WddmFlipNode(args));
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    }
+    if (WddmDisplayReadyPictureAllowed(device) && WddmSourceDrivesOtg0(device, args->VidPnSourceId))
+        DcnCommitBlankLift(device);
+    source->DesiredOwed = immediate ? FALSE : TRUE;
+    return STATUS_SUCCESS;
+}
+
+// E2 and E3: the plane is written. An immediate request for the address already published but still pending after a
+// next-VSync request for it is programmed again with the immediate type (same-address promotion).
+static NTSTATUS WddmFlipProgram(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface,
+                                _In_ const BC250_FLIP_REFRESH* Refresh, ULONG Generation, BOOLEAN Changed)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const DXGKARG_SETVIDPNSOURCEADDRESS* args = Flip->Args;
+    const LONGLONG address = args->PrimaryAddress.QuadPart;
+    const BOOLEAN immediate = Flip->EffectiveImmediate;
+    // The teardown record is taken before the plane is programmed, not after: a record published after the write would
+    // leave a window in which DestroyAllocation frees a buffer the plane reads, with no way back on a part with no GPU
+    // reset (facts M53). A record taken for a buffer the plane has not reached yet only restores the firmware surface
+    // early, which the next flip undoes.
+    const LONG64 record = WddmFlipScanoutSerial(Flip, Surface);
+    const LONG64 previous = InterlockedExchange64(&source->ScanoutObject, record);
+    LONGLONG programStart;
+    BOOLEAN wrote = FALSE;
+    ULONG proof = 0, result, outcome = 0;
+    ULONGLONG physical = 0;
+    NTSTATUS status;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    // Lab flavour (WddmWitness): the flip event cleared before the programming and outside the observation's
+    // bound, so that an event read after the decision is this flip's.
+    BC250_DCN_WITNESS_ARM witnessArm;
+    DcnWitnessArm(device, immediate, &witnessArm);
+#endif
+    // Only the effective immediate flip needs the observation interval.
+    programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;
+    {
+        const BC250_FLIP_REQ flipReq = { (ULONGLONG)address, Surface->Bytes, Surface->Shape,
+            Surface->Pitch, Surface->PlaneFormat, immediate };
+        status = DcnFlipSourceAddressForSource(device, args->VidPnSourceId, &flipReq, &physical, &wrote);
+    }
+    if (NT_SUCCESS(status) && device->PendingVrrVTotalMin != 0u)
+    {
+        InterlockedExchange(&device->LastProgrammedVTotalMin, (LONG)device->PendingVrrVTotalMin);
+        InterlockedExchange(&device->LastProgrammedVTotalMax, (LONG)device->PendingVrrVTotalMax);
+    }
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    if (NT_SUCCESS(status) && Refresh->Valid) ConnectorQueueVrrState(device, Refresh->State, Refresh->FixedHz);
+    if (wrote && NT_SUCCESS(status) && immediate)
+    {
+        const LONGLONG programEnd = KeQueryPerformanceCounter(NULL).QuadPart;
+        outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,
+                                      &source->PrimarySequence, Generation + 1u, args->Flags.Value);
+        proof = (outcome == BC250_DCN_IMMEDIATE_DONE || outcome == BC250_DCN_IMMEDIATE_DONE_LATE) ? 1u : 0u;
+    }
+    result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, immediate ? 1u : 0u, proof);
+    InterlockedIncrement(&wddm->FlipResults[result]);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    // Lab flavour: the witnesses, after the decision and never before it.
+    if (wrote && NT_SUCCESS(status) && immediate)
+        WddmWitness(device, wddm, &witnessArm, args, physical, Generation + 1u, outcome, result);
+#endif
+    if (result == BC250_FLIP_RESULT_REFUSED)
+    {
+        // Nothing written: A after the fact (DcnFlipSourceAddress's own checks). The record goes back to the object
+        // the previous flip left there, unless a destroy took it away meanwhile.
+        InterlockedCompareExchange64(&source->ScanoutObject, previous, record);
+        return WddmFlipRefuse(Flip, status);
+    }
+    // Drop: the write sequence ran, so the plane holds this surface and not the pending one. This also covers
+    // FAULT_PROGRAM below, where the plane may already read the new object.
+    WddmPendingScanoutDrop(source);
+    if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)
+    {
+        // The write sequence ran and failed: unknown, never proof that nothing was written. E5; the record keeps
+        // the new object, which the plane may now read.
+        WddmFlipFault(device, wddm, BC250_FLIP_FAULT_PROGRAM, WddmFlipNode(args));
+        return STATUS_DEVICE_HARDWARE_ERROR;
+    }
+    return WddmFlipProgrammed(Flip, Surface, Generation, Changed, result, physical);
+}
+
+// Edge E with the flip gate closed (EnableVidPnFlip): publish only. The software timer reports Desired.
+static NTSTATUS WddmFlipSoftware(_In_ const BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface, BOOLEAN Changed)
+{
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_SOURCE_SCANOUT* source = Flip->Source;
+
+    WddmFlipPublish(source, Flip->Args, Surface, Flip->EffectiveImmediate);
+    if (WddmDisplayReadyPictureAllowed(Flip->Device)) source->PrimaryNeedsRestore = FALSE;
+    source->DesiredOwed = Flip->EffectiveImmediate ? FALSE : TRUE;
+    WddmLiftSoftwareBlank(Flip->Device);
+    // Drop: this publish replaced the address a pending restore was taken for.
+    WddmPendingScanoutDrop(source);
+    if (Changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&source->ScanoutObject, 0); }
+    return STATUS_SUCCESS;
+}
+
+// Target OTG route disappeared between Check and Flip (re-checked under L before any hardware write):
+// never write to the stopped OTG, never leave PendingValid = 1, and save PrimaryNeedsRestore = TRUE so the
+// surface programs cleanly when the route returns.
+//   This flip's allocation goes into the pending teardown record, not into the one the plane reads. Nothing is
+// written here and stopping a route writes no register either, so the plane still names the surface of the last
+// programmed flip; overwriting that record would hide that surface from DestroyAllocation for as long as the
+// route stays stopped, which is not one frame but as long as the monitor is away. The new surface needs a
+// record of its own all the same, because the restore will program it: with neither record kept, VidMm is free
+// to hand out storage that the plane names or that the restore is about to name. A destroy of the pending
+// surface only invalidates the pending restore, which the next flip undoes.
+//  - MPO3: complete immediately on return (FlipConvertedToImmediate for non-immediate planes, Hsync = 0).
+//  - MPO2 / legacy FlipImmediate: complete immediately on return.
+//  - MPO2 / legacy FlipOnNextVSync: keep DesiredOwed = TRUE and queue the existing DPC path to retire once
+//    via WddmNotifyRoutine if the route is still gone on this epoch.
+static BOOLEAN WddmFlipRouteStoppedLocked(_Inout_ BC250_WDDM_FLIP* Flip, _In_ const BC250_FLIP_SURFACE* Surface,
+                                          ULONG Generation, BOOLEAN Changed)
+{
+    BC250_DEVICE* device = Flip->Device;
+    BC250_WDDM* wddm = Flip->Wddm;
+    BC250_SOURCE_SCANOUT* source = Flip->Source;
+    const BOOLEAN immediateComplete = (Flip->Mpo3 || Flip->Args->Flags.FlipImmediate) ? TRUE : FALSE;
+
+    if (!device->VidPnFlipEnabled || Bc250OtgRunningCloneCount(device->Otg, Flip->Args->VidPnSourceId) != 0u)
+        return FALSE;
+
+    {
+        const D3DDDI_VIDEO_PRESENT_TARGET_ID boundTarget =
+            Bc250OtgBoundTargetForSource(device->Otg, Flip->Args->VidPnSourceId,
+                                         (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu);
+        if (boundTarget != (D3DDDI_VIDEO_PRESENT_TARGET_ID)0xFFFFFFFFu && boundTarget != 0u)
+            source->LastTargetId = boundTarget;
+    }
+
+    device->PendingVrrVTotalMin = 0u;
+    device->PendingVrrVTotalMax = 0u;
+    Flip->EffectiveImmediate = immediateComplete;
+    InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 1u));
+    // Take: nothing is written here, so this surface waits for a restore of its address.
+    WddmPendingScanoutTake(source, (ULONGLONG)WddmFlipScanoutSerial(Flip, Surface),
+                           (ULONGLONG)Flip->Args->PrimaryAddress.QuadPart);
+    WddmFlipPublish(source, Flip->Args, Surface, immediateComplete);
+    source->PrimaryNeedsRestore = TRUE;
+    source->DesiredOwed = immediateComplete ? FALSE : TRUE;
+    if (!immediateComplete)
+    {
+        source->StoppedRouteEpoch = (Generation + 2u) | 1u;
+        if (device->Dxgk.DxgkCbQueueDpc != NULL)
+            device->Dxgk.DxgkCbQueueDpc(device->Dxgk.DeviceHandle);
+    }
+    if (Changed) InterlockedIncrement(&wddm->Flips);
+    InterlockedExchange(&source->PrimarySequence, (LONG)(Generation + 2u));
+    Flip->Result = STATUS_SUCCESS;
+    return TRUE;
 }
 
 // The flip transaction, inside L: at DIRQL from dxgmms2's own synchronized call, or inside the low entry's section.
 // The edges of flip_state.h in their order: F0 FAULTING, F1 overlap, A admission, W a writer (deposit), E program.
+// Args->Duration is the frame time of the flip: from the MPO3 entry after the rule of Bc250VrrFlipFrameTime.
 static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
 {
     BC250_WDDM_FLIP* flip = (BC250_WDDM_FLIP*)Context;
     BC250_DEVICE* device = flip->Device;
     BC250_WDDM* wddm = flip->Wddm;
+    BC250_SOURCE_SCANOUT* source = flip->Source;
     const DXGKARG_SETVIDPNSOURCEADDRESS* args = flip->Args;
-    const ULONG generation = (ULONG)wddm->PrimarySequence;
-    BOOLEAN immediate = args->Flags.FlipImmediate ? TRUE : FALSE;
-    // A refusal cannot report completion: immediate SUCCESS retires the OS
-    // primary. M904's legacy exclusive queue assertion is an OS error-path
-    // risk, not permission to acknowledge an unimplemented request.
-    const BOOLEAN exclusive = args->Flags.IndependentFlipExclusive ? TRUE : FALSE;
+    const ULONG generation = (ULONG)source->PrimarySequence;
     const LONGLONG address = args->PrimaryAddress.QuadPart;
-    BC250_FLIP_FACTS facts;
-    ULONG edge, pitch, planeFormat;
-    const BC250_PLANE_ENCODING* plane;
-    ULONGLONG bytes = 0;
-    BOOLEAN changed, scanout = FALSE, vrrValid = FALSE;
-    ULONG vrrState = BC250_VRR_STATE_INACTIVE, vrrFixedHz = 0u;
-    uint32_t vrrMin = 0u, vrrMax = 0u;
-    BC250_WDDM_OBJECT* scanoutObject = NULL;
-    NTSTATUS status = STATUS_SUCCESS;
-    // BD-223: the surface has the shape's source size. A full-size flip with no allocation keeps the properties of
-    // the plane (the DDI's rule for a NULL hAllocation), and the shape is one of them: its surface is the same.
-    BC250_SCALER_PLAN kept;
-    const BC250_SCALER_PLAN* shape = flip->Shape;
-    ULONG width, height;
-    if (shape == NULL && args->hAllocation == NULL && DcnPlaneShapeCurrent(device, &kept)) shape = &kept;
-    width = shape ? shape->SourceWidth : DisplaySourceWidth(device);
-    height = shape ? shape->SourceHeight : DisplaySourceHeight(device);
+    BC250_FLIP_SURFACE surface;
+    BC250_FLIP_REFRESH refresh;
+    BOOLEAN changed;
+    ULONG edge;
+    NTSTATUS status;
 
-    // M15.14 increment 2, the kernel-side witness of the OS's flip mode, counted for every call, admitted or refused:
-    // these flags describe the video present source's mode, not this allocation. The bitfields are read, never a
-    // mask: the trailing comments of DXGK_SETVIDPNSOURCEADDRESS_FLAGS repeat 0x10 twice and are shifted by a bit from
-    // FlipStereoPreferRight on, so a transcribed number would report a run that did enter independent flip as a run
-    // that never did.
-    if (args->Flags.ModeChange) InterlockedIncrement(&wddm->ScanoutFlipFlags[0]);
-    if (args->Flags.FlipImmediate) InterlockedIncrement(&wddm->ScanoutFlipFlags[1]);
-    if (args->Flags.SharedPrimaryTransition) InterlockedIncrement(&wddm->ScanoutFlipFlags[2]);
-    if (args->Flags.IndependentFlipExclusive) InterlockedIncrement(&wddm->ScanoutFlipFlags[3]);
-    // A NULL allocation preserves current private properties; initially POST, whose format is the firmware's
-    // ARGB8888. The surface has the committed source mode's size (modeset.c). The bytes follow the format's own size,
-    // never a literal 4 (M15.14).
-    pitch=wddm->PrimaryPitch?wddm->PrimaryPitch:
-        (device->RuntimePostValid?device->RuntimePost.Pitch:device->Post.Pitch);
-    planeFormat=wddm->PrimaryPlaneFormat?wddm->PrimaryPlaneFormat:BC250_PLANE_FORMAT_ARGB8888;
-    plane=Bc250PlaneEncoding(planeFormat);
-    if (!plane || !DcnLinearSurfaceBytes(width,height,pitch,plane->BytesPerPixel,&bytes))
-        status=STATUS_INVALID_PARAMETER;
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 && !device->VidPnFlipEnabled)
+    // The one place of the effective flip type for every step below: the request here, the guard before edge E can lower it.
+    flip->EffectiveImmediate = (BOOLEAN)(args->Flags.FlipImmediate != 0);
+    WddmFlipCountFlags(wddm, args);
+    status = WddmFlipKeptSurface(flip, &surface);
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend) && !device->VidPnFlipEnabled)
     {
-        // Phase 1 DCN 3.1.4 inherited SDR: zero DMU writes; publish primary for software VSync timer retirement.
-        if (flip->Shape != NULL) {
-            flip->Result = STATUS_NOT_SUPPORTED;
-            return TRUE;
-        }
-        if (!NT_SUCCESS(status)) {
-            flip->Result = status;
-            return TRUE;
-        }
-        flip->EffectiveImmediate = immediate;
-        InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
-        WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
-        wddm->PrimaryNeedsRestore = FALSE;
-        wddm->DesiredOwed = immediate ? FALSE : TRUE;
-        InterlockedIncrement(&wddm->Flips);
-        InterlockedExchange64(&wddm->ScanoutObject, 0);
-        flip->Result = STATUS_SUCCESS;
-        InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 2u));
+        flip->Result = WddmFlipInherited(flip, &surface, status, generation);
         return TRUE;
     }
-    if (args->hAllocation)
-    {
-        // M15.14. The rule lives in scanout_admit.h, is host-tested through each of its refusals, and is still
-        // followed by dcn.c's AddressAllowed, which holds the address itself against the firmware plane and the VRAM
-        // carve-out. dxgkrnl's own shared primary asks for no scan-out and is admitted by the same four checks.
-        BC250_WDDM_OBJECT* allocation=WddmObject(args->hAllocation,BC250_WDDM_MAGIC_ALLOCATION);
-        BC250_SCANOUT_CANDIDATE candidate;
-        int admit;
-        RtlZeroMemory(&candidate,sizeof(candidate));
-        if (allocation) {
-            // A BC2A allocation has no LB7A description, so its scan-out words are the description; an LB7A one
-            // describes itself and left those words zero.
-            candidate.UmdAlloc=allocation->UmdAlloc?1:0;
-            candidate.ScanoutRequested=allocation->ScanoutRequested?1:0;
-            candidate.Scannable=allocation->Scannable?1:0;
-            candidate.Width=allocation->UmdAlloc?allocation->ScanoutWidth:allocation->Allocation.Width;
-            candidate.Height=allocation->UmdAlloc?allocation->ScanoutHeight:allocation->Allocation.Height;
-            candidate.Pitch=allocation->UmdAlloc?allocation->ScanoutPitch:allocation->Allocation.Pitch;
-            candidate.Format=allocation->UmdAlloc?allocation->ScanoutFormat:allocation->Allocation.Format;
-            candidate.Size=allocation->UmdAlloc?allocation->UmdBytes:allocation->Allocation.Size;
-            candidate.Segment=args->PrimarySegment;
-            candidate.Address=(ULONGLONG)args->PrimaryAddress.QuadPart;
-        }
-        // The predicate holds the candidate's 4 KiB alignment against the card address, which is what this DDI
-        // carries; the plane is given the translated physical one (dcn_translate.c). Page alignment survives that
-        // subtraction only while both bases are page-aligned themselves, so the invariant is checked here.
-        if (allocation && allocation->ScanoutRequested && !wddm->ScanoutAdmitGate)
-            admit=BC250_SCANOUT_GATED;      // the operator's switch: 0.7.205.1 behaviour for this start
-        else if (allocation && allocation->ScanoutRequested &&
-            ((device->VramMcBase | (ULONGLONG)device->VramPhysical.QuadPart) & 0xFFFull))
-            admit=BC250_SCANOUT_ALIGNMENT;
-        else
-            admit=Bc250ScanoutAdmit(allocation?&candidate:NULL,width,height,BC250_WDDM_SEGMENT_VRAM,&pitch,&bytes);
-        InterlockedIncrement(&wddm->ScanoutAdmits[admit]);
-        if (candidate.ScanoutRequested) InterlockedIncrement(&wddm->ScanoutRequests);
-        if (admit!=BC250_SCANOUT_ADMIT_OK) {
-            // A refusal publishes nothing: the plane keeps the surface it has. The line is logged after L, with a
-            // budget of its own (a refusal recurs for the life of the swap chain).
-            status=STATUS_INVALID_PARAMETER;
-            if (candidate.ScanoutRequested) { flip->LogRefusal=TRUE; flip->Admit=admit; flip->Candidate=candidate; }
-        }
-        else {
-            scanout=candidate.ScanoutRequested?TRUE:FALSE;
-            if (scanout) scanoutObject=allocation;
-            // Admission guarantees a plane encoding of the row's own size (scanout_admit.h).
-            planeFormat=Bc250PlaneFormatOf(candidate.Format);
-            status=STATUS_SUCCESS;
-        }
-    }
-    // BD-223: a shape of the multiplane-overlay DDI needs its allocation and the flip path; the deposit of a closed
-    // flip gate has no pipe to shape.
+    if (args->hAllocation) status = WddmFlipAdmit(flip, &surface);
+    // A shape of the multiplane-overlay DDI needs its allocation and the flip path; the deposit of a closed flip gate
+    // has no pipe to shape.
     if (flip->Shape && (args->hAllocation == NULL || !device->VidPnFlipEnabled)) status = STATUS_NOT_SUPPORTED;
-    flip->EffectiveImmediate = immediate;
 
-    RtlZeroMemory(&facts, sizeof(facts));
-    (void)WddmWriterRecoveryLocked(device);
-    facts.Faulting = wddm->Faulting != 0 ? 1u : 0u;
-    facts.GenerationOdd = generation & 1u;
-    facts.WriterActive = wddm->WriterActive ? 1u : 0u;
-    facts.Admitted = NT_SUCCESS(status) ? 1u : 0u;
-    // With the flip gate closed (EnableVidPnFlip) no request reaches the plane, so none is immediate for it.
-    facts.Immediate = immediate && device->VidPnFlipEnabled ? 1u : 0u;
-    facts.Resumed = wddm->WriterResumed ? 1u : 0u;
-    // A readback only where a rule uses it: an immediate request during a writer (W-i).
-    if (facts.WriterActive && facts.Immediate) facts.Drained = DcnHubpDrained(device) == 1 ? 1u : 0u;
-    edge = Bc250FlipEdge(&facts);
-    InterlockedIncrement(&wddm->FlipEdges[edge]);
-    // The format is part of what the plane shows: the same address in another format is a change.
-    // BD-223: so is the same address in another pipe shape.
-    changed = wddm->PrimaryNeedsRestore || wddm->PrimaryAddress.QuadPart != address || pitch != wddm->PrimaryPitch ||
-              planeFormat != wddm->PrimaryPlaneFormat ||
-              InterlockedCompareExchange(&device->CommitBlankPending, 0, 0) != 0 ||
-              !DcnPlaneShapeIs(device, shape);
-
+    edge = WddmFlipDecide(flip, status, generation);
+    changed = WddmFlipChanges(flip, &surface);
     switch (edge)
     {
     case BC250_FLIP_EDGE_FAULTING:
@@ -13871,195 +16363,49 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
         return TRUE;
     case BC250_FLIP_EDGE_REFUSED:
-        if (exclusive && immediate) { InterlockedIncrement(&wddm->ExclusiveRefused); flip->Result = status; }
-        else { if (exclusive) InterlockedIncrement(&wddm->ExclusiveFailed); flip->Result = status; }
+        flip->Result = WddmFlipRefuse(flip, status);
         return TRUE;
     case BC250_FLIP_EDGE_DEPOSIT_VSYNC:
     case BC250_FLIP_EDGE_DEPOSIT_DRAINED:
     case BC250_FLIP_EDGE_DEPOSIT_UNPROVEN:
-        // A safe bridge does not implement the requested flip. Do not promise
-        // immediate or next-VSync presentation while a long writer owns the pipe.
-        // Refusal preserves OS ownership and is ordinary contention, not E5.
-        if (device->VidPnFlipEnabled) {
-            InterlockedIncrement(&wddm->WriterBusy);
-            if (wddm->WriterKind < BC250_WRITER_KINDS)
-                InterlockedIncrement(&wddm->WriterBusyByKind[wddm->WriterKind]);
-            flip->Result = STATUS_DEVICE_BUSY;
-            return TRUE;
-        }
-        // Gate-closed software reporting keeps its existing Desired route.
-        InterlockedExchange64(&wddm->ScanoutObject, (LONG64)(scanoutObject ? scanoutObject->Serial : 0ull));
-        WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
-        wddm->PrimaryNeedsRestore = TRUE;
-        wddm->WriterDeposit = TRUE;
-        wddm->DepositSequence++;
-        wddm->DesiredOwed = immediate ? FALSE : TRUE;
-        if (changed) InterlockedIncrement(&wddm->Flips);
-        if (edge == BC250_FLIP_EDGE_DEPOSIT_UNPROVEN) WddmWuRecord(wddm, args, generation);
-        flip->Result = STATUS_SUCCESS;
+        flip->Result = WddmFlipDuringWriter(flip, &surface, edge, generation, changed);
         return TRUE;
     default:
         break;
     }
 
-    // Wave D2c: evaluate VRR Duration only on edge E (WriterActive == 0 under interrupt lock L),
-    // strictly serialized against every WddmPrimaryExclusiveBegin/ClearDeviceVrrState writer.
-    // A VRR Duration change that moves OTG_V_TOTAL_MIN/MAX is also a hardware change so
-    // same-address flips still program OPTC DRR and notify ConnectorWorker.
-    device->PendingVrrVTotalMin = 0u;
-    device->PendingVrrVTotalMax = 0u;
-    if (device->VidPnFlipEnabled &&
-        Bc250DcnCapsVrr(device->DcnCaps) &&
-        InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0 &&
-        Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
-                                         args->Duration, &vrrMin, &vrrMax,
-                                         (unsigned*)&vrrState, (unsigned*)&vrrFixedHz))
-    {
-        vrrValid = TRUE;
-        if ((LONG)vrrMin != InterlockedCompareExchange(&device->LastProgrammedVTotalMin, 0, 0) ||
-            (LONG)vrrMax != InterlockedCompareExchange(&device->LastProgrammedVTotalMax, 0, 0))
-        {
-            device->PendingVrrVTotalMin = vrrMin;
-            device->PendingVrrVTotalMax = vrrMax;
-            changed = TRUE;
-        }
-    }
+    if (WddmFlipRouteStoppedLocked(flip, &surface, generation, changed)) return TRUE;
 
-    // BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: on edge E, an immediate flip is safe only when the hardware
+    if (WddmFlipRefresh(flip, &refresh)) changed = TRUE;
+    // The rule of SupportMultiPlaneOverlayImmediateFlip: on edge E an immediate flip is safe only when the hardware
     // plane already matches (shape, requestor/display plan, pitch, format via the single shared DcnFlipIsAddressOnly
     // predicate) and no restore is pending (retained D3/D0 resume or writer bridge). When the hardware flip gate is
     // closed no register write or DcnImmediateObserve occurs, so software-only reporting keeps the request.
-    if (immediate && device->VidPnFlipEnabled &&
-        (wddm->PrimaryNeedsRestore || !DcnFlipIsAddressOnly(device, shape, pitch, planeFormat)))
-        immediate = FALSE;
-    flip->EffectiveImmediate = immediate;
+    if (flip->EffectiveImmediate && device->VidPnFlipEnabled &&
+        (source->PrimaryNeedsRestore ||
+         (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4 &&
+          (args->VidPnSourceId != 0u || WddmSourceHasNonOtg0OrClone(device, args->VidPnSourceId))) ||
+         !DcnFlipIsAddressOnly(device, surface.Shape, surface.Pitch, surface.PlaneFormat)))
+        flip->EffectiveImmediate = FALSE;
 
     // E: no writer, an even generation. The generation is odd while this transaction runs, so that the vblank DPC's
     // lock-free reads (WddmReadCompletedPrimary) never cross it.
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 1u));
+    InterlockedExchange(&source->PrimarySequence, (LONG)(generation + 1u));
     if (!device->VidPnFlipEnabled)
-    {
-        // The flip gate is closed (EnableVidPnFlip): publish only. The software timer reports Desired.
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
-        WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
-        wddm->PrimaryNeedsRestore = FALSE;
-        wddm->DesiredOwed = immediate ? FALSE : TRUE;
-        WddmLiftSoftwareBlank(device);
-        if (changed) { InterlockedIncrement(&wddm->Flips); InterlockedExchange64(&wddm->ScanoutObject, 0); }
-        flip->Result = STATUS_SUCCESS;
-    }
-    else if (!changed && !(immediate && DcnFlipPending(device, (ULONGLONG)address)))
+        flip->Result = WddmFlipSoftware(flip, &surface, changed);
+    else if (changed || (flip->EffectiveImmediate &&
+                         WddmFlipPendingForSource(device, args->VidPnSourceId, (ULONGLONG)address)))
+        flip->Result = WddmFlipProgram(flip, &surface, &refresh, generation, changed);
+    else
     {
         // The address is published already. A next-VSync request waits for the report that carries it; an immediate
         // one is complete by the stricter vblank test (DcnFlipPending: the pending bit clear and EARLIEST_INUSE on it).
-        device->PendingVrrVTotalMin = 0u;
-        device->PendingVrrVTotalMax = 0u;
-        if (vrrValid) ConnectorQueueVrrState(device, vrrState, vrrFixedHz);
-        wddm->DesiredOwed = immediate ? FALSE : TRUE;
+        if (refresh.Valid) ConnectorQueueVrrState(device, refresh.State, refresh.FixedHz);
+        if (flip->EffectiveImmediate || !source->DesiredOwed) source->PreviousPrimaryAddress.QuadPart = 0;
+        source->DesiredOwed = (BOOLEAN)!flip->EffectiveImmediate;
         flip->Result = STATUS_SUCCESS;
     }
-    else
-    {
-        // E2 and E3. An immediate request for the address already published but still pending after a next-VSync
-        // request for it is programmed again with the immediate type (same-address promotion). The teardown record
-        // is taken before the plane is programmed, not after: a record published after the write would leave a window
-        // in which DestroyAllocation frees a buffer the plane reads, with no way back on a part with no GPU reset
-        // (facts M53). A record taken for a buffer the plane has not reached yet only restores the firmware surface
-        // early, which the next flip undoes.
-        const LONG64 record = (LONG64)(scanoutObject ? scanoutObject->Serial : 0ull);
-        const LONG64 previous = InterlockedExchange64(&wddm->ScanoutObject, record);
-        LONGLONG programStart;
-        BOOLEAN wrote = FALSE;
-        ULONG proof = 0, result, outcome = 0;
-        ULONGLONG physical = 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        // Lab flavour (WddmWitness): the flip event cleared before the programming and outside the observation's
-        // bound, so that an event read after the decision is this flip's.
-        BC250_DCN_WITNESS_ARM witnessArm;
-        DcnWitnessArm(device, immediate, &witnessArm);
-#endif
-        {
-            // Only the effective immediate flip needs the observation interval.
-            programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;
-            status = DcnFlipSourceAddressShaped(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
-                                                shape, &physical, &wrote);
-            if (NT_SUCCESS(status) && device->PendingVrrVTotalMin != 0u)
-            {
-                InterlockedExchange(&device->LastProgrammedVTotalMin, (LONG)device->PendingVrrVTotalMin);
-                InterlockedExchange(&device->LastProgrammedVTotalMax, (LONG)device->PendingVrrVTotalMax);
-            }
-            device->PendingVrrVTotalMin = 0u;
-            device->PendingVrrVTotalMax = 0u;
-            if (NT_SUCCESS(status) && vrrValid)
-                ConnectorQueueVrrState(device, vrrState, vrrFixedHz);
-        }
-        if (wrote && NT_SUCCESS(status) && immediate)
-        {
-            const LONGLONG programEnd = KeQueryPerformanceCounter(NULL).QuadPart;
-            outcome = DcnImmediateObserve(device, (ULONGLONG)address, physical, programStart, programEnd,
-                                          &wddm->PrimarySequence, generation + 1u, args->Flags.Value);
-            proof = (outcome == BC250_DCN_IMMEDIATE_DONE || outcome == BC250_DCN_IMMEDIATE_DONE_LATE) ? 1u : 0u;
-        }
-        result = Bc250FlipResult(wrote ? 1u : 0u, NT_SUCCESS(status) ? 1u : 0u, immediate ? 1u : 0u, proof);
-        InterlockedIncrement(&wddm->FlipResults[result]);
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        // Lab flavour: the witnesses, after the decision and never before it.
-        if (wrote && NT_SUCCESS(status) && immediate)
-            WddmWitness(device, wddm, &witnessArm, args, physical, generation + 1u, outcome, result);
-#endif
-        if (result == BC250_FLIP_RESULT_REFUSED)
-        {
-            // Nothing written: A after the fact (DcnFlipSourceAddress's own checks). The record goes back to the object
-            // the previous flip left there, unless a destroy took it away meanwhile.
-            InterlockedCompareExchange64(&wddm->ScanoutObject, previous, record);
-            if (exclusive && immediate) InterlockedIncrement(&wddm->ExclusiveRefused);
-            else if (exclusive) InterlockedIncrement(&wddm->ExclusiveFailed);
-            flip->Result = status;
-        }
-        else if (result == BC250_FLIP_RESULT_FAULT_PROGRAM)
-        {
-            // The write sequence ran and failed: unknown, never proof that nothing was written. E5; the record keeps
-            // the new object, which the plane may now read.
-            WddmFlipFault(device, wddm, BC250_FLIP_FAULT_PROGRAM, WddmFlipNode(args));
-            flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
-        }
-        else
-        {
-            // Programmed. Desired is the request in both cases, because the hardware has it: SUCCESS, or U (E3
-            // without P'), which is E5 (section 7.2; facts M903: P' held in the call for every immediate flip
-            // measured, the vertical blank included).
-            if (!changed) InterlockedIncrement(&wddm->ImmediatePromotions);
-            if (planeFormat < BC250_PLANE_FORMATS) InterlockedIncrement(&wddm->ScanoutFlipsByFormat[planeFormat]);
-            WddmFlipPublish(wddm, args, pitch, bytes, planeFormat);
-            wddm->PrimaryNeedsRestore = FALSE;
-            InterlockedExchange(&wddm->PrimaryProgrammedSequence, (LONG)(generation + 2u));
-            if (changed) InterlockedIncrement(&wddm->Flips);
-            if (changed && scanout)
-            {
-                // Only a flip the hardware was written with counts as a scan-out flip, and its line gives the address
-                // the plane was given, so that the display side of an ETW capture can be matched to this allocation.
-                InterlockedIncrement(&wddm->ScanoutFlips);
-                flip->LogScanout = TRUE;
-                flip->Physical = physical;
-                flip->Pitch = pitch;
-                flip->Bytes = bytes;
-                flip->PlaneFormat = planeFormat;
-            }
-            if (result == BC250_FLIP_RESULT_UNPROVEN)
-            {
-                WddmFlipFault(device, wddm, BC250_FLIP_FAULT_UNPROVEN, WddmFlipNode(args));
-                flip->Result = STATUS_DEVICE_HARDWARE_ERROR;
-            }
-            else
-            {
-                DcnCommitBlankLift(device);
-                wddm->DesiredOwed = immediate ? FALSE : TRUE;
-                flip->Result = STATUS_SUCCESS;
-            }
-        }
-    }
-    InterlockedExchange(&wddm->PrimarySequence, (LONG)(generation + 2u));
+    InterlockedExchange(&source->PrimarySequence, (LONG)(generation + 2u));
     return TRUE;
 }
 
@@ -14078,11 +16424,13 @@ static BOOLEAN WddmFlipLocked(_In_ PVOID Context)
     if (NT_SUCCESS(flip->Result))
     {
         if (flip->Mpo3)
-            Bc250Mpo3Flipped(&flip->Wddm->Mpo3, flip->Wddm->PrimaryAddress.QuadPart, flip->PresentId,
+            Bc250Mpo3Flipped(&flip->Source->Mpo3, flip->Source->PrimaryAddress.QuadPart, flip->PresentId,
                              flip->EffectiveImmediate ? 1u : 0u);
         else
-            Bc250Mpo3Legacy(&flip->Wddm->Mpo3);
+            Bc250Mpo3Legacy(&flip->Source->Mpo3);
     }
+    else
+        flip->EffectiveImmediate = FALSE;  // The entry reports the type of an accepted flip only.
     us = KeQueryPerformanceCounter(NULL).QuadPart - start;
     if (frequency > 0 && us > 0)
     {
@@ -14096,7 +16444,7 @@ static BOOLEAN WddmFlipLocked(_In_ PVOID Context)
 // The two entries of a flip (below), for SetVidPnSourceAddress and, with Shape, for the plane 0 of
 // SetVidPnSourceAddressWithMultiPlaneOverlay2 (BD-223). Mpo3 with its PresentId: plane 0 of
 // SetVidPnSourceAddressWithMultiPlaneOverlay3 (BD-307). EffectiveImmediate, when non-NULL, reports whether
-// the flip remained immediate after the address-only guard (FALSE when demoted to next-VSync).
+// the flip remained immediate after the address-only guard (FALSE when demoted to next-VSync or refused).
 static NTSTATUS WddmFlipEntryEx(_In_ const HANDLE hAdapter,
                                 _In_ const DXGKARG_SETVIDPNSOURCEADDRESS* pSetVidPnSourceAddress,
                                 _In_opt_ const BC250_SCALER_PLAN* Shape, BOOLEAN Mpo3, ULONGLONG PresentId,
@@ -14111,17 +16459,20 @@ static NTSTATUS WddmFlipEntryEx(_In_ const HANDLE hAdapter,
     // DxgkCbSynchronizeExecution section. Log lines and WddmVSyncArm come after the transaction, for the low entry only:
     // GuardLog drops a line above DISPATCH_LEVEL, and WddmVSyncArm takes a spin lock.
     const BOOLEAN high = (KeGetCurrentIrql() > DISPATCH_LEVEL);
+    BC250_SOURCE_SCANOUT* source;
     BC250_WDDM_FLIP flip;
 
     if (EffectiveImmediate != NULL) *EffectiveImmediate = FALSE;
     if (device == NULL || pSetVidPnSourceAddress == NULL) return STATUS_INVALID_PARAMETER;
-    if (pSetVidPnSourceAddress->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
     wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;
+    source = WddmSource(wddm, pSetVidPnSourceAddress->VidPnSourceId);
+    if (source == NULL) return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(&flip, sizeof(flip));
     flip.Device = device;
     flip.Wddm = wddm;
+    flip.Source = source;
     flip.Args = pSetVidPnSourceAddress;
     flip.Shape = Shape;
     flip.Mpo3 = Mpo3;
@@ -14201,6 +16552,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddress(_In_ const HANDLE hAdapter,
 typedef struct _BC250_WDDM_MPO3_KEEP {
     BC250_DEVICE* Device;
     BC250_WDDM* Wddm;
+    BC250_SOURCE_SCANOUT* Source;
     BOOLEAN Plane;                      // FALSE: PlaneCount 0, no PresentId to report
     ULONGLONG PresentId;
     UINT Duration;
@@ -14211,14 +16563,16 @@ static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
 {
     BC250_WDDM_MPO3_KEEP* keep = (BC250_WDDM_MPO3_KEEP*)Context;
     BC250_DEVICE* device = keep->Device;
-    if (keep->Wddm->WriterActive) {
+    BC250_SOURCE_SCANOUT* source = keep->Source;
+    if (source->WriterActive) {
         InterlockedIncrement(&keep->Wddm->WriterBusy);
         keep->Status = STATUS_RETRY;
         return TRUE;
     }
-    if (keep->Plane) Bc250Mpo3Kept(&keep->Wddm->Mpo3, keep->PresentId);
-    else Bc250Mpo3Enter(&keep->Wddm->Mpo3);
+    if (keep->Plane) Bc250Mpo3Kept(&source->Mpo3, keep->PresentId);
+    else Bc250Mpo3Enter(&source->Mpo3);
     if (device != NULL && device->VidPnFlipEnabled &&
+        Bc250OtgRunningCloneCount(device->Otg, WddmSourceId(keep->Wddm, source)) != 0u &&
         Bc250DcnCapsVrr(device->DcnCaps) &&
         InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0)
     {
@@ -14249,14 +16603,15 @@ static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
 // A request with no new surface, inside L like every write of the tracker. Above DISPATCH_LEVEL the call is dxgmms2's
 // synchronized one (the ...MultiPlaneOverlayAtISR frame of the 0x139 stack, the same path as the high entry of the
 // flip, facts M904), so L is held and the routine runs directly; at or below it, inside one section.
-static NTSTATUS WddmMpo3Keep(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, BOOLEAN Plane, ULONGLONG PresentId,
-                             UINT Duration)
+static NTSTATUS WddmMpo3Keep(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm, _Inout_ BC250_SOURCE_SCANOUT* Source,
+                             BOOLEAN Plane, ULONGLONG PresentId, UINT Duration)
 {
     BC250_WDDM_MPO3_KEEP keep;
     NTSTATUS section;
 
     keep.Device = Device;
     keep.Wddm = Wddm;
+    keep.Source = Source;
     keep.Plane = Plane;
     keep.PresentId = PresentId;
     keep.Duration = Duration;
@@ -14281,14 +16636,17 @@ static void WddmMpo3Rect(_In_ const RECT* From, _Out_ BC250_MPO3_RECT* To)
 }
 
 // The facts of one plane for Bc250Mpo3PlaneVerdict, against the committed source mode. Post is the post-composition
-// of source 0, NULL for none.
+// of SourceId, NULL for none.
 static void WddmMpo3PlaneOf(_In_ BC250_DEVICE* Device, UINT PlaneCount, UINT SourceId, UINT LayerIndex,
                             _In_ const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3* A,
                             _In_opt_ const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* Post, _Out_ BC250_MPO3_PLANE* P)
 {
+    const BC250_WDDM* wddm = WddmOf(Device);
+
     RtlZeroMemory(P, sizeof(*P));
     P->PlaneCount = PlaneCount;
     P->SourceId = SourceId;
+    P->SourceCount = wddm != NULL ? WddmActiveSources(wddm) : 0u;
     P->LayerIndex = LayerIndex;
     WddmMpo3Rect(&A->SrcRect, &P->Src);
     WddmMpo3Rect(&A->DstRect, &P->Dst);
@@ -14304,9 +16662,12 @@ static void WddmMpo3PlaneOf(_In_ BC250_DEVICE* Device, UINT PlaneCount, UINT Sou
         WddmMpo3Rect(&Post->SrcRect, &P->PostSrc);
         WddmMpo3Rect(&Post->DstRect, &P->PostDst);
     }
-    P->ModeWidth = DisplaySourceWidth(Device);
-    P->ModeHeight = DisplaySourceHeight(Device);
-    P->AllowHdr10 = (Bc250DcnCapsHdr10(Device->DcnCaps) &&
+    {
+        const BC250_SOURCE_SCANOUT* src = (wddm != NULL) ? WddmSource((BC250_WDDM*)wddm, SourceId) : NULL;
+        P->ModeWidth = WddmSourceModeWidth(Device, src);
+        P->ModeHeight = WddmSourceModeHeight(Device, src);
+    }
+    P->AllowHdr10 = (SourceId == 0u && Bc250DcnCapsHdr10(Device->DcnCaps) &&
                      InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) != 0) ? 1u : 0u;
 }
 
@@ -14334,15 +16695,16 @@ static BOOLEAN WddmScanoutDescribe(_In_opt_ HANDLE hAllocation, _Out_ BC250_SCAN
 
 // The scan-out rule for an allocation of a Check, before it has an address, against the committed source mode: the
 // rule of the full-size plane. The transaction admits the flip again with its address and segment.
-static int WddmMpo3Admit(_In_ BC250_DEVICE* Device, _In_ const BC250_WDDM* Wddm, _In_opt_ HANDLE hAllocation,
-                         _Out_ BC250_SCANOUT_CANDIDATE* Candidate)
+static int WddmMpo3Admit(_In_ BC250_DEVICE* Device, _In_ const BC250_WDDM* Wddm, UINT SourceId,
+                         _In_opt_ HANDLE hAllocation, _Out_ BC250_SCANOUT_CANDIDATE* Candidate)
 {
+    const BC250_SOURCE_SCANOUT* src = WddmSource((BC250_WDDM*)Wddm, SourceId);
     ULONG pitch = 0;
     ULONGLONG bytes = 0;
 
     if (!WddmScanoutDescribe(hAllocation, Candidate)) return BC250_SCANOUT_NO_ALLOCATION;
     if (Candidate->ScanoutRequested && !Wddm->ScanoutAdmitGate) return BC250_SCANOUT_GATED;
-    return Bc250ScanoutAdmit(Candidate, DisplaySourceWidth(Device), DisplaySourceHeight(Device),
+    return Bc250ScanoutAdmit(Candidate, WddmSourceModeWidth(Device, src), WddmSourceModeHeight(Device, src),
                              BC250_WDDM_SEGMENT_VRAM, &pitch, &bytes);
 }
 
@@ -14381,10 +16743,12 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
     wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    // One display source owns the overlay pipeline (docs/design/mpo.md, The hardware). Any other source is a
-    // request this adapter cannot answer, and the set-address flip of the same family refuses it the same way.
-    if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
-    if (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS) stretch = 1;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (GuardLabComposeWindows()) return STATUS_NOT_SUPPORTED;
+#endif
+    // Validate against active sources in this start inventory; out-of-range sources fail with INVALID_PARAMETER.
+    if (WddmSource(wddm, pCaps->VidPnSourceId) == NULL) return STATUS_INVALID_PARAMETER;
+    if (pCaps->VidPnSourceId == 0 && (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_STRETCH_CAPS)) stretch = 1;
     immediate = WddmMpoImmediateFlipSupported(
         (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK) ? TRUE : FALSE, BC250_WDDM_FLIP_IMMEDIATE_MMIO,
         device->WddmLevel);
@@ -14419,12 +16783,13 @@ static NTSTATUS Bc250WddmGetPostCompositionCaps(_In_ const HANDLE hAdapter,
                                                 _Inout_ DXGKARG_GETPOSTCOMPOSITIONCAPS* pCaps)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    BC250_WDDM* wddm = hAdapter != NULL ? WddmOf(hAdapter) : NULL;
     LONG note;
 
     if (pCaps == NULL || hAdapter == NULL) return STATUS_INVALID_PARAMETER;
-    if (WddmOf(hAdapter) == NULL) return STATUS_DEVICE_NOT_READY;
+    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
+    if (WddmSource(wddm, pCaps->VidPnSourceId) == NULL) return STATUS_INVALID_PARAMETER;
     // A post-composition of anything but the identity is refused by the same check (BC250_MPO3_POST), so no
     // post-composition scaling is offered, in either flavour and for every selector value.
     WddmMpoCapsFactor(&pCaps->MaxStretchFactor, BC250_WDDM_MPO_ONE_BITS);
@@ -14449,7 +16814,7 @@ typedef struct _BC250_WDDM_PLANE_ATTRS {
     const RECT* Clip;
     BOOLEAN Mirror;                     // DXGK_MULTIPLANE_OVERLAY_FLAGS VerticalFlip or HorizontalFlip
     BOOLEAN AlphaBlend, Interlaced, Stereo;
-    UINT Rotation, ColorSpace, StretchQuality;
+    UINT SourceId, Rotation, ColorSpace, StretchQuality;
 } BC250_WDDM_PLANE_ATTRS;
 
 static void WddmPlaneAttrs3(_In_ const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3* A, _Out_ BC250_WDDM_PLANE_ATTRS* To)
@@ -14459,6 +16824,7 @@ static void WddmPlaneAttrs3(_In_ const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3* A, _
     To->AlphaBlend = A->Blend.AlphaBlend ? TRUE : FALSE;
     To->Interlaced = FALSE;
     To->Stereo = FALSE;
+    To->SourceId = 0u;
     To->Rotation = (UINT)A->Rotation;
     To->ColorSpace = (UINT)A->ColorSpaceType;
     To->StretchQuality = (UINT)A->StretchQuality;
@@ -14494,16 +16860,20 @@ static void WddmPlaneRequestOf(_In_ BC250_DEVICE* Device, _In_ const BC250_WDDM*
     if (R->PlaneFormat != BC250_PLANE_FORMAT_ARGB8888 && !DcnPlaneFormatsOpen(Device))
         R->PlaneFormat = BC250_PLANE_FORMAT_NONE;
     {
+        const BC250_SOURCE_SCANOUT* src = WddmSource((BC250_WDDM*)Wddm, A->SourceId);
         const BOOLEAN hdr10Cap = Bc250DcnCapsHdr10(Device->DcnCaps) ? TRUE : FALSE;
-        const BOOLEAN hdr10Active = hdr10Cap && InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) != 0;
-        R->TenBitSource = (hdr10Cap &&
+        const BOOLEAN hdr10Active = (A->SourceId == 0u) && hdr10Cap &&
+            InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) != 0;
+        R->TenBitSource = (A->SourceId == 0u && hdr10Cap &&
             InterlockedCompareExchange(&Device->CommittedWireBpc, 0, 0) == 10 &&
             ReadULongNoFence(&Device->CommittedSourceFormat) == (ULONG)D3DDDIFMT_A2B10G10R10) ? 1 : 0;
-        R->SourceModeWidth = DisplaySourceWidth(Device);
-        R->SourceModeHeight = DisplaySourceHeight(Device);
-        // The active area of the timing: the firmware's, or the one a runtime display change committed (the rule of
-        // DcnPlanePitch). dcn_plane.c refuses a source mode of another size, which stage A scales already.
-        if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0)) {
+        R->SourceModeWidth = WddmSourceModeWidth(Device, src);
+        R->SourceModeHeight = WddmSourceModeHeight(Device, src);
+        if (A->SourceId != 0u) {
+            R->TargetWidth = R->SourceModeWidth;
+            R->TargetHeight = R->SourceModeHeight;
+            R->RequiredPitch = DcnPrimaryPitch(R->SourceModeWidth);
+        } else if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0)) {
             R->TargetWidth = Device->RuntimePost.Width;
             R->TargetHeight = Device->RuntimePost.Height;
         } else {
@@ -14557,6 +16927,12 @@ static unsigned WddmMpo3CheckScaled(_In_ BC250_DEVICE* Device, _In_ const BC250_
     ULONG verdict;
 
     RtlZeroMemory(&dml, sizeof(dml));
+    // Scaled plane-0 scaler/DML programming stays gated to source 0 until per-pipe scaler/DML lands in Step 9.
+    if (P->VidPnSourceId != 0) {
+        *Scanout = BC250_SCANOUT_NO_ALLOCATION;
+        *PlaneVerdict = BC250_PLANE_ARGS;
+        return BC250_MPO3_SOURCE;
+    }
     WddmPlaneAttrs3(&P->PlaneAttributes, &attrs);
     WddmPlaneRequestOf(Device, Wddm, PlaneCount, P->LayerIndex, TRUE, P->hAllocation, &attrs, &r, Scanout);
     verdict = Bc250PlanePrepare(&r, &plan);
@@ -14589,19 +16965,23 @@ static NTSTATUS WddmMpo3GroupDescribe(_In_ BC250_DEVICE* Device, _In_ const DXGK
     _In_opt_ const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* Post, _In_reads_(2) const BC250_MPO_STORAGE* Storage,
     _Out_ BC250_OVERLAY_DESCRIPTION* Description)
 {
-    UINT i;
+    BC250_WDDM* wddm = WddmOf(Device);
+    UINT i, sourceId;
     RtlZeroMemory(Description, sizeof(*Description));
-    if (Check->PlaneCount != 2 || !Check->ppPlanes || !Check->ppPlanes[0] || !Check->ppPlanes[1])
+    if (wddm == NULL || Check->PlaneCount != 2 || !Check->ppPlanes || !Check->ppPlanes[0] || !Check->ppPlanes[1])
         return STATUS_INVALID_PARAMETER;
+    sourceId = Check->ppPlanes[0]->VidPnSourceId;
     Description->Count = 2;
+    Description->SourceId = sourceId;
+    Description->SourceCount = WddmActiveSources(wddm);
     for (i = 0; i < 2; i++) {
         const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2* p = Check->ppPlanes[i];
         const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES3* a = &p->PlaneAttributes;
         const BC250_WDDM_ALLOCATION_PRIVATE* s = &Storage[i].Surface;
         BC250_OVERLAY_INPUT* out = &Description->Plane[i];
         BC250_MPO3_PLANE facts;
-        if (p->VidPnSourceId != 0) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }
-        WddmMpo3PlaneOf(Device, 1, 0, 0, a, Post, &facts);
+        if (WddmSource(wddm, p->VidPnSourceId) == NULL || p->VidPnSourceId != sourceId) { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_INVALID_PARAMETER; }
+        WddmMpo3PlaneOf(Device, 1, p->VidPnSourceId, 0, a, Post, &facts);
         Description->PostCompositionChanged |= facts.PostPresent && (facts.PostFlags ||
             facts.PostRotation != BC250_MPO3_ROTATION_IDENTITY ||
             !Bc250Mpo3WholeMode(&facts.PostSrc, facts.ModeWidth, facts.ModeHeight) ||
@@ -14626,10 +17006,12 @@ static NTSTATUS WddmMpo3GroupDescribe(_In_ BC250_DEVICE* Device, _In_ const DXGK
             default: RtlZeroMemory(Description, sizeof(*Description)); return STATUS_NOT_SUPPORTED;
             }
         } else {
-            if (s->Format == D3DDDIFMT_A8R8G8B8) out->Format = BC250_LINEAR_BGRA8;
-            else if (s->Format == D3DDDIFMT_X8R8G8B8) out->Format = BC250_LINEAR_BGRX8;
-            else if (s->Format == D3DDDIFMT_A8B8G8R8) out->Format = BC250_LINEAR_RGBA8;
-            else { RtlZeroMemory(Description, sizeof(*Description)); return STATUS_NOT_SUPPORTED; }
+            switch (s->Format) {
+            case D3DDDIFMT_A8R8G8B8: out->Format = BC250_LINEAR_BGRA8; break;
+            case D3DDDIFMT_X8R8G8B8: out->Format = BC250_LINEAR_BGRX8; break;
+            case D3DDDIFMT_A8B8G8R8: out->Format = BC250_LINEAR_RGBA8; break;
+            default: RtlZeroMemory(Description, sizeof(*Description)); return STATUS_NOT_SUPPORTED;
+            }
             if ((UINT)a->ColorSpaceType != D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) {
                 RtlZeroMemory(Description, sizeof(*Description)); return STATUS_NOT_SUPPORTED;
             }
@@ -14647,6 +17029,24 @@ static NTSTATUS WddmMpo3CheckGroup(BC250_DEVICE* Device, BC250_WDDM* Wddm,
     const DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3* Check, const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* Post,
     BC250_LINK_OVERLAY_CHECK* Out);
 #endif
+
+static const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* WddmMpo3FindPost(
+    _In_ const DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3* Check, UINT SourceId)
+{
+    UINT i;
+    for (i = 0; Check->ppPostComposition != NULL && i < Check->PostCompositionCount; i++)
+        if (Check->ppPostComposition[i] != NULL && Check->ppPostComposition[i]->VidPnSourceId == SourceId)
+            return &Check->ppPostComposition[i]->PostComposition;
+    return NULL;
+}
+
+// Secondary sources require a mapped running OTG route before Check3 admits flips so no pending flip
+// can hang waiting for VSync retirement (Bc250DisplayStartInventory exposes 1 source today; Step 9
+// enables secondary OTG programming).
+static BOOLEAN WddmMpo3SourceRouteReady(_In_ const BC250_DEVICE* Device, UINT SourceId)
+{
+    return (SourceId == 0u || Bc250OtgRunningCloneCount(Device->Otg, SourceId) != 0u) ? TRUE : FALSE;
+}
 
 static DXGKDDI_CHECKMULTIPLANEOVERLAYSUPPORT3 Bc250WddmCheckMultiPlaneOverlaySupport3;
 static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapter,
@@ -14670,15 +17070,15 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
     wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_SUCCESS;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (GuardLabComposeWindows()) return STATUS_SUCCESS;
+#endif
     RtlZeroMemory(&candidate, sizeof(candidate));
     RtlZeroMemory(&plane, sizeof(plane));
     // The log budget first, so that the lines of one call carry one number.
     note = InterlockedIncrement(&wddm->Mpo3Notes);
-    for (i = 0; pCheck->ppPostComposition != NULL && i < pCheck->PostCompositionCount; i++)
-        if (pCheck->ppPostComposition[i] != NULL && pCheck->ppPostComposition[i]->VidPnSourceId == 0) {
-            post = &pCheck->ppPostComposition[i]->PostComposition;
-            break;
-        }
+    if (pCheck->PlaneCount != 0 && pCheck->ppPlanes != NULL) p = pCheck->ppPlanes[0];
+    post = WddmMpo3FindPost(pCheck, p ? p->VidPnSourceId : 0u);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     // BD-223 Part Y, lab flavour only: the preflight answer goes to the log and never to Supported, so the release
     // flavour does not pay for it (allocation, FPU save, DML under the connector lock) until it becomes the admission.
@@ -14697,14 +17097,14 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
         }
     }
 #endif
-    if (pCheck->PlaneCount != 0 && pCheck->ppPlanes != NULL && pCheck->ppPlanes[0] != NULL) {
-        p = pCheck->ppPlanes[0];
+    if (p != NULL) {
         WddmMpo3PlaneOf(device, pCheck->PlaneCount, p->VidPnSourceId, p->LayerIndex, &p->PlaneAttributes, post, &plane);
         verdict = Bc250Mpo3PlaneVerdict(&plane);
-        // BD-223: with the lab bit, the rule without the geometry test names the refusal of a plane 0 of another
-        // geometry (rotation, flags, blend, colour space, post-composition), and a plane that passes it goes to the
-        // scaled-plane rule, which takes the scan-out rule at the allocation's own size.
-        if (verdict == BC250_MPO3_GEOMETRY && (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
+        if (verdict == BC250_MPO3_OK && !WddmMpo3SourceRouteReady(device, p->VidPnSourceId))
+            verdict = BC250_MPO3_SOURCE;
+        // Full-size Check3 admits any active mapped source; scaled plane-0 stays gated to source 0 until Step 9.
+        if (verdict == BC250_MPO3_GEOMETRY && p->VidPnSourceId == 0 &&
+            (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
             verdict = Bc250Mpo3PlaneRule(&plane, 1u);
             scaled = verdict == BC250_MPO3_OK ? 1u : 0u;
         }
@@ -14715,7 +17115,7 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
         }
         // The scan-out rule after the geometry, and the gate last: a refused count or rectangle says more.
         if (verdict == BC250_MPO3_OK && !scaled) {
-            scanout = WddmMpo3Admit(device, wddm, p->hAllocation, &candidate);
+            scanout = WddmMpo3Admit(device, wddm, p->VidPnSourceId, p->hAllocation, &candidate);
             if (scanout != BC250_SCANOUT_ADMIT_OK) verdict = BC250_MPO3_SCANOUT;
         }
         if (verdict == BC250_MPO3_OK && !device->VidPnFlipEnabled) verdict = BC250_MPO3_GATE;
@@ -14753,9 +17153,9 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
 }
 
 // DIRQL-safe HDR10 static metadata handoff from MPO3 flips to ConnectorWorker (PASSIVE_LEVEL).
-static void WddmMpo3ProcessHdrMeta(_In_ BC250_DEVICE* Device, _In_opt_ const DXGK_HDR_METADATA* HdrMeta)
+static void WddmMpo3ProcessHdrMeta(_In_ BC250_DEVICE* Device, UINT SourceId, _In_opt_ const DXGK_HDR_METADATA* HdrMeta)
 {
-    if (HdrMeta == NULL) return;
+    if (SourceId != 0u || HdrMeta == NULL) return;
     if (!Bc250DcnCapsHdr10(Device->DcnCaps)) return;
     if (InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) == 0) return;
     if (HdrMeta->Type == D3DDDI_HDR_METADATA_TYPE_HDR10 &&
@@ -14776,12 +17176,43 @@ static void WddmMpo3ProcessHdrMeta(_In_ BC250_DEVICE* Device, _In_opt_ const DXG
     }
 }
 
+// Counts the frame time of a request that the driver took. A refused one shows nothing, and after STATUS_RETRY Windows
+// sends the same request again.
+static void WddmMpo3CountFrameTime(_Inout_ BC250_WDDM* Wddm, UINT FrameTime, UINT Requested)
+{
+    InterlockedIncrement(&Wddm->Mpo3FrameTimes[FrameTime == 0u ? 0 : FrameTime == BC250_VRR_DURATION_MAX ? 2 : 1]);
+    if (FrameTime != 0u && FrameTime != BC250_VRR_DURATION_MAX) InterlockedExchange(&Wddm->Mpo3FrameTimeLast, (LONG)FrameTime);
+    if (FrameTime != Requested) InterlockedIncrement(&Wddm->Mpo3FrameTimeOwn);
+}
+
+// A plane that programs nothing is complete on the return of the request: a next-VSync one is answered as converted to
+// immediate (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS). Flipped: the plane that the flip answers itself, or NULL.
+static void WddmMpo3ConvertPlanes(_Inout_ BC250_WDDM* Wddm, _In_ const DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet,
+                                  _In_opt_ const DXGK_MULTIPLANE_OVERLAY_PLANE3* Flipped)
+{
+    UINT i;
+    for (i = 0; i < pSet->PlaneCount; i++) {
+        DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
+        if (p == Flipped || p->InputFlags.FlipImmediate) continue;
+        p->OutputFlags.FlipConvertedToImmediate = 1;
+        InterlockedIncrement(&Wddm->Mpo3Converted);
+    }
+}
+
+static void WddmMpo3ConvertForFlip(_Inout_ BC250_WDDM* Wddm,
+                                   _In_ const DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet,
+                                   _In_ const DXGK_MULTIPLANE_OVERLAY_PLANE3* Plane, BOOLEAN EffectiveImmediate)
+{
+    WddmMpo3ConvertPlanes(Wddm, pSet, EffectiveImmediate ? NULL : Plane);
+}
+
 static DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3;
 static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const HANDLE hAdapter,
     _Inout_ DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm;
+    BC250_SOURCE_SCANOUT* source;
     DXGK_MULTIPLANE_OVERLAY_PLANE3* plane = NULL;
     const DXGK_PRIMARYCONTEXTDATA* data;
     DXGKARG_SETVIDPNSOURCEADDRESS flip;
@@ -14790,14 +17221,16 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     BC250_SCALER_PLAN shape;
     unsigned verdict;
     NTSTATUS status;
-    UINT i;
+    BOOLEAN soon;
+    UINT frameTime, i;
 
     if (device == NULL || pSet == NULL) return STATUS_INVALID_PARAMETER;
-    if (pSet->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
     wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     pSet->OutputFlags.Value = 0;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;
+    source = WddmSource(wddm, pSet->VidPnSourceId);
+    if (source == NULL) return STATUS_INVALID_PARAMETER;
     if (pSet->PlaneCount != 0 && pSet->ppPlanes == NULL) { InterlockedIncrement(&wddm->Mpo3Refused); return STATUS_INVALID_PARAMETER; }
     // Plane 0 is layer 0. A plane of another layer was never approved: a disabled one asks for nothing and is
     // complete on return, an enabled one is data this adapter cannot show (STATUS_INVALID_PARAMETER, the contract's
@@ -14809,16 +17242,19 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         if (p->LayerIndex == 0 && plane == NULL) { plane = p; continue; }
         if (p->InputFlags.Enabled) { InterlockedIncrement(&wddm->Mpo3Refused); return STATUS_INVALID_PARAMETER; }
     }
+    // The two immediate requests. FlipImmediate: at once. FlipImmediateNoTearing (2.6+): as soon as possible, but only in
+    // the blank period.
+    soon = plane != NULL && plane->InputFlags.Enabled &&
+           (plane->InputFlags.FlipImmediate || plane->InputFlags.FlipImmediateNoTearing);
+    frameTime = Bc250VrrFlipFrameTime(pSet->Duration, soon);
     if (plane == NULL) {
         // No plane 0 in the request: the plane keeps its surface, and there is no PresentId to report.
         InterlockedIncrement(&wddm->Mpo3Empty);
-        status = WddmMpo3Keep(device, wddm, FALSE, 0, pSet->Duration);
+        status = WddmMpo3Keep(device, wddm, source, FALSE, 0, frameTime);
         if (NT_SUCCESS(status)) {
-            for (i = 0; i < pSet->PlaneCount; i++) {
-                DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
-                if (!p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-            }
-            WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
+            WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
+            WddmMpo3ConvertPlanes(wddm, pSet, NULL);
+            WddmMpo3ProcessHdrMeta(device, pSet->VidPnSourceId, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
         return status;
     }
@@ -14826,26 +17262,22 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         plane->ppContextData[0] == NULL)
     {
         // The disable-planes flip, or an enabled plane with no surface: nothing to program. The plane keeps what it
-        // shows, so the request is complete now; a next-VSync one is answered as converted to immediate
-        // (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS), and the reports name its PresentId from now on.
+        // shows, so the request is complete now, and the reports name its PresentId from now on.
         InterlockedIncrement(&wddm->Mpo3Kept);
-        status = WddmMpo3Keep(device, wddm, TRUE, plane->PresentId, pSet->Duration);
+        status = WddmMpo3Keep(device, wddm, source, TRUE, plane->PresentId, frameTime);
         if (!NT_SUCCESS(status)) { InterlockedIncrement(&wddm->Mpo3Failed); return status; }
-        if (!plane->InputFlags.FlipImmediate) { plane->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-        for (i = 0; i < pSet->PlaneCount; i++) {
-            DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
-            if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-        }
-        WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
+        WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
+        WddmMpo3ConvertPlanes(wddm, pSet, NULL);
+        WddmMpo3ProcessHdrMeta(device, pSet->VidPnSourceId, pSet->pHDRMetaData);
         return status;
     }
-    // An approved scaled plane uses the shape that Check3 fitted to this mode. Otherwise retain the full-surface
-    // transaction: this can be the OS desktop flip without a preceding Check. The transaction still admits the
-    // allocation and residency; falling back never bypasses those checks.
-    WddmMpo3PlaneOf(device, 1, 0, 0, &plane->PlaneAttributes, pSet->pPostComposition, &facts);
+    // Full-size MPO3 flip admits any active SourceId < SourceCount (1 source today; Step 9 must require a mapped
+    // running OTG on secondary sources before admitting flips so pending flips cannot hang). Scaled MPO3 flips stay
+    // gated to source 0 until per-pipe scaler/DML lands in Step 9.
+    WddmMpo3PlaneOf(device, 1, pSet->VidPnSourceId, 0, &plane->PlaneAttributes, pSet->pPostComposition, &facts);
     verdict = Bc250Mpo3PlaneVerdict(&facts);
     data = plane->ppContextData[0];
-    if (verdict == BC250_MPO3_GEOMETRY && data->hAllocation != NULL &&
+    if (verdict == BC250_MPO3_GEOMETRY && pSet->VidPnSourceId == 0 && data->hAllocation != NULL &&
         (wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
         BC250_WDDM_PLANE_ATTRS attrs;
         BC250_PLANE_REQUEST r;
@@ -14874,20 +17306,20 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     if (verdict != BC250_MPO3_OK && InterlockedCompareExchange(&wddm->Mpo3FlipOddTaken, 1, 0) == 0)
         wddm->Mpo3FlipOdd = facts;
     RtlZeroMemory(&flip, sizeof(flip));
-    flip.VidPnSourceId = 0;
+    flip.VidPnSourceId = pSet->VidPnSourceId;
     flip.hAllocation = data->hAllocation;
     flip.PrimarySegment = data->SegmentId;
     flip.PrimaryAddress = data->SegmentAddress;
     flip.ContextCount = plane->ContextCount < RTL_NUMBER_OF(flip.Context) ? plane->ContextCount : RTL_NUMBER_OF(flip.Context);
     for (i = 0; i < flip.ContextCount; i++)
         flip.Context[i] = plane->ppContextData[i] != NULL ? plane->ppContextData[i]->hContext : NULL;
-    // FlipImmediateNoTearing (2.6+) asks for no tear: map to VSync-synchronized flip (which in VRR mode
-    // triggers OTG_TRIGA_MANUAL_TRIG inside DcnFlipWriteSequence to end an extended VBlank without tearing).
-    flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate ? 1 : 0;
-    flip.Flags.FlipOnNextVSync = plane->InputFlags.FlipImmediate ? 0 : 1;
+    // FlipImmediateNoTearing is a flip that the hardware takes in a blank period, also when FlipImmediate comes with it.
+    // With the variable range open, DcnFlipWriteSequence ends an extended blank at once (OTG_TRIGA_MANUAL_TRIG).
+    flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate && !plane->InputFlags.FlipImmediateNoTearing ? 1 : 0;
+    flip.Flags.FlipOnNextVSync = flip.Flags.FlipImmediate ? 0 : 1;
     flip.Flags.SharedPrimaryTransition = plane->InputFlags.SharedPrimaryTransition ? 1 : 0;
     flip.Flags.IndependentFlipExclusive = plane->InputFlags.IndependentFlipExclusive ? 1 : 0;
-    flip.Duration = pSet->Duration;
+    flip.Duration = frameTime;
     InterlockedIncrement(&wddm->Mpo3Flips);
     {
         BOOLEAN effectiveImmediate = FALSE;
@@ -14898,16 +17330,21 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         // queue because of pending work. PrePresentNeeded stays clear: a later call at the same IRQL can take the flip.
         if (status == STATUS_DEVICE_BUSY) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }
         if (NT_SUCCESS(status)) {
-            // BD-223: when the address-only guard demoted FlipImmediate to next-VSync, signal HsyncInterruptCompletion
-            // (WDDM 2.2+) so dxgkrnl retires the flip on the regular CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 report.
-            if (plane->InputFlags.FlipImmediate && !effectiveImmediate &&
+            WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
+            if (plane->InputFlags.FlipImmediateNoTearing) InterlockedIncrement(&wddm->Mpo3NoTearing);
+            // BD-223: an immediate request that waits for the blank signals HsyncInterruptCompletion (WDDM 2.2+), so that
+            // dxgkrnl retires the flip on the regular CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 report. These are the flips that
+            // the address-only guard demoted, and each FlipImmediateNoTearing.
+            // DEVIATION from the DDI: it permits this flag for immediate flips only (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS), and
+            // a FlipImmediateNoTearing can come without FlipImmediate. Reason, from a static reading of dxgmms2
+            // 10.0.26100.9549 (VidSchiExecuteMmIoFlipMultiPlaneOverlay3) and not from a measurement: without the flag, it
+            // takes such a flip as complete on the return, and the surface that is still on the screen goes back to the
+            // program. ADR 0024.
+            if (soon && !effectiveImmediate &&
                 device->WddmLevel >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)
                 plane->OutputFlags.HsyncInterruptCompletion = 1;
-            for (i = 0; i < pSet->PlaneCount; i++) {
-                DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
-                if (p != plane && !p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
-            }
-            WddmMpo3ProcessHdrMeta(device, pSet->pHDRMetaData);
+            WddmMpo3ConvertForFlip(wddm, pSet, plane, effectiveImmediate);
+            WddmMpo3ProcessHdrMeta(device, pSet->VidPnSourceId, pSet->pHDRMetaData);
         } else InterlockedIncrement(&wddm->Mpo3Failed);
     }
     return status;
@@ -15048,22 +17485,31 @@ static NTSTATUS Bc250WddmGetScanLine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm;
-    LARGE_INTEGER now, frequency;
+    LARGE_INTEGER now, frequency, lastQpc;
     ULONGLONG since, period;
     UINT height;
+    LONG otgIndex;
 
     if (device == NULL || pGetScanLine == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     wddm = WddmOf(hAdapter);
     height = device->RuntimePostValid?device->RuntimePost.Height:device->Post.Height;
     if (wddm == NULL || height == 0) return STATUS_NOT_SUPPORTED;
-    if (pGetScanLine->VidPnTargetId != wddm->VSyncTargetId) return STATUS_INVALID_PARAMETER;
+    otgIndex = Bc250OtgFindByTarget(device->Otg, (ULONG)InterlockedCompareExchange(&device->OtgActiveMask, 0, 0),
+                                    pGetScanLine->VidPnTargetId);
+    if (otgIndex < 0) return STATUS_INVALID_PARAMETER;
 
     if (device->VidPnFlipEnabled)
     {
-        NTSTATUS status = DcnReadScanLine(device, &pGetScanLine->InVerticalBlank, &pGetScanLine->ScanLine);
+        NTSTATUS status = DcnReadScanLineForOtg(device, (ULONG)otgIndex, &pGetScanLine->InVerticalBlank, &pGetScanLine->ScanLine);
         if (!NT_SUCCESS(status)) return status;
         goto Report;
+    }
+
+    if (otgIndex != 0)
+    {
+        height = WddmSourceModeHeight(device, WddmSource(wddm, device->Otg[otgIndex].SourceId));
+        if (height == 0) return STATUS_NOT_SUPPORTED;
     }
 
     // Software-only path: how far into the period we are gives the scan line, and
@@ -15072,7 +17518,8 @@ static NTSTATUS Bc250WddmGetScanLine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
     // leaves GetScanLine NULL leaves dxgkrnl no way to ask where the beam is.
     now = KeQueryPerformanceCounter(&frequency);
     period = (frequency.QuadPart > 0) ? ((ULONGLONG)frequency.QuadPart * BC250_WDDM_VSYNC_MS) / 1000 : 0;
-    since = (ULONGLONG)(now.QuadPart - wddm->VSyncLast.QuadPart);
+    lastQpc = device->Otg[otgIndex].SoftwareLastQpc.QuadPart != 0 ? device->Otg[otgIndex].SoftwareLastQpc : wddm->VSyncLast;
+    since = (ULONGLONG)(now.QuadPart - lastQpc.QuadPart);
     if (period == 0 || since >= period)
     {
         pGetScanLine->InVerticalBlank = TRUE;       // the tick is due or overdue
@@ -15081,14 +17528,14 @@ static NTSTATUS Bc250WddmGetScanLine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
     else
     {
         // The last 1/32 of the period is the blank, which is the right order of magnitude for a real mode.
-        pGetScanLine->InVerticalBlank = (since * 32 >= period * 31) ? TRUE : FALSE;
+        pGetScanLine->InVerticalBlank = (BOOLEAN)(since * 32 >= period * 31);
         pGetScanLine->ScanLine = (UINT)((since * height) / period);
         if (pGetScanLine->ScanLine >= height) pGetScanLine->ScanLine = height - 1;
     }
 Report:
     if (WddmFirstCalls(wddm, WddmDdiGetScanLine))
         GuardLog("wddm: GetScanLine target %u -> line %u, blank %u", (ULONG)pGetScanLine->VidPnTargetId,
-                 pGetScanLine->ScanLine, pGetScanLine->InVerticalBlank ? 1u : 0u);
+                 pGetScanLine->ScanLine, (UINT)pGetScanLine->InVerticalBlank);
     return STATUS_SUCCESS;
 }
 
@@ -15117,6 +17564,19 @@ static void WddmPlaneAttrs2(_In_ const DXGK_MULTIPLANE_OVERLAY_ATTRIBUTES2* A, _
     To->StretchQuality = (UINT)A->StretchQuality;
 }
 
+static void WddmMpo2LogDml(_Inout_ BC250_WDDM* Wddm, _In_ const BC250_DCN_PLANE_CHECK* Dml, ULONG Verdict)
+{
+    UNREFERENCED_PARAMETER(Dml);
+    UNREFERENCED_PARAMETER(Verdict);
+    if (Bc250LogFirst(InterlockedIncrement(&Wddm->PlaneNotes), BC250_WDDM_LOG_CALLS)) {
+        GuardLog("wddm: MPO check DML 0x%08X result %d valid %lu disp %lu/%lu dpp %lu/%lu kHz -> %s",
+                 (ULONG)Dml->Status, Dml->Result, Dml->Valid, Dml->DispClockKhz, Dml->BudgetDispKhz, Dml->DppClockKhz,
+                 Dml->BudgetDppKhz, Bc250PlaneVerdictText(Verdict));
+        GuardLog("wddm: MPO check sync vstartup %lu/%lu vupdate %lu/%lu vready %lu width %lu", Dml->VStartup,
+                 Dml->OtgVStartup, Dml->VUpdateOffset, Dml->OtgVUpdateOffset, Dml->VReady, Dml->VUpdateWidth);
+    }
+}
+
 static DXGKDDI_CHECKMULTIPLANEOVERLAYSUPPORT2 Bc250WddmCheckMultiPlaneOverlaySupport2;
 static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport2(_In_ const HANDLE hAdapter,
                                                         _Inout_ DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT2* pCheck)
@@ -15142,25 +17602,25 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport2(_In_ const HANDLE hAdapt
     }
     RtlZeroMemory(&r, sizeof(r));
     RtlZeroMemory(&plan, sizeof(plan));
-    if (pCheck->PlaneCount != 0 && pCheck->pPlanes != NULL && pCheck->pPlanes[0].VidPnSourceId == 0) {
+    if (pCheck->PlaneCount != 0 && pCheck->pPlanes != NULL &&
+        WddmSource(wddm, pCheck->pPlanes[0].VidPnSourceId) != NULL) {
         p = &pCheck->pPlanes[0];
         WddmPlaneAttrs2(&p->PlaneAttributes, &attrs);
+        attrs.SourceId = p->VidPnSourceId;
         WddmPlaneRequestOf(device, wddm, pCheck->PlaneCount, p->LayerIndex, TRUE, p->hAllocation, &attrs, &r, &scanout);
         verdict = Bc250PlanePrepare(&r, &plan);
         // The scan-out rule after the geometry: a refused count or layer says more than the allocation does.
         if (verdict == BC250_PLANE_OK && scanout != BC250_SCANOUT_ADMIT_OK) verdict = BC250_PLANE_SCANOUT;
+        if (verdict == BC250_PLANE_OK && !WddmMpo3SourceRouteReady(device, p->VidPnSourceId))
+            verdict = BC250_PLANE_ARGS;
+        if (verdict == BC250_PLANE_OK && !plan.Identity && p->VidPnSourceId != 0)
+            verdict = BC250_PLANE_ARGS;
     }
     if (verdict == BC250_PLANE_OK && !plan.Identity) {
         // The DML step at PASSIVE_LEVEL (WddmPlaneDml), with its approval under the mode stamp.
         BC250_DCN_PLANE_CHECK dml;
         verdict = WddmPlaneDml(device, &r, &plan, &dml);
-        if (Bc250LogFirst(InterlockedIncrement(&wddm->PlaneNotes), BC250_WDDM_LOG_CALLS)) {
-            GuardLog("wddm: MPO check DML 0x%08X result %d valid %lu disp %lu/%lu dpp %lu/%lu kHz -> %s",
-                     (ULONG)dml.Status, dml.Result, dml.Valid, dml.DispClockKhz, dml.BudgetDispKhz, dml.DppClockKhz,
-                     dml.BudgetDppKhz, Bc250PlaneVerdictText(verdict));
-            GuardLog("wddm: MPO check sync vstartup %lu/%lu vupdate %lu/%lu vready %lu width %lu", dml.VStartup,
-                     dml.OtgVStartup, dml.VUpdateOffset, dml.OtgVUpdateOffset, dml.VReady, dml.VUpdateWidth);
-        }
+        WddmMpo2LogDml(wddm, &dml, verdict);
     }
     if (verdict < BC250_PLANE_VERDICTS) InterlockedIncrement(&wddm->PlaneChecks[verdict]);
     pCheck->Supported = verdict == BC250_PLANE_OK ? TRUE : FALSE;
@@ -15194,10 +17654,10 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(_In_ const 
     int scanout;
 
     if (device == NULL || pSet == NULL) return STATUS_INVALID_PARAMETER;
-    if (pSet->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
     wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;
+    if (WddmSource(wddm, pSet->VidPnSourceId) == NULL) return STATUS_INVALID_PARAMETER;
     InterlockedIncrement(&wddm->PlaneSets);
     // Check approved one enabled plane 0 and nothing else, so nothing else arrives here from a correct OS. The
     // contract allows STATUS_INVALID_PARAMETER for data that is not correct (multiplane-overlay-vidpn-presentation.md).
@@ -15206,7 +17666,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(_In_ const 
     if (p->LayerIndex != 0) { verdict = BC250_PLANE_LAYER; goto refused; }
     if (!p->Enabled) { verdict = BC250_PLANE_DISABLED; goto refused; }
     RtlZeroMemory(&flip, sizeof(flip));
-    flip.VidPnSourceId = 0;
+    flip.VidPnSourceId = pSet->VidPnSourceId;
     flip.PrimarySegment = p->AllocationSegment;
     flip.PrimaryAddress = p->AllocationAddress;
     flip.hAllocation = p->hAllocation;
@@ -15217,12 +17677,14 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(_In_ const 
     // No allocation: the plane keeps its surface and its shape, as for SetVidPnSourceAddress.
     if (p->hAllocation == NULL) return WddmFlipEntry(hAdapter, &flip, NULL, FALSE, 0);
     WddmPlaneAttrs2(&p->PlaneAttributes, &attrs);
+    attrs.SourceId = pSet->VidPnSourceId;
     WddmPlaneRequestOf(device, wddm, 1, 0, TRUE, p->hAllocation, &attrs, &r, &scanout);
     verdict = Bc250PlanePrepare(&r, &plan);
     if (verdict == BC250_PLANE_OK && scanout != BC250_SCANOUT_ADMIT_OK) verdict = BC250_PLANE_SCANOUT;
     if (verdict != BC250_PLANE_OK) goto refused;
     // A plane of the source mode's own size at its origin is the full-size flip of today.
     if (plan.Identity) return WddmFlipEntry(hAdapter, &flip, NULL, FALSE, 0);
+    if (pSet->VidPnSourceId != 0) { verdict = BC250_PLANE_ARGS; goto refused; }
     if (!DcnPlaneApproved(device, &plan.Scaler, r.SurfacePitch)) {
         InterlockedIncrement(&wddm->PlaneSetsUnapproved);
         verdict = BC250_PLANE_DML;
@@ -15243,6 +17705,7 @@ refused:
 // ---- the table --------------------------------------------------------------------------------------------------
 
 // Research section 5.6: check host-side, at compile time, that the structure we fill is the one we think it is.
+C_ASSERT(BC250_SCANOUT_SOURCES <= BC250_SCANOUT_CAPS_MAX_SOURCES);
 //
 // The members stage A needs exist (a missing one would not compile at all, so the asserts say something stronger:
 // that they are where a WDDM 2.0 table has them).
@@ -15438,22 +17901,26 @@ BC250_WDDM_TRACED_DDI(DXGKDDI_QUERYVIDPNHWCAPABILITY, QueryVidPnHWCapability, DX
 // is 2400 or more. Below 2400 it changes the status to success. dxgkrnl 22621.6199 (cold path 0x1c02a4728..4786)
 // and 26100.9549 (0x140290c21, 0x140290ebf) do the same. With no pointer, a 2.9 adapter fails StartDevice with
 // 0xC00000BB (lab arm 1 of 352c4210, scratch t38/wddm-b4/lab-run1).
-// The answer claims no capability: no stereo, no wide or high colour space, no dynamic wire format, no HDR10+, no
-// Dolby Vision and no variable refresh on the 8-bit SDR route of today, and no dithering per wire format.
-// dxgkrnl refuses a capability bit that the level does not define (0xC0000001), so zero is accepted at every
-// level. The HDR route sets its bits here when it has them.
+// The answer claims HDR10 with the wide colour space, and variable refresh, each only when the display IP of the
+// device can do it (dcn_caps.h) and the EDID or the DPCD of the monitor names it. VariableRefresh is a field of
+// WDDM 2.6. The driver claims it only from its default level, 2.9: a lower level is for the lab, and variable refresh
+// has no test there. It never claims stereo, a dynamic wire format, HDR10+, Dolby Vision or dithering per wire format.
+// dxgkrnl refuses a capability bit that the level does not define (0xC0000001), so zero is accepted at every level.
 static DXGKDDI_UPDATEMONITORLINKINFO Bc250UpdateMonitorLinkInfo;
 static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_UPDATEMONITORLINKINFO* pArgs)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    int slot;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    if (pArgs->VideoPresentTargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
+    slot = Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->VideoPresentTargetId);
+    if (slot < 0) return STATUS_INVALID_PARAMETER;
     // UsageHints is the input; the two output members are written in full.
     pArgs->MonitorLinkInfo.Capabilities.Value = 0;
     RtlZeroMemory(&pArgs->MonitorLinkInfo.DitheringSupport, sizeof(pArgs->MonitorLinkInfo.DitheringSupport));
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4)
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend))
         return STATUS_SUCCESS;
+    if (slot != 0) return STATUS_SUCCESS;
     {
         const BC250_DCN_CAPS* dcnCaps = device->DcnCaps;
         if ((Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps)) && ConnectorIsEnabled(device)) {
@@ -15482,8 +17949,9 @@ static NTSTATUS Bc250SetTargetGamma(_In_ const HANDLE hAdapter, _In_ const DXGKA
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    if (pArgs->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
-    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) return STATUS_SUCCESS;
+    if (Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->TargetId) < 0)
+        return STATUS_INVALID_PARAMETER;
+    if (Bc250DisplayBackendIsPhoenix(device->DisplayBackend)) return STATUS_SUCCESS;
     // Wave D1c keeps CM/MPCC_OGAM in unity bypass; accept default/uninitialized ramps and refuse custom LUTs cleanly.
     if (pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_DEFAULT ||
         pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_UNINITIALIZED)
@@ -15496,11 +17964,13 @@ static NTSTATUS Bc250SetTargetAdjustedColorimetry2(_In_ const HANDLE hAdapter,
     _In_ PDXGKARG_SETTARGETADJUSTEDCOLORIMETRY2 pArgs)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    int slot;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
-    if (pArgs->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
-    device->AdjustedColorimetry = pArgs->AdjustedColorimetry;
-    device->TargetSdrWhiteLevel = pArgs->SdrWhiteLevel;
+    slot = Bc250DisplayChildIndex(device->DisplayBackend, device->DcnCaps, pArgs->TargetId);
+    if (slot < 0) return STATUS_INVALID_PARAMETER;
+    device->TargetColor[slot].AdjustedColorimetry = pArgs->AdjustedColorimetry;
+    device->TargetColor[slot].SdrWhiteLevel = pArgs->SdrWhiteLevel;
     return STATUS_SUCCESS;
 }
 
@@ -15773,4 +18243,14 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     // in this list any more: the flip path above sets the first three, and step 4 of DP audio sets the fourth. Nor are
     // the per-engine TDR set, CollectDbgInfo and SetStablePowerState (0.7.4).
     WddmCheckReserved(Data);
+}
+
+// Log why ResetEngine refused its locked commit when the gate helper was not reached
+// (the gate helpers already log their own refusal reasons).
+static void WddmLogResetCommitRefused(unsigned Node, BOOLEAN Stopping, int ResetActive,
+                                      ULONGLONG Cur, ULONGLONG Exp)
+{
+    if (Stopping || !ResetActive || Cur != Exp)
+        GuardLog("wddm: ResetEngine node %u commit refused: stop=%u active=%u epoch=%llu/%llu",
+                 Node, Stopping ? 1u : 0u, ResetActive ? 1u : 0u, Cur, Exp);
 }

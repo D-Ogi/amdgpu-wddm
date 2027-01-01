@@ -38,6 +38,16 @@ static ULONG64 native_time;                 /* KeQueryInterruptTime units, 100 n
 static ULONG64 KeQueryInterruptTime(void) { return native_time; }
 static void native_advance_ms(ULONG ms) { native_time += (ULONG64)ms * 10000u; }
 
+#ifndef ALL_PROCESSOR_GROUPS
+#define ALL_PROCESSOR_GROUPS 0xFFFFu
+#endif
+static ULONG native_logical_processors = 12u;
+static ULONG KeQueryActiveProcessorCountEx(USHORT GroupNumber)
+{
+    CHECK(GroupNumber == ALL_PROCESSOR_GROUPS);
+    return native_logical_processors;
+}
+
 static void KeInitializeSpinLock(PKSPIN_LOCK lock) { *lock = 0; }
 static void KeAcquireSpinLock(PKSPIN_LOCK lock, KIRQL *irql)
 {
@@ -120,6 +130,7 @@ static ULONG GuardReadSetting(_In_z_ PCWSTR name, ULONG fallback)
 /* ---- the device ----------------------------------------------------------------------------------------- */
 
 #include "bc250kmd_escape.h"
+#include "bc250_cpu.h"
 #include "memory_limits.h"
 #include "smu_metrics.h"
 
@@ -171,4 +182,5 @@ void SmuMetricsStop(BC250_DEVICE *Device);
 void SmuMetricsSample(BC250_DEVICE *Device);
 BOOLEAN SmuMetricsFill(BC250_DEVICE *Device, BC250_DPM_METRICS *Out);
 BOOLEAN SmuMetricsFillEx(BC250_DEVICE *Device, BC250_DPM_METRICS *Out, ULONG *CpuC0Permille, BOOLEAN *CpuC0Valid);
+void SmuMetricsReadSnap(BC250_DEVICE *Device, BC250_SMU_METRICS_SNAP *Out);
 void SmuMetricsLogLine(BC250_DEVICE *Device, _In_z_ const char *What);

@@ -6,6 +6,7 @@
 #include "../../shim/bc250_atom_preflight.h"
 #include "../../shim/bc250_atom.h"
 #include "../../shim/bc250_atom_firmware.h"
+#include "../phoenix_dcn314_routes.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,230 @@ static void Rom(unsigned char *b)
     W16(b,0xa8+2*2,0xc0); W16(b,0xc0,8); b[0xc2]=1; b[0xc3]=1;
     Sum(b,512,511);
 }
+/* Two synthetic paths with consecutive, one-byte terminated record lists.
+ * No bytes are taken from board firmware. */
+static void PortImage(unsigned char *rom)
+{
+    unsigned char *d, *g;
+    unsigned i;
+    Rom(rom);
+    /* Replace the synthetic master data list and its old entries. */
+    memset(rom+0xa4,0,0x120-0xa4);
+    W16(rom,0xa4,50); rom[0xa6]=2; rom[0xa7]=1;
+    W16(rom,0xa8+2*22,0x140); W16(rom,0xa8+2*12,0x190);
+    d=rom+0x140; g=rom+0x190;
+    W16(d,0,72); d[2]=1; d[3]=4; d[4]=3; d[6]=2;
+    W16(g,0,36); g[2]=2; g[3]=1;
+    for (i=0;i<2;++i) {
+        unsigned p=8+16*i, r=40+16*i, pin=4+16*i;
+        W16(d,p,i?0x3113:0x3114); W16(d,p+2,r);
+        W16(d,p+4,0x211e + 256*i); W16(d,p+8,r+9); W16(d,p+12,1u<<i);
+        d[r]=1; d[r+1]=4; d[r+2]=(unsigned char)(0x90+i);
+        d[r+4]=2; d[r+5]=4; d[r+6]=(unsigned char)(3+i); d[r+7]=(unsigned char)i;
+        d[r+8]=0xff; d[r+9]=20; d[r+10]=6; W32(d,r+11,i?0x100u:2u); d[r+15]=0xff;
+        W32(g,pin,100+i); g[pin+4]=8; g[pin+6]=d[r+2];
+        W32(g,pin+8,200+i); g[pin+14]=d[r+6];
+    }
+    Sum(rom,512,511);
+}
+
+static BC250_ATOM_STATUS ReadPorts(unsigned char *rom, PHX_PORTS *ports)
+{
+    BC250_ATOM_IMAGE image;
+    BC250_ATOM_STATUS status;
+    Sum(rom,512,511);
+    status=Bc250AtomImageOpen(rom,512,0x1002,0x13fe,&image);
+    CHECK(status==BC250_ATOM_OK);
+    return status==BC250_ATOM_OK?PhxPortsRead(&image,ports):status;
+}
+
+/* A connector without its primary encoder must invalidate the whole inventory.
+ * A generic object can have its own records and no display path. */
+static void PortInventoryTests(void)
+{
+    unsigned char rom[512];
+    PHX_PORTS ports, empty;
+    unsigned version, row;
+    memset(&empty,0,sizeof(empty));
+    for (version=4;version<=5;++version) {
+        for (row=0;row<2;++row) {
+            unsigned char *d=rom+0x140, *path=d+8+16*row;
+            PortImage(rom);
+            d[3]=(unsigned char)version;
+            if (version==5) { W16(d,16,0); W16(d,32,0); }
+            W16(path,4,0);
+            memset(&ports,0xaa,sizeof(ports));
+            CHECK(ReadPorts(rom,&ports)==BC250_ATOM_IDENTITY_MISMATCH);
+            CHECK(memcmp(&ports,&empty,sizeof(ports))==0);
+            if (version==4) {
+                W16(path,6,0x211e);
+                memset(&ports,0xaa,sizeof(ports));
+                CHECK(ReadPorts(rom,&ports)==BC250_ATOM_IDENTITY_MISMATCH);
+                CHECK(memcmp(&ports,&empty,sizeof(ports))==0);
+                W16(path,6,0);
+            }
+            W16(path,0,0x7103); W16(path,8,0); W16(path,12,0);
+            CHECK(ReadPorts(rom,&ports)==BC250_ATOM_OK && ports.Count==1);
+            CHECK(ports.Items[0].Path==1u-row);
+        }
+    }
+}
+
+static void PortRouteTests(void)
+{
+    static const unsigned char shifts[] = {0, 8, 16, 24, 26};
+    static const unsigned char masks[] = {0, 8, 16, 20, 24};
+    unsigned h, a;
+    PHX_PORT_ROUTE route;
+    for (h = 0; h < 5; ++h) {
+        for (a = 0; a < 5; ++a) {
+            PHX_PORT p = {0};
+            p.Path = 99;
+            p.Connector = 0x3213;
+            p.Hpd.Id = (uint8_t)(1 + h);
+            p.Hpd.DataIndex = 0x5db5;
+            p.Hpd.Shift = shifts[h];
+            p.Hpd.MaskShift = masks[h];
+            p.Aux.Id = (uint8_t)(0x90 + a);
+            p.Aux.DataIndex = 0x5d91 + 4 * a;
+            p.Aux.Shift = p.Aux.MaskShift = 8;
+            CHECK(Phx314ResolvePins(&p, &route));
+            CHECK(route.Connector == p.Connector && route.HpdEngine == h && route.AuxEngine == a);
+            ++p.Hpd.MaskShift;
+            CHECK(!Phx314ResolvePins(&p, &route) && !route.Connector);
+            --p.Hpd.MaskShift;
+            ++p.Aux.DataIndex;
+            CHECK(!Phx314ResolvePins(&p, &route) && !route.Connector);
+        }
+    }
+}
+
+static void PortStatusTests(void)
+{
+    static const PHX_PORT_PIN_MAP hpd[] = { {{201,4,0,0},0}, {{200,3,0,0},4} };
+    static const PHX_PORT_PIN_MAP aux[] = { {{100,0x90,8,0},1}, {{101,0x91,8,0},3} };
+    static const PHX_AUX_STATE replies[] = {
+        PHX_AUX_ACK, PHX_AUX_NACK, PHX_AUX_DEFER, PHX_AUX_ERROR,
+        PHX_AUX_NACK, PHX_AUX_ERROR, PHX_AUX_ERROR, PHX_AUX_ERROR,
+        PHX_AUX_DEFER, PHX_AUX_ERROR, PHX_AUX_ERROR, PHX_AUX_ERROR,
+        PHX_AUX_ERROR, PHX_AUX_ERROR, PHX_AUX_ERROR, PHX_AUX_ERROR
+    };
+    unsigned char rom[512];
+    PHX_PORTS ports;
+    PHX_PORT_ROUTE route;
+    PHX_PORT_SAMPLE s = {0};
+    PHX_PORT_STATUS status;
+    PHX_PORT_PIN_MAP bad[2];
+    unsigned i;
+    PortImage(rom);
+    if (ReadPorts(rom,&ports)!=BC250_ATOM_OK || ports.Count!=2) { CHECK(0); return; }
+    CHECK(PhxPortResolve(&ports.Items[1],hpd,2,aux,2,&route));
+    CHECK(route.HpdEngine==0 && route.AuxEngine==3 && route.Connector==ports.Items[1].Connector);
+    CHECK(PhxPortResolve(&ports.Items[0],hpd,2,aux,2,&route));
+    CHECK(route.HpdEngine==4 && route.AuxEngine==1 && route.Connector==ports.Items[0].Connector);
+    s.Route=route; s.Valid=s.Physical=s.HpdEnabled=1; s.Generation=17;
+    for (i=0;i<8;i++) {
+        s.Sense=i&1u; s.SenseDelayed=(i>>1)&1u; s.RxIrq=i>>2;
+        status=PhxPortObserve(&route,&s,17);
+        CHECK(status.Hpd==(i==0?PHX_HPD_LOW:i==3?PHX_HPD_HIGH:PHX_HPD_RECHECK));
+        CHECK(status.Aux==PHX_AUX_UNKNOWN);
+    }
+    s.Sense=s.SenseDelayed=1; s.RxIrq=0; s.AuxValid=1;
+    for (i=0;i<16;i++) {
+        s.AuxReply=i;
+        status=PhxPortObserve(&route,&s,17);
+        CHECK(status.Hpd==PHX_HPD_HIGH && status.Aux==replies[i]);
+    }
+    CHECK(PhxPortAux(BC250_AUX_HPD_DISCON,0)==PHX_AUX_UNPLUG);
+    CHECK(PhxPortAux(BC250_AUX_ENGINE_BUSY,0)==PHX_AUX_BUSY);
+    CHECK(PhxPortAux(BC250_AUX_INVALID_REPLY,0)==PHX_AUX_ERROR);
+    CHECK(PhxPortAux(BC250_AUX_REGISTER,0)==PHX_AUX_ERROR);
+    CHECK(PhxPortAux(BC250_AUX_RESULT_COUNT,0)==PHX_AUX_ERROR);
+    s.AuxResult=BC250_AUX_TIMEOUT; s.AuxReply=0;
+    status=PhxPortObserve(&route,&s,17);
+    CHECK(status.Hpd==PHX_HPD_HIGH && status.Aux==PHX_AUX_TIMEOUT);
+    s.HpdEnabled=0;
+    status=PhxPortObserve(&route,&s,17);
+    CHECK(status.Hpd==PHX_HPD_UNKNOWN && status.Aux==PHX_AUX_TIMEOUT);
+    s.HpdEnabled=1;
+    for (i=0;i<6;i++) {
+        PHX_PORT_SAMPLE other=s;
+        if (i==0) other.Valid=0;
+        if (i==1) other.Physical=0;
+        if (i==2) other.Generation++;
+        if (i==3) other.Route.Connector++;
+        if (i==4) other.Route.HpdEngine--;
+        if (i==5) other.Route.AuxEngine++;
+        status=PhxPortObserve(&route,&other,17);
+        CHECK(status.Hpd==PHX_HPD_UNKNOWN && status.Aux==PHX_AUX_UNKNOWN);
+    }
+    for (i=0;i<8;i++) {
+        PHX_PORT p=ports.Items[0];
+        PHX_PIN *pin=i<4?&p.Hpd:&p.Aux;
+        if (i%4==0) pin->Id++;
+        if (i%4==1) pin->DataIndex++;
+        if (i%4==2) pin->Shift++;
+        if (i%4==3) pin->MaskShift++;
+        route=s.Route;
+        CHECK(!PhxPortResolve(&p,hpd,2,aux,2,&route));
+        CHECK(!route.Connector && !route.HpdEngine && !route.AuxEngine);
+    }
+    bad[0]=bad[1]=aux[0]; bad[1].Engine=2;
+    CHECK(!PhxPortResolve(&ports.Items[0],hpd,2,bad,2,&route));
+    bad[0].Engine=PHX_DDC_ENGINES;
+    CHECK(!PhxPortResolve(&ports.Items[0],hpd,2,bad,1,&route));
+    CHECK(!PhxPortResolve(&ports.Items[0],hpd,1,aux,2,&route));
+    CHECK(!PhxPortResolve(&ports.Items[0],aux,2,hpd,2,&route));
+    CHECK(!PhxPortResolve(&ports.Items[0],NULL,2,aux,2,&route));
+    CHECK(!PhxPortResolve(&ports.Items[0],hpd,2,aux,~0u,&route));
+    CHECK(!PhxPortResolve(NULL,hpd,2,aux,2,&route));
+    CHECK(!PhxPortResolve(&ports.Items[0],hpd,2,aux,2,NULL));
+    CHECK(PhxPortObserve(NULL,&s,17).Hpd==PHX_HPD_UNKNOWN);
+    CHECK(PhxPortObserve(&s.Route,NULL,17).Aux==PHX_AUX_UNKNOWN);
+}
+static void PortTests(void)
+{
+    static const struct { unsigned Offset, Value; BC250_ATOM_STATUS Expected; } cases[]={
+        {0x143,6,BC250_ATOM_VERSION}, {0x193,3,BC250_ATOM_VERSION},
+        {0x190,35,BC250_ATOM_BOUNDS}, {0x146,5,BC250_ATOM_BOUNDS},
+        {0x15a,39,BC250_ATOM_BOUNDS}, {0x15a,72,BC250_ATOM_BOUNDS},
+        {0x179,0,BC250_ATOM_BOUNDS}, {0x179,17,BC250_ATOM_BOUNDS},
+        {0x180,0,BC250_ATOM_BOUNDS}, {0x187,0,BC250_ATOM_BOUNDS},
+        {0x17c,1,BC250_ATOM_AMBIGUOUS}, {0x17a,0x9f,BC250_ATOM_NOT_FOUND},
+        {0x158,0x14,BC250_ATOM_AMBIGUOUS}, {0x1aa,0x90,BC250_ATOM_AMBIGUOUS},
+        {0x198,32,BC250_ATOM_BOUNDS}, {0x17f,2,BC250_ATOM_VERSION},
+        {0x15e,1,BC250_ATOM_VERSION}, {0x164,4,BC250_ATOM_IDENTITY_MISMATCH}
+    };
+    unsigned i;
+    unsigned char rom[512];
+    PHX_PORTS ports, empty;
+    memset(&empty,0,sizeof(empty));
+    PortInventoryTests();
+    PortImage(rom);
+    CHECK(ReadPorts(rom,&ports)==BC250_ATOM_OK && ports.Count==2);
+    memset(rom,0,sizeof(rom));
+    CHECK(ports.Items[0].Connector==0x3114 && ports.Items[1].Encoder==0x221e);
+    CHECK(ports.Items[1].Path==1 && ports.Items[1].HasCaps && ports.Items[1].EncoderCaps==PHX_PORT_USB_C);
+    CHECK(ports.Items[1].Aux.DataIndex==101 && ports.Items[1].Hpd.DataIndex==201);
+    CHECK(ports.Items[1].PlugState==1 && ports.Items[0].Aux.Shift==8);
+    for (i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
+        BC250_ATOM_STATUS status;
+        PortImage(rom);
+        rom[cases[i].Offset]=(unsigned char)cases[i].Value;
+        memset(&ports,0xaa,sizeof(ports));
+        status=ReadPorts(rom,&ports);
+        if (status!=cases[i].Expected) printf("port case %u status %u\n",i,(unsigned)status);
+        CHECK(status==cases[i].Expected);
+        CHECK(memcmp(&ports,&empty,sizeof(ports))==0);
+    }
+    PortImage(rom); rom[0x143]=5;
+    CHECK(ReadPorts(rom,&ports)==BC250_ATOM_OK && ports.Count==2);
+    CHECK(!ports.Items[1].HasCaps && ports.Items[1].EncoderCaps==0);
+    PortImage(rom); W16(rom,0x158,0x7103); W16(rom,0x15c,0);
+    CHECK(ReadPorts(rom,&ports)==BC250_ATOM_OK && ports.Count==1);
+    CHECK(PhxPortsRead(NULL,&ports)==BC250_ATOM_ARGUMENT && !ports.Count);
+}
+
 static unsigned Vfct(unsigned char *b, const unsigned char *rom, unsigned copies)
 {
     unsigned i,n=76+copies*(28+512);
@@ -260,6 +485,9 @@ int main(int argc, char **argv)
     BC250_ATOM_PLAN *plan=calloc(1,sizeof(*plan));
     CHECK(plan!=NULL);
     if (!plan) return 1;
+    PortTests();
+    PortStatusTests();
+    PortRouteTests();
     FirmwareTests();
     ExecTests(plan);
     Rom(rom);

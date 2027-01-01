@@ -1,7 +1,7 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host unit tests for EFI stage management in the Installer (docs/design/efi-stage-management.md).
-# Runs 100% offline under Windows PowerShell 5.1 with fake ESP directories, fake BCD store, fake UEFI firmware
+# Runs offline under Windows PowerShell 5.1 or PowerShell 7 with fake ESP directories, fake BCD store, fake UEFI firmware
 # variables, fake TPM servicer witness, and fake BitLocker state. Never writes to the real ESP, BCD, BIOS, or NVRAM.
 # One check reads the UEFI variable db of the host through the native provider, as the installer does (a read only;
 # without elevation or on a PC without UEFI the read fails, and the check accepts that result).
@@ -13,7 +13,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 # Started from PowerShell 7, Windows PowerShell 5.1 inherits the 7.x module folders and cannot load its own
 # Get-AuthenticodeSignature, which one check below runs for real.
-$env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:WINDIR\system32\WindowsPowerShell\v1.0\Modules"
+if ($PSVersionTable.PSVersion.Major -eq 5) {
+    $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:WINDIR\system32\WindowsPowerShell\v1.0\Modules"
+}
 
 $script:Passed = 0
 $script:Failed = 0
@@ -28,7 +30,8 @@ function Check([bool]$Ok, [string]$Text) {
 }
 
 # 1. Pure ASCII and Windows PowerShell 5.1 parse + Add-Type compile.
-Check ($PSVersionTable.PSVersion.Major -eq 5) "running on Windows PowerShell 5.1 ($($PSVersionTable.PSVersion))"
+$version = $PSVersionTable.PSVersion
+Check (($version.Major -eq 5 -and $version.Minor -eq 1) -or $version.Major -eq 7) "running on PowerShell 5.1 or 7 ($version)"
 foreach ($name in @('EfiStage.cs', 'efi-stage.ps1', 'install.ps1', 'uninstall.ps1')) {
     $p = Join-Path $Installer $name
     $bytes = [IO.File]::ReadAllBytes($p)
@@ -1236,7 +1239,12 @@ try {
                 $EfiTargetDisk = -1; $DisableCoreUnlock = $false; $DisablePreOsTpm = $false; $DisableIommu = $false
                 $EnrollSecureBootKeys = $false; $BitLocker = ''; $EfiKeysDir = ''; $EfiStageDir = ''; $package = $work
                 $script:DryRunMode = $DryRun
+                $script:BoardFeaturesAllowed = $true
+                $script:BoardFunctions = @('efi-stage', 'cores', 'tpm')
+                $canStageEfi = $true
                 $script:EfiStageSelected = $true
+                $script:EfiStagePhase2 = $true
+                $script:EfiStagePlan = [pscustomobject]@{ requires_reset_warning = $false; reason = 'preserve-cks' }
                 $script:SecureBoot = 'on'
                 $script:EfiStageProbeEspRoot = $liveEspDir
                 $script:EfiStagePayload = [pscustomobject]@{ Version = '0.0.0-new'; CksPolicyPath = 'policy.cip'
@@ -1282,7 +1290,7 @@ try {
         }
         # The block sets script variables that efi-stage.ps1 reads too ($script:DryRunMode): the later sections get the
         # values back.
-        $p2Names = @('DryRunMode', 'EfiStageSelected', 'SecureBoot', 'EfiStageProbeEspRoot', 'EfiStagePayload')
+        $p2Names = @('DryRunMode', 'BoardFeaturesAllowed', 'BoardFunctions', 'EfiStageSelected', 'EfiStagePhase2', 'EfiStagePlan', 'SecureBoot', 'EfiStageProbeEspRoot', 'EfiStagePayload')
         $p2Saved = @{}
         foreach ($nm in $p2Names) {
             $sv = Get-Variable -Name $nm -Scope Script -ErrorAction SilentlyContinue
@@ -1343,6 +1351,8 @@ try {
             function Write-Warn2([string]$Msg) { [void]$warns.Add($Msg) }
             function Invoke-Change([string]$Desc, [scriptblock]$Body) { & $Body }
             function Invoke-EfiStageRevert { param($ConfirmRemoveTpmState, $TargetDisk = -1, $DryRun) throw 'simulated EfiStage.cs failure' }
+            $efiDecision = [pscustomobject]@{ Allowed = $true; Warning = '' }
+            $efiRecovery = Get-EfiRecoveryState -State $state
             . ([scriptblock]::Create($efiUninstMatch.Value))
             [void]$steps.Add('after-efi-stage')
             return [pscustomobject]@{ steps = @($steps.ToArray()); warns = @($warns.ToArray()) }
@@ -1422,7 +1432,9 @@ try {
     Check (([regex]::Matches($installText, 'Resolve-EfiSbWindowsValue')).Count -ge 2) 'install.ps1 uses Resolve-EfiSbWindowsValue in both Phase 1 and Phase 2'
     Check ($installText -match '\$revertedPendingEfiStage\s*=\s*\$false') 'install.ps1 tracks revertedPendingEfiStage across efi-cks-pending abandonment'
     Check ($installText -match 'if\s*\(\$script:KernelTrust\.route\s*-eq\s*''custom-kernel-signers''\s*-and\s*-not\s*\$revertedPendingEfiStage\)') 'install.ps1 guards Phase 1 CKS shortcut against revertedPendingEfiStage'
-    Check ($installText -match 'if\s*\(\[string\]\$state\.efi_stage\.media_route\s*-eq\s*''mbr-usb''\)') 'install.ps1 skips Invoke-EfiStageConfirmAndPromote for mbr-usb'
+    $mbrPending = [pscustomobject]@{ schema = 1; phase = 'installed'; efi_stage = [pscustomobject]@{
+        media_route = 'mbr-usb'; disk_number = 1; boot_entry_pending = $true } }
+    Check (-not (Get-EfiRecoveryState -State $mbrPending).Valid) 'an MBR USB stage cannot request promotion'
 
     # Trailing newline rejected by \z anchor in CksPolicyNameRegex.
     Check (-not [AmdgpuWddm.EfiStage]::IsValidCksPolicyFileName(($cipName + "`n"))) 'IsValidCksPolicyFileName rejects trailing newline (\z anchor)'
@@ -1462,6 +1474,8 @@ try {
             $script:DeviceService = 'BasicDisplay'
             $script:Manifest = [pscustomobject]@{ version = '0.7.250-new' }
             $script:EfiStageSelected = $HasEfiKit
+            $script:BoardFunctions = @('efi-stage', 'cores', 'tpm')
+            $script:EfiBoardDecision = [pscustomobject]@{ Allowed = $true; Warning = '' }
             $script:HasFullCksKit = $HasEfiKit
             $script:EfiStagePayload = $(if ($HasEfiKit) { [pscustomobject]@{ Version = '0.7.250-new' } } else { $null })
             $script:EfiSelectedDisk = 0
@@ -1482,6 +1496,10 @@ try {
             $EfiKeysDir = ''
             $EfiTargetDisk = -1
             $EnrollSecureBootKeys = [switch]$false
+            $SeenDriverOwner = ''
+            $LogonContinuation = [switch]$false
+            $script:DriverOwner = $null
+            function Get-DriverOwnerKey($o) { return '' }
             $installInputs = [pscustomobject]@{
                 firmware_dir = $null
                 component_dir = $null
@@ -1493,14 +1511,18 @@ try {
                 restored = @()
             }
             $state = [pscustomobject]@{
+                schema = 1
                 phase = $StartPhase
                 package_version = '0.7.250-new'
                 firmware_source_dir = $null
                 component_source_dir = $null
                 command_line_parameters = $null
                 install_switches = @($installInputs.switches)
-                efi_stage = $(if ($StartPhase -eq 'efi-cks-pending') { [pscustomobject]@{ disk_number = 1; media_route = 'gpt-nvme' } } else { $null })
+                efi_stage = $(if ($StartPhase -eq 'efi-cks-pending') { [pscustomobject]@{ disk_number = 1; media_route = 'gpt-nvme'; boot_entry_pending = $true } } else { $null })
             }
+            $action = @{ action = 'install' }
+            $efiRecovery = Get-EfiRecoveryState -State $state
+            function Save-InstallState($Value) { }
             $script:MockRevertCalls = New-Object System.Collections.ArrayList
             $script:MockNativeCalls = New-Object System.Collections.ArrayList
             $script:MockSavedPhases = New-Object System.Collections.ArrayList
@@ -1567,6 +1589,7 @@ try {
                 efi_stage = $state.efi_stage
                 phase = $state.phase
                 saved_phases = @($script:MockSavedPhases.ToArray())
+                recovery = $efiRecovery
                 restarts = @($script:MockRestarts.ToArray())
                 resume_args = @($script:MockResumeArgs.ToArray())
                 exit_info = $script:MockExit
@@ -1577,6 +1600,7 @@ try {
 
         # MUST-FIX #1: failing or throwing Invoke-EfiStageRevert fails safely, preserves state.efi_stage and phase, never calls bcdedit.
         $rRefuse = Invoke-MockPhase1Recovery -NoEfi $true -SecureBoot 'on' -KernelRoute 'custom-kernel-signers' -RevertMode 'refuse'
+        Check ($rRefuse.recovery.Valid -and $rRefuse.recovery.HasStage) 'Phase 1 uses the recovery decision for the original pending stage'
         Check ((-not $rRefuse.reverted) -and $null -ne $rRefuse.efi_stage -and $rRefuse.phase -ceq 'efi-cks-pending' `
             -and @($rRefuse.native_calls).Count -eq 0 -and $null -ne $rRefuse.exit_info -and $rRefuse.exit_info.code -eq 5 `
             -and $rRefuse.exit_info.message_id -ceq 'result.efi-stage-failed') `
@@ -1635,10 +1659,247 @@ try {
             -and (-not $rTakeoverTsActive.efi_stage_selected) -and (-not $rTakeoverTsActive.phase2_efi_would_run) `
             -and $rTakeoverTsActive.phase -ceq 'testsigning-active' -and $null -eq $rTakeoverTsActive.exit_info) `
             'Pass-3 MUST-FIX: non-EFI takeover under SecureBoot=off + TestSigningActive=true disables in-memory EFI switches and skips Phase 2 EFI staging'
-        Check ($installText -match 'if\s*\(-not \$SkipEfiStage -and -not \$NoEfiStage -and -not \$revertedPendingEfiStage\)') `
-            'install.ps1 guards Phase 2 EFI stage entry against revertedPendingEfiStage'
+        Check ($installText -match 'if\s*\(\$canStageEfi\s+-and\s+\$script:EfiStagePhase2\s+-and\s+-not \$SkipEfiStage\s+-and\s+-not \$NoEfiStage\s+-and\s+-not \$revertedPendingEfiStage\)') `
+            'install.ps1 guards Phase 2 EFI stage entry against EfiStagePhase2 and revertedPendingEfiStage'
         Check ($installText -match 'if\s*\(\$abandonEfiUnderSecureBoot\)\s*\{\s*\$restarts\s*\+=\s*2\s*\}\r?\n\s*elseif\s*\(') `
             'install.ps1 makes BitLocker restart count branches mutually exclusive (if/elseif)'
+    }
+
+    # 26. Repair and upgrade preserve the active Windows trust route (test mode stays test mode; CKS stays CKS);
+    # opting an existing non-CKS Windows into Nagi EFI is explicit and warns about "Reset this PC" first.
+    $pRepairTs = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'testsigning' `
+        -TestSigningActive $true -TestSigningConfigured $true -HasPriorEfiStage $false -HasFullCksKit $true -HasEfiPayload $true
+    Check ((-not $pRepairTs.selected) -and (-not $pRepairTs.stage_in_phase2) -and (-not $pRepairTs.requires_reset_warning) -and $pRepairTs.reason -ceq 'preserve-test-mode') `
+        'trust-route: Resolve-EfiStagePlan preserves test mode on -Repair with no EFI switch'
+
+    $pUpgradeTs = Resolve-EfiStagePlan -Action 'upgrade' -Phase 'verified' -KernelTrustRoute 'testsigning' `
+        -TestSigningActive $true -TestSigningConfigured $true -HasPriorEfiStage $false -HasFullCksKit $true -HasEfiPayload $true
+    Check ((-not $pUpgradeTs.selected) -and (-not $pUpgradeTs.stage_in_phase2) -and (-not $pUpgradeTs.requires_reset_warning) -and $pUpgradeTs.reason -ceq 'preserve-test-mode') `
+        'trust-route: Resolve-EfiStagePlan preserves test mode on upgrade with no EFI switch'
+
+    $pResumeTs = Resolve-EfiStagePlan -Action 'resume' -Phase 'driver-pending-restart' -KernelTrustRoute 'testsigning' `
+        -TestSigningActive $true -TestSigningConfigured $true -HasPriorEfiStage $false -HasFullCksKit $true -HasEfiPayload $true
+    Check ((-not $pResumeTs.selected) -and (-not $pResumeTs.stage_in_phase2) -and $pResumeTs.reason -ceq 'preserve-test-mode') `
+        'trust-route: Resolve-EfiStagePlan preserves test mode on resume after driver-pending-restart'
+
+    $pFreshTs = Resolve-EfiStagePlan -Action 'install' -Phase 'new' -KernelTrustRoute 'testsigning' `
+        -TestSigningActive $true -TestSigningConfigured $true -HasPriorEfiStage $false -HasFullCksKit $true -HasEfiPayload $true
+    Check ((-not $pFreshTs.selected) -and (-not $pFreshTs.stage_in_phase2) -and $pFreshTs.reason -ceq 'preserve-test-mode') `
+        'trust-route: Resolve-EfiStagePlan preserves already-active test mode on fresh install with no EFI switch'
+
+    $pFreshClean = Resolve-EfiStagePlan -Action 'install' -Phase 'new' -KernelTrustRoute 'testsigning' `
+        -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $false -HasFullCksKit $true -HasEfiPayload $true
+    Check ($pFreshClean.selected -and $pFreshClean.stage_in_phase2 -and $pFreshClean.requires_reset_warning -and $pFreshClean.reason -ceq 'default-fresh-install') `
+        'trust-route: Resolve-EfiStagePlan keeps default EFI on clean install (test signing off) with reset warning'
+
+    $pRepairCks = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'custom-kernel-signers' `
+        -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $true -HasFullCksKit $true -HasEfiPayload $true
+    Check ($pRepairCks.selected -and $pRepairCks.stage_in_phase2 -and (-not $pRepairCks.requires_reset_warning) -and $pRepairCks.reason -ceq 'preserve-cks') `
+        'trust-route: Resolve-EfiStagePlan preserves CKS on -Repair with no reset warning'
+
+    $pRepairOptIn = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'testsigning' `
+        -TestSigningActive $true -TestSigningConfigured $true -HasPriorEfiStage $false -HasFullCksKit $true -HasEfiPayload $true -EfiStage $true
+    Check ($pRepairOptIn.selected -and $pRepairOptIn.stage_in_phase2 -and $pRepairOptIn.requires_reset_warning -and $pRepairOptIn.reason -ceq 'explicit-opt-in-existing-windows') `
+        'trust-route: explicit -EfiStage on Test Mode -Repair opts into EFI+CKS and flags requires_reset_warning'
+
+    $pRepairOptOut = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'custom-kernel-signers' `
+        -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $true -HasFullCksKit $true -HasEfiPayload $true -NoEfiStage $true
+    Check ((-not $pRepairOptOut.selected) -and (-not $pRepairOptOut.stage_in_phase2) -and $pRepairOptOut.reason -ceq 'explicit-opt-out') `
+        'trust-route: explicit -NoEfiStage disables EFI even when CKS is active'
+
+    $pRepairNonEfi = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'testsigning' `
+        -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $false -HasFullCksKit $true -HasEfiPayload $true
+    Check ((-not $pRepairNonEfi.selected) -and (-not $pRepairNonEfi.stage_in_phase2) -and $pRepairNonEfi.reason -ceq 'preserve-non-efi-route') `
+        'trust-route: repair without prior EFI stage on non-CKS PC does not silently switch to Nagi EFI'
+
+    $pRepairPriorEfi = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'testsigning' `
+        -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $true -HasFullCksKit $true -HasEfiPayload $true
+    Check ($pRepairPriorEfi.selected -and $pRepairPriorEfi.stage_in_phase2 -and $pRepairPriorEfi.reason -ceq 'preserve-prior-efi') `
+        'trust-route: repair preserves recorded prior EFI stage when test signing is off'
+
+    # Live execution of the real install.ps1 discovery + -Plan + pre-mutation warning + Phase 2 + Disable-TestSigningForCks blocks.
+    $discSlice = [regex]::Match($installText, '(?ms)^\$script:EfiStagePayload\s*=\s*\$null.*?(?=^\$restarts\s*=\s*0)')
+    $planSlice = [regex]::Match($installText, '(?ms)^if \(\$Plan\) \{\r?\n\s+Write-Host ''''.*?(?=^# A consent the window did not give)')
+    $preMutSlice = [regex]::Match($installText, '(?ms)^function Write-EfiResetWarningOnce \{.*?^if \(\$action\.action -in @\(''install'', ''upgrade'', ''repair'', ''resume''\)\) \{ Invoke-SmartAppControlOff \}')
+    $p2Slice   = [regex]::Match($installText, '(?ms)^\$phase2EfiRes\s*=\s*\$null.*?(?=^if\(\$legacyRollback\))')
+    Check ($discSlice.Success -and $planSlice.Success -and $preMutSlice.Success -and $p2Slice.Success) 'trust-route: extracted real discovery, -Plan, pre-mutation SAC, and Phase 2 blocks from install.ps1'
+    if ($discSlice.Success -and $planSlice.Success -and $preMutSlice.Success -and $p2Slice.Success) {
+        function Invoke-MockTrustRouteFlow {
+            param(
+                [string]$ActionName = 'repair',
+                [string]$Phase = 'verified',
+                [string]$KernelRoute = 'testsigning',
+                [string]$SecureBoot = 'off',
+                [bool]$TsActive = $true,
+                [bool]$TsConfigured = $true,
+                [bool]$PriorEfi = $false,
+                [bool]$HasPayload = $true,
+                [bool]$OptEfi = $false,
+                [bool]$OptNoEfi = $false,
+                [bool]$OptSkipEfi = $false,
+                [int]$ProblemCode = 0,
+                [bool]$RunPreMutation = $false
+            )
+            $script:BoardFeaturesAllowed = $true
+            $script:BoardFunctions = @('efi-stage', 'cores', 'tpm')
+            $script:ServiceName = 'bc250kmd'
+            $script:DeviceService = 'bc250kmd'
+            $script:Device = [pscustomobject]@{ ConfigManagerErrorCode = $ProblemCode }
+            $script:Manifest = [pscustomobject]@{ version = '0.7.250-test' }
+            $script:KernelTrust = [pscustomobject]@{ route = $KernelRoute; policy_name = $(if ($KernelRoute -eq 'custom-kernel-signers') { 'Nagi-CKS' } else { '' }) }
+            $script:SecureBoot = $SecureBoot
+            $script:BitLockerState = 'off'
+            $script:SacState = 'off'
+            $script:SacTurnOffText = ''
+            $script:TestSigningActive = $TsActive
+            $script:TestSigningConfigured = $TsConfigured
+            $script:DryRunMode = $false
+            $script:TestSigningDisabledInRun = $false
+            $package = 'C:\fake-pkg'; $EfiStageDir = ''; $EfiKeysDir = ''; $EfiTargetDisk = -1
+            $EfiSbMode = ''; $EfiSbWindows = ''; $BitLocker = ''; $restarts = 2; $firmwareSource = 'package-folder'
+            $DisableCoreUnlock = [switch]$false; $DisablePreOsTpm = [switch]$false; $DisableIommu = [switch]$false
+            $EnrollSecureBootKeys = [switch]$false; $InstallCksPolicy = [switch]$false
+            $EnableEfiStageBoot = [switch]$false; $SkipEfiStage = [switch]$OptSkipEfi
+            $EfiStage = [switch]$OptEfi; $NoEfiStage = [switch]$OptNoEfi
+            $Repair = [switch]($ActionName -eq 'repair'); $Plan = [switch]$true
+            $revertedPendingEfiStage = $false
+            $action = [ordered]@{ action = $ActionName; message = '' }
+            $state = [pscustomobject]@{
+                schema = 1; phase = $Phase; package_version = '0.7.250-test'; kernel_trust_route = $KernelRoute
+                efi_stage = $(if ($PriorEfi) { [pscustomobject]@{ version = '0.7.250-test'; media_route = 'gpt-nvme'; disk_number = 0; boot_entry_pending = $false; boot_entry_permanent = $true; cks_policy_staged = $true; stage_guid = '{11111111-1111-1111-1111-111111111111}' } } else { $null })
+            }
+            $efiRecovery = Get-EfiRecoveryState -State $state
+            $prevEfiStage = $state.efi_stage; $prevEfiPerm = $PriorEfi; $prevEfiUnpromoted = $false
+            $prevEfiGuid = $(if ($PriorEfi) { '{11111111-1111-1111-1111-111111111111}' } else { $null })
+            $script:BdEfiCalls = New-Object System.Collections.ArrayList
+            $script:BdTsOff = New-Object System.Collections.ArrayList
+            $script:BdPlanText = New-Object System.Collections.ArrayList
+            $script:BdWarnText = New-Object System.Collections.ArrayList
+            $script:BdEvents = New-Object System.Collections.ArrayList
+            function Write-Log([string]$m) { }
+            function Write-Info([string]$m) { }
+            function Write-Warn2([string]$m) { [void]$script:BdWarnText.Add($m); [void]$script:BdEvents.Add("warn:$m") }
+            function Write-Host { param([Parameter(Position=0)]$Object = '', [string]$ForegroundColor = '') [void]$script:BdPlanText.Add([string]$Object) }
+            function Write-EngineEvent([string]$k, $v) { }
+            function Add-EngineWarning([string]$id) { }
+            function Invoke-SmartAppControlOff { [void]$script:BdEvents.Add('sac-off') }
+            function Exit-Engine { param([int]$Code, [string]$Outcome, [string]$MessageId, [string]$Detail = '') throw 'TRUST_ROUTE_PLAN_EXIT' }
+            function Get-BitLockerPlan { param($State, $Requested, $Restarts) return [pscustomobject]@{ action = 'none'; reboots = 0; message = 'BitLocker: off' } }
+            function Invoke-Change([string]$d, [scriptblock]$b) { & $b }
+            function Disable-TestSigningForCks([string]$Reason) { [void]$script:BdTsOff.Add($Reason) }
+            function Get-EfiStagePayload {
+                param($PackageRoot, $EfiStageDir, $Manifest)
+                if (-not $HasPayload) { return $null }
+                return [pscustomobject]@{
+                    Version = '0.7.250-test'; StageEfiPath = 'C:\fake\bc250-stage.efi'
+                    PkEslPath = 'C:\fake\PK.esl'; KekEslPath = 'C:\fake\KEK.esl'; DbEslPath = 'C:\fake\db.esl'
+                    DbxEslPath = 'C:\fake\dbx.esl'; CksPolicyPath = 'C:\fake\{11111111-1111-1111-1111-111111111111}.cip'
+                }
+            }
+            function Get-EfiStageStatus { param($TargetDisk) return [pscustomobject]@{ esp = [pscustomobject]@{ Selected = [pscustomobject]@{ DiskNumber = 0; VolumeRoot = '' }; Candidates = @() } } }
+            function Get-EfiSecureBootKeyPayloads { param($KeysDir) return @{} }
+            function Invoke-EfiStageInstall {
+                param($Payload, $Options, $EnableBootEntry, $PromoteBootEntry, $EnableMbrUsbFallback, $InstallCksPolicy, $TargetDisk, $EnrollKeys, $BitLockerMode, $KeyPayloads, $DryRun)
+                [void]$script:BdEfiCalls.Add([pscustomobject]@{ EnableBoot = [bool]$EnableBootEntry; Cks = [bool]$InstallCksPolicy })
+                [void]$script:BdEvents.Add('efi-install')
+                return [pscustomobject]@{
+                    ok = $true; media_route = 'gpt-nvme'; esp_identity = 'GPT:test'; disk_number = 0; firmware_kind = 'StockNoSecureBoot'
+                    layer2 = [pscustomobject]@{ Ok = [bool]$EnableBootEntry; StageGuid = '{22222222-2222-2222-2222-222222222222}' }
+                    cks_policy = [pscustomobject]@{ Ok = [bool]$InstallCksPolicy }
+                }
+            }
+            . ([scriptblock]::Create($discSlice.Value))
+            try { . ([scriptblock]::Create($planSlice.Value)) } catch { if ($_.Exception.Message -ne 'TRUST_ROUTE_PLAN_EXIT') { throw } }
+            if ($RunPreMutation) { . ([scriptblock]::Create($preMutSlice.Value)) }
+            . ([scriptblock]::Create($p2Slice.Value))
+            return [pscustomobject]@{
+                selected = [bool]$script:EfiStageSelected
+                cks_code52 = [bool]$script:EfiStagePlan.cks_code52
+                requires_reset_warning = [bool]$script:EfiStagePlan.requires_reset_warning
+                efi_calls = @($script:BdEfiCalls.ToArray())
+                ts_off = @($script:BdTsOff.ToArray())
+                route = [string]$state.kernel_trust_route
+                plan_text = ($script:BdPlanText -join "`n")
+                warn_lines = @($script:BdWarnText.ToArray())
+                warn_text = ($script:BdWarnText -join "`n")
+                events = @($script:BdEvents.ToArray())
+            }
+        }
+
+        $b1 = Invoke-MockTrustRouteFlow -ActionName 'repair' -KernelRoute 'testsigning' -TsActive $true -TsConfigured $true
+        Check ((-not $b1.selected) -and $b1.efi_calls.Count -eq 0 -and $b1.ts_off.Count -eq 0 -and $b1.route -ceq 'testsigning' `
+            -and ($b1.plan_text -match 'Windows test mode stays on') -and ($b1.plan_text -notmatch 'Nagi EFI starts before Windows')) `
+            'trust-route real install.ps1: Test Mode + -Repair (no switch) keeps test mode in plan and skips Phase 2 EFI/CKS and testsigning off'
+
+        $b2 = Invoke-MockTrustRouteFlow -ActionName 'upgrade' -KernelRoute 'testsigning' -TsActive $true -TsConfigured $true
+        Check ((-not $b2.selected) -and $b2.efi_calls.Count -eq 0 -and $b2.ts_off.Count -eq 0 -and $b2.route -ceq 'testsigning') `
+            'trust-route real install.ps1: Test Mode + upgrade (no switch) preserves test mode'
+
+        $b3 = Invoke-MockTrustRouteFlow -ActionName 'repair' -KernelRoute 'custom-kernel-signers' -SecureBoot 'on' -TsActive $false -TsConfigured $false -PriorEfi $true
+        Check ($b3.selected -and (-not $b3.cks_code52) -and $b3.efi_calls.Count -eq 1 -and $b3.efi_calls[0].Cks -and ($b3.warn_text -notmatch 'Reset this PC')) `
+            'trust-route real install.ps1: active CKS + -Repair refreshes EFI stage without spurious reset warning'
+
+        $b4 = Invoke-MockTrustRouteFlow -ActionName 'repair' -KernelRoute 'testsigning' -TsActive $true -TsConfigured $true -OptEfi $true
+        Check ($b4.selected -and $b4.efi_calls.Count -eq 1 -and ($b4.plan_text -match 'Reset this PC') -and ($b4.warn_text -match 'Reset this PC')) `
+            'trust-route real install.ps1: Test Mode + -Repair -EfiStage warns about Reset this PC in both -Plan and Phase 2 before staging'
+
+        $b5 = Invoke-MockTrustRouteFlow -ActionName 'repair' -KernelRoute 'custom-kernel-signers' -SecureBoot 'on' -TsActive $false -TsConfigured $false -PriorEfi $true -ProblemCode 52
+        Check ($b5.selected -and $b5.cks_code52 -and ($b5.plan_text -match 'Code 52') -and ($b5.plan_text -match 'Reset this PC') -and ($b5.plan_text -notmatch 'lets Windows load the driver') -and ($b5.warn_text -match 'Reset this PC')) `
+            'trust-route real install.ps1: CKS active with Code 52 warns about Reset this PC in both -Plan and Phase 2 instead of treating it as healthy'
+
+        # Independent Code 52 state: -NoEfiStage, -SkipEfiStage, and missing EFI payload still report cks_code52 + requires_reset_warning and never promise driver load.
+        foreach ($c52Case in @(
+                @{ name = 'code52-no'; args = @{ OptNoEfi = $true; HasPayload = $true } },
+                @{ name = 'code52-skip'; args = @{ OptSkipEfi = $true; HasPayload = $true } },
+                @{ name = 'code52-absent'; args = @{ HasPayload = $false } })) {
+            $ca = $c52Case.args
+            $r52 = Invoke-MockTrustRouteFlow -ActionName 'repair' -KernelRoute 'custom-kernel-signers' -SecureBoot 'on' -TsActive $false -TsConfigured $false -PriorEfi $true -ProblemCode 52 -RunPreMutation $true @ca
+            $warnIdx = [Array]::FindIndex($r52.events, [Predicate[object]]{ param($x) [string]$x -like 'warn:*Reset this PC*' })
+            $sacIdx = [Array]::IndexOf($r52.events, 'sac-off')
+            Check ((-not $r52.selected) -and $r52.cks_code52 -and $r52.requires_reset_warning -and $r52.efi_calls.Count -eq 0 `
+                -and ($r52.plan_text -match 'Code 52') -and ($r52.plan_text -match 'Reset this PC') -and ($r52.plan_text -notmatch 'lets Windows load the driver') `
+                -and ($r52.warn_lines.Count -eq 1) -and ($warnIdx -ge 0) -and ($warnIdx -lt $sacIdx)) `
+                "trust-route real install.ps1 ($($c52Case.name)): independent Code 52 warns in -Plan and once before Invoke-SmartAppControlOff without promising driver load"
+        }
+
+        # Warning ordering and single emission: pre-mutation warning runs BEFORE Invoke-SmartAppControlOff and is NOT duplicated in Phase 2.
+        foreach ($ordCase in @(
+                @{ name = 'opt-in-order'; args = @{ KernelRoute = 'testsigning'; TsActive = $true; TsConfigured = $true; OptEfi = $true; ProblemCode = 0 } },
+                @{ name = 'code52-order'; args = @{ KernelRoute = 'custom-kernel-signers'; SecureBoot = 'on'; TsActive = $false; TsConfigured = $false; PriorEfi = $true; ProblemCode = 52 } })) {
+            $oa = $ordCase.args
+            $ro = Invoke-MockTrustRouteFlow -ActionName 'repair' -RunPreMutation $true @oa
+            $warnIdx = [Array]::FindIndex($ro.events, [Predicate[object]]{ param($x) [string]$x -like 'warn:*Reset this PC*' })
+            $sacIdx = [Array]::IndexOf($ro.events, 'sac-off')
+            $efiIdx = [Array]::IndexOf($ro.events, 'efi-install')
+            $resetWarnCount = @($ro.warn_lines | Where-Object { $_ -match 'Reset this PC' }).Count
+            Check (($warnIdx -ge 0) -and ($sacIdx -gt $warnIdx) -and ($efiIdx -gt $sacIdx) -and ($resetWarnCount -eq 1)) `
+                "trust-route real install.ps1 ($($ordCase.name)): Reset warning fires once before Invoke-SmartAppControlOff and is not duplicated in Phase 2 (warnIdx=$warnIdx sacIdx=$sacIdx efiIdx=$efiIdx count=$resetWarnCount)"
+        }
+
+        $pCks52 = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'custom-kernel-signers' -DeviceProblemCode 52 `
+            -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $true -HasFullCksKit $true -HasEfiPayload $true
+        Check ($pCks52.selected -and $pCks52.stage_in_phase2 -and $pCks52.cks_code52 -and $pCks52.requires_reset_warning -and $pCks52.reason -ceq 'cks-code-52') `
+            'trust-route: Resolve-EfiStagePlan flags cks_code52 and requires_reset_warning when CKS is active with Code 52'
+
+        $pCks52No = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'custom-kernel-signers' -DeviceProblemCode 52 `
+            -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $true -HasFullCksKit $true -HasEfiPayload $true -NoEfiStage $true
+        Check ((-not $pCks52No.selected) -and (-not $pCks52No.stage_in_phase2) -and $pCks52No.cks_code52 -and $pCks52No.requires_reset_warning -and $pCks52No.reason -ceq 'explicit-opt-out') `
+            'trust-route: Resolve-EfiStagePlan preserves cks_code52 and requires_reset_warning under -NoEfiStage'
+
+        $pCks52Skip = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'custom-kernel-signers' -DeviceProblemCode 52 `
+            -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $true -HasFullCksKit $true -HasEfiPayload $true -SkipEfiStage $true
+        Check ((-not $pCks52Skip.selected) -and (-not $pCks52Skip.stage_in_phase2) -and $pCks52Skip.cks_code52 -and $pCks52Skip.requires_reset_warning -and $pCks52Skip.reason -ceq 'explicit-opt-out') `
+            'trust-route: Resolve-EfiStagePlan preserves cks_code52 and requires_reset_warning under -SkipEfiStage'
+
+        $pCks52Absent = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'custom-kernel-signers' -DeviceProblemCode 52 `
+            -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $true -HasFullCksKit $false -HasEfiPayload $false
+        Check ((-not $pCks52Absent.selected) -and (-not $pCks52Absent.stage_in_phase2) -and $pCks52Absent.cks_code52 -and $pCks52Absent.requires_reset_warning -and $pCks52Absent.reason -ceq 'no-efi-payload') `
+            'trust-route: Resolve-EfiStagePlan preserves cks_code52 and requires_reset_warning when EFI payload is absent'
+
+        $pHealthyAbsent = Resolve-EfiStagePlan -Action 'repair' -Phase 'verified' -KernelTrustRoute 'custom-kernel-signers' -DeviceProblemCode 0 `
+            -TestSigningActive $false -TestSigningConfigured $false -HasPriorEfiStage $true -HasFullCksKit $false -HasEfiPayload $false
+        Check ((-not $pHealthyAbsent.selected) -and (-not $pHealthyAbsent.stage_in_phase2) -and (-not $pHealthyAbsent.cks_code52) -and (-not $pHealthyAbsent.requires_reset_warning)) `
+            'trust-route: Resolve-EfiStagePlan leaves cks_code52 and requires_reset_warning false on healthy CKS without EFI payload'
     }
 
     # efi_target_disk round-trip through Get-InstallInputs / Save-InstallInputs / Clear-InstallInputs.

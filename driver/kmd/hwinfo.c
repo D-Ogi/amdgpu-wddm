@@ -97,7 +97,6 @@ void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG Vbio
     GuardLog("hwinfo: %S bios %S memory %llu", adapter, bios ? bios : L"(none)", qwMemorySize);
 }
 
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
 void HardwareInfoWriteExplicit(BC250_DEVICE* Device,
                                PCWSTR AdapterString,
                                PCWSTR ChipType,
@@ -136,4 +135,3 @@ void HardwareInfoWriteExplicit(BC250_DEVICE* Device,
     ZwClose(key);
     GuardLog("hwinfo: %S chip %S bios %S memory %llu", AdapterString, ChipType, BiosString, qwMemorySize);
 }
-#endif

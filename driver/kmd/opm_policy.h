@@ -39,6 +39,7 @@
 typedef struct _OPM_OUTPUTS {
     unsigned char Live[OPM_OUTPUT_SLOTS];
     unsigned Generation[OPM_OUTPUT_SLOTS];  // advances at each destroy, so that an old handle never matches again
+    unsigned TargetId[OPM_OUTPUT_SLOTS];
     unsigned Created, Destroyed, Refused, Full, BadHandle;
 } OPM_OUTPUTS;
 
@@ -85,25 +86,40 @@ static __inline unsigned OpmSlotOf(const OPM_OUTPUTS* Outputs, unsigned long lon
     return slot;
 }
 
-// DxgkDdiOPMCreateProtectedOutput. TargetId must be the output's VidPN target (OutputTarget). The driver has one
-// target with one physical connector, so the spanning and theater statuses of the DDI do not apply. COPP and OPM
-// semantics are both accepted: neither leads to a certificate. Other semantics (the indirect display one) are
-// refused with STATUS_GRAPHICS_OPM_NOT_SUPPORTED. *Handle changes only on success, as the DDI page says.
-static __inline long OpmCreate(OPM_OUTPUTS* Outputs, unsigned TargetId, unsigned OutputTarget, unsigned Semantics,
-                               unsigned long long* Handle)
+// The VidPN target bound to a live handle, or 0 for a handle that this table did not give or that is destroyed.
+static __inline unsigned OpmTargetOf(const OPM_OUTPUTS* Outputs, unsigned long long Handle)
+{
+    unsigned slot = OpmSlotOf(Outputs, Handle);
+    return slot == OPM_OUTPUT_SLOTS ? 0u : Outputs->TargetId[slot];
+}
+
+// DxgkDdiOPMCreateProtectedOutput for a contiguous target range [FirstTarget, FirstTarget + TargetCount).
+// COPP and OPM semantics are both accepted: neither leads to a certificate. Other semantics (the indirect display
+// one) are refused with STATUS_GRAPHICS_OPM_NOT_SUPPORTED. *Handle changes only on success, as the DDI page says.
+static __inline long OpmCreateForRange(OPM_OUTPUTS* Outputs, unsigned TargetId, unsigned FirstTarget,
+                                       unsigned TargetCount, unsigned Semantics, unsigned long long* Handle)
 {
     unsigned slot;
-    if (TargetId != OutputTarget) return OPM_STATUS_INVALID_TARGET;
+    if (TargetCount == 0u || TargetId < FirstTarget || (TargetId - FirstTarget) >= TargetCount)
+        return OPM_STATUS_INVALID_TARGET;
     if (Semantics != OPM_SEMANTICS_COPP && Semantics != OPM_SEMANTICS_OPM) return OPM_STATUS_OPM_NOT_SUPPORTED;
     for (slot = 0; slot < OPM_OUTPUT_SLOTS; ++slot) {
         if (Outputs->Live[slot]) continue;
         Outputs->Live[slot] = 1;
+        Outputs->TargetId[slot] = TargetId;
         Outputs->Created++;
         *Handle = OpmHandleOf(Outputs, slot);
         return OPM_STATUS_SUCCESS;
     }
     Outputs->Full++;
     return OPM_STATUS_NO_MEMORY;
+}
+
+// Single-target wrapper kept for callers that pass one VidPN target.
+static __inline long OpmCreate(OPM_OUTPUTS* Outputs, unsigned TargetId, unsigned OutputTarget, unsigned Semantics,
+                               unsigned long long* Handle)
+{
+    return OpmCreateForRange(Outputs, TargetId, OutputTarget, OutputTarget ? 1u : 0u, Semantics, Handle);
 }
 
 // DxgkDdiOPMDestroyProtectedOutput. A handle that is not live (never given, or destroyed already) changes nothing
@@ -116,6 +132,7 @@ static __inline long OpmDestroy(OPM_OUTPUTS* Outputs, unsigned long long Handle)
         return OPM_STATUS_OPM_INVALID_HANDLE;
     }
     Outputs->Live[slot] = 0;
+    Outputs->TargetId[slot] = 0u;
     Outputs->Generation[slot]++;
     Outputs->Destroyed++;
     return OPM_STATUS_SUCCESS;

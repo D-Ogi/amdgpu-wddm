@@ -6,6 +6,7 @@
 #include "adapter-contract.h"
 #include "ddi-trace.h"
 #include "present-context.h"
+#include "srw-lock.h"
 #include "../app-settings/app-settings.h"
 #include <memory>
 #include <vector>
@@ -139,11 +140,10 @@ inline HRESULT device_status(D3D12DDI_HDEVICE h) noexcept {
 // its offer with it. No memory is allocated, so this cannot fail.
 inline void forget_offered(Device& device,D3DKMT_HANDLE allocation) noexcept {
     if(!allocation)return;
-    AcquireSRWLockExclusive(&device.offer_lock);
+    const SrwExclusive held(device.offer_lock);
     auto& list=device.offered;
     const auto at=std::lower_bound(list.begin(),list.end(),allocation);
     if(at!=list.end() && *at==allocation)list.erase(at);
-    ReleaseSRWLockExclusive(&device.offer_lock);
 }
 // Serializes the queue domain of one device: queue creation and destruction, UpdateTileMappings,
 // CopyTileMappings, Present, and cross-queue initialization borrows take Exclusive mode.

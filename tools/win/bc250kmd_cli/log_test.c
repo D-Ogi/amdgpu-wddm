@@ -126,6 +126,10 @@ typedef struct {
     int BlockTaken;                         // one block has been written, so the next summary takes the next one
     unsigned long BesidePages;              // page reads answered inside the summary space
     unsigned long StealAfterPages;          // after that many pages another caller's summary replaces the block
+    unsigned long SummaryDropped;           // summary lines dropped past the fixed summary buffer
+    unsigned long SummaryCapacity;          // fixed summary buffer capacity reported in BC250_ESCAPE_LOG_EX
+    unsigned long StolenSummaryDropped;     // dropped count of the replacement block after StealAfterPages
+    int LegacyNoTail;                       // pre-extension driver: writes only BC250_ESCAPE_LOG (10812 bytes)
 } FAKE_DRIVER;
 
 static FAKE_DRIVER g_driver;
@@ -151,9 +155,12 @@ NTSTATUS APIENTRY FakeD3DKMTEscape(const D3DKMT_ESCAPE *escape)
     BC250_ESCAPE_LOG *log = (BC250_ESCAPE_LOG *)escape->pPrivateDriverData;
     int hard = escape->Flags.HardwareAccess, soft = escape->Flags.NoAdapterSynchronization;
     unsigned long from, summaryFrom = 0, returned = 0;
+    unsigned long summaryDropped = g_driver.SummaryDropped;
     int summary;
 
-    if (escape->Type != D3DKMT_ESCAPE_DRIVERPRIVATE || escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_LOG) ||
+    if (escape->Type != D3DKMT_ESCAPE_DRIVERPRIVATE ||
+        (escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_LOG) &&
+         escape->PrivateDriverDataSize != sizeof(BC250_ESCAPE_LOG_EX)) ||
         log == NULL || log->Magic != BC250_ESCAPE_MAGIC)
         return (NTSTATUS)0xC000000DL;                           // STATUS_INVALID_PARAMETER
     if (hard) g_driver.Hard++; else if (soft) g_driver.Soft++; else g_driver.Plain++;
@@ -229,6 +236,7 @@ NTSTATUS APIENTRY FakeD3DKMTEscape(const D3DKMT_ESCAPE *escape)
         // Another caller's summary, once, between two pages of this reader's block.
         if (g_driver.StealAfterPages && g_driver.BesidePages >= g_driver.StealAfterPages) {
             g_driver.Block = (g_driver.Block + 1) % BC250_LOG_SUMMARY_BLOCKS;
+            g_driver.SummaryDropped = g_driver.StolenSummaryDropped;
             g_driver.StealAfterPages = 0;
         }
         summaryFrom = BC250_LOG_SUMMARY_SEQ + g_driver.Block * BC250_LOG_SUMMARY_LINES;
@@ -256,6 +264,11 @@ NTSTATUS APIENTRY FakeD3DKMTEscape(const D3DKMT_ESCAPE *escape)
                 (from + returned < g_driver.Total) ? from + returned : g_driver.Total;
     log->Returned = returned;
     log->Status = BC250_ESCAPE_STATUS_DONE;
+    if (escape->PrivateDriverDataSize >= sizeof(BC250_ESCAPE_LOG_EX) && !g_driver.LegacyNoTail) {
+        BC250_ESCAPE_LOG_EX *ex = (BC250_ESCAPE_LOG_EX *)escape->pPrivateDriverData;
+        ex->SummaryDropped = (summary || from >= BC250_LOG_SUMMARY_SEQ) ? summaryDropped : 0;
+        ex->SummaryCapacity = g_driver.SummaryCapacity;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -270,6 +283,14 @@ static void Check(int ok, const char *what)
 }
 
 static int Contains(const char *text) { return strstr(g_out, text) != NULL; }
+
+static int InOrder(const char *first, const char *second, const char *third)
+{
+    const char *a = strstr(g_out, first);
+    const char *b = a ? strstr(a + strlen(first), second) : NULL;
+    const char *c = b ? strstr(b + strlen(second), third) : NULL;
+    return c != NULL;
+}
 
 // The line the tool prints for sequence s stamped at ms, with its text.
 static int HasLineMs(unsigned long s, unsigned long ms, const char *text)
@@ -398,10 +419,88 @@ int main(void)
     Check(Run(L"only", 0) == 2 && g_driver.Opens == 0, "log only: usage error, no escape");
     Check(Run(L"4294967295", 1) == 2 && Run(L"-1", 1) == 2 && g_driver.Opens == 0, "the sentinel as a number: usage error");
 
+    // Summary truncation reporting via BC250_ESCAPE_LOG_EX (additive 8-byte tail).
+    // Case 1: summary truncated (47 dropped, 512-line limit) keeps lines printed and escapes lines intact.
+    Reset(0, 300, 100);
+    g_driver.Beside = 1;
+    g_driver.SummaryDropped = 47;
+    g_driver.SummaryCapacity = BC250_LOG_SUMMARY_LINES;
+    rc = Run(L"only", 1);
+    Check(rc == 0, "truncated summary: exit 0");
+    Check(Contains("             100 lines printed\n"), "truncated summary: lines printed unchanged");
+    Check(Contains("             summary truncated: 47 line(s) did not fit (512-line limit)\n"),
+          "truncated summary: reports dropped count and capacity");
+    Check(Contains("             escapes: 2 without adapter synchronization, 1 with HardwareAccess\n"),
+          "truncated summary: escape count line unchanged");
+    Check(InOrder("             100 lines printed\n",
+                  "             summary truncated: 47 line(s) did not fit (512-line limit)\n",
+                  "             escapes: 2 without adapter synchronization, 1 with HardwareAccess\n"),
+          "truncated summary: printed between lines printed and escapes");
+
+    // Case 2: legacy 10812-byte driver leaves the 8-byte tail untouched; run right after a truncated summary
+    // to prove the static request buffer is zeroed before every escape and carries no stale tail.
+    Reset(0, 300, 100);
+    g_driver.Beside = 1;
+    g_driver.LegacyNoTail = 1;
+    g_driver.SummaryDropped = 99;
+    g_driver.SummaryCapacity = BC250_LOG_SUMMARY_LINES;
+    rc = Run(L"only", 1);
+    Check(rc == 0, "legacy no tail: exit 0");
+    Check(Contains("             100 lines printed\n"), "legacy no tail: lines printed unchanged");
+    Check(!Contains("summary truncated:"), "legacy no tail: no spurious truncation line");
+    Check(Contains("             escapes: 2 without adapter synchronization, 1 with HardwareAccess\n"),
+          "legacy no tail: escape count line unchanged");
+
+    // Case 3: new driver reports 0 dropped with 512-line limit on summary request.
+    Reset(0, 300, 100);
+    g_driver.Beside = 1;
+    g_driver.SummaryDropped = 0;
+    g_driver.SummaryCapacity = BC250_LOG_SUMMARY_LINES;
+    rc = Run(L"only", 1);
+    Check(rc == 0, "summary 0 dropped: exit 0");
+    Check(Contains("             100 lines printed\n"), "summary 0 dropped: lines printed unchanged");
+    Check(Contains("             summary truncated: 0 lines (512-line limit)\n"),
+          "summary 0 dropped: reports 0 truncated lines explicitly");
+    Check(Contains("             escapes: 2 without adapter synchronization, 1 with HardwareAccess\n"),
+          "summary 0 dropped: escape count line unchanged");
+
+    // Case 4: summary overtaken mid-read still reports page 0's dropped count alongside the replacement notice.
+    Reset(0, 300, 200);
+    g_driver.Beside = 1;
+    g_driver.SummaryDropped = 19;
+    g_driver.SummaryCapacity = BC250_LOG_SUMMARY_LINES;
+    g_driver.StealAfterPages = 1;
+    g_driver.StolenSummaryDropped = 77;
+    rc = Run(L"only", 1);
+    Check(rc == 0, "overtaken truncated: exit 0");
+    Check(Contains("             128 lines printed\n"), "overtaken truncated: lines printed");
+    Check(Contains("the block beside the ring was replaced by a newer summary after 128 lines"),
+          "overtaken truncated: replacement notice present");
+    Check(Contains("             summary truncated: 19 line(s) did not fit (512-line limit)\n"),
+          "overtaken truncated: keeps page 0 dropped count");
+    Check(!Contains("summary truncated: 77"), "overtaken truncated: ignores replacement block dropped count");
+
+    // Case 5: truncated summary without capacity falls back to count-only message.
+    Reset(0, 300, 100);
+    g_driver.Beside = 1;
+    g_driver.SummaryDropped = 5;
+    g_driver.SummaryCapacity = 0;
+    rc = Run(L"only", 1);
+    Check(rc == 0 && Contains("             summary truncated: 5 line(s) did not fit\n"),
+          "truncated without capacity: count-only message");
+
+    // Normal ring read stays quiet even when the driver populates SummaryCapacity.
+    Reset(0, 300, 100);
+    g_driver.SummaryCapacity = BC250_LOG_SUMMARY_LINES;
+    rc = Run(L"250", 0);
+    Check(rc == 0 && Contains("             50 lines printed\n") && !Contains("summary truncated:"),
+          "ring read with capacity: no summary truncation line");
+
     // BD-168: the support report of GitHub #40 was taken without administrator rights and printed "log read
     // stopped: The driver is not ready (0xC00000A3)". The report reads the ring through the DLL export, not
     // through the command above, and that export is what must name the refusal - against a driver that writes
     // NtStatus and one that does not.
+#ifdef BC250_CONTROL_API
     {
         BC250_ESCAPE_LOG page;
         LONG r;
@@ -424,6 +523,9 @@ int main(void)
         r = Bc250LogRead(0, &page, (ULONG)sizeof(page));
         Check(r == (LONG)0xC00000A3L, "before 184: the exported read is still 'the driver is not ready'");
     }
+#else
+    (void)FakeNode; (void)FakeInterface; (void)FakeEnumInfo; (void)FakeInstanceId;
+#endif
 
     // The command's own message is unchanged: it never went through the export.
     Reset(0, 300, 100);

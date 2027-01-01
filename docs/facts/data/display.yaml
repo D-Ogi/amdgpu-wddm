@@ -1140,3 +1140,36 @@ facts:
     evidence: "[tester.39v5 release notes](testing/release-notes/0.7.216.117-tester.39v5.md), [tester.39v4 release notes](testing/release-notes/0.7.216.116-tester.39v4.md)"
     edges:
       - {"type": "uses", "to": "M771"}
+  - id: M985
+    status: MEASURED
+    date: "2026-12-23"
+    claim: "Windows 11 26200 gives `Duration` 0 with each flip of a full-screen D3D11 test program on a monitor with variable refresh (`DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3`). With sync interval 0, the program gets immediate flips when it permits tearing or has exclusive full screen. All its other flips are on the next vertical blank, and no flip has `FlipImmediateNoTearing`"
+    status_text: "MEASURED (unit A, Windows 11 26200, LG FHD over HDMI, one D3D11 flip-model program)"
+    detail: "The counters of the kernel driver have all flips of three driver starts: 2785, 6401 and 1801. All of them have `Duration` 0. Immediate flips: 2601 of 2604 frames for a borderless program with tearing (r3) and 722 of 725 in exclusive full screen (r6). A borderless program without tearing (r4) and a program with sync interval 1 (r5, r7) have none. With the Windows setting for variable refresh on (`VRROptimizeEnable=1`), the flips are the same (r8, r9)"
+    evidence: "[Variable refresh on an LG FHD monitor](../evidence/windows/2026-12-23-variable-refresh-lg-fhd/README.md)"
+  - id: M986
+    status: MEASURED
+    date: "2026-12-23"
+    claim: "When an immediate flip with `Duration` 0 opens the refresh range, the LG FHD (FreeSync over HDMI, 48 to 100 Hz) follows a full-screen program: at 50, 60, 72, 85 and 97 frames/s it has 50.00, 60.00, 72.00, 85.00 and 97.00 vertical blanks/s. With the rule of the DDI reference (`Duration` 0 is the rate of the mode) it has 100.00 at each of these rates, as with release 0.7.216.122-tester.39v10"
+    status_text: "MEASURED (unit A, Windows 11 26200, lab flavour, test program, no game)"
+    detail: "The mode is 1920x1080 at 100 Hz with 1100 lines for a frame, and the range is 1100 to 2291 lines. With a new time for each frame (55 to 95 frames/s), the program has 70.00 frames/s and the monitor 70.00 vertical blanks/s. Exclusive full screen with sync interval 0 follows too. A program with sync interval 1 and a borderless program without tearing keep 100.00. The release flavour does not arm the range"
+    evidence: "[Variable refresh on an LG FHD monitor](../evidence/windows/2026-12-23-variable-refresh-lg-fhd/README.md)"
+    edges:
+      - {"type": "uses", "to": "M985"}
+  - id: M987
+    status: MEASURED
+    date: "2026-12-23"
+    claim: "After a restart of the driver without a restart of the computer, release 0.7.216.122-tester.39v10 sometimes gives an HDMI monitor no sound: 4 of 20 starts, the four where the measured pixel clock of the running picture is equal to the 228 800 000 Hz of the EDID mode. With one mode set for a kept picture without sound, 36 of 36 starts have sound, and 7 of them measured this clock"
+    status_text: "MEASURED (unit A, Windows 11 26200, LG FHD over HDMI)"
+    detail: "A start keeps a running picture with the timing of the wanted mode, and makes no mode set. By its source, the start of the sound takes over a link in DVI mode only (`startCore` in `driver/shim/bc250_hdmi_link.c`), and a mode set of the driver leaves an HDMI monitor in HDMI mode. The measured clock is between 228 770 000 and 228 830 000 Hz and changes from start to start. When it is not equal to the EDID clock, the driver makes a mode set, and the sound comes with it. In the two silent starts of the second series, Windows has no HDMI audio endpoint"
+    evidence: "[Variable refresh on an LG FHD monitor](../evidence/windows/2026-12-23-variable-refresh-lg-fhd/README.md)"
+  - id: M988
+    status: MEASURED
+    date: "2026-12-23"
+    claim: "Windows 11 26200 gives `Duration` 4294967295 with each immediate flip of the game Rise of the Tomb Raider (D3D12) when the driver sets `VariableRefresh` for the monitor, and the driver reads this value as the full range. The LG FHD (FreeSync over HDMI, 48 to 100 Hz) then follows the game: in its main menu, 5447 of 5452 flip intervals are in this range, and all 5447 have exactly one vertical blank. With the release 0.7.216.122-tester.39v10, which does not set `VariableRefresh`, each flip has `Duration` 0 and the monitor keeps 100 Hz under the same game"
+    status_text: "MEASURED (unit A, Windows 11 26200, 1920x1080, DxgKrnl traces of about 12 s: ten with the lab flavour, three with the release)"
+    detail: "In the main menu, the game has 88.8 to 89.7 flips/s and the monitor 88.8 to 89.7 vertical blanks/s. In the benchmark (four of the traces), 2186 of 2653 flip intervals are in the range, and 2154 of these have exactly one vertical blank. 467 intervals are longer than the range permits, and the monitor gets the old frame again. The driver has no function for such slow frames. Between two readings, the counters of the kernel driver have 52 665 immediate flips, and none of them has `Duration` 0 (compare M985, a D3D11 test program with 0). The cause of the difference between the two programs is not known. In the three traces with the release, 3106 flips have `Duration` 0, the game has 76.0 to 103.6 flips/s, and each blank interval is 9.865 to 10.121 ms. The WDK header has the name `DXGK_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3_DURATION_MAX` for the value"
+    evidence: "[Variable refresh on an LG FHD monitor](../evidence/windows/2026-12-23-variable-refresh-lg-fhd/README.md)"
+    edges:
+      - {"type": "uses", "to": "M985"}
+      - {"type": "uses", "to": "M986"}

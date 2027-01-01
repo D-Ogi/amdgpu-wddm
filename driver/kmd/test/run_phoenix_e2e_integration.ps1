@@ -6,7 +6,7 @@ param(
     [string]$Kits = "$Root\toolchain\nuget",
     [string]$KitVersion = '10.0.26100.0',
     [string]$PhoenixLib = '',
-    [ValidateSet('', 'BreakNodeQueueBijection', 'SkipMode2StopBeforeStart', 'SkipIommuPowerExclusion', 'IgnoreCapsVisibleVram', 'SkipHostBoQuarantine')]
+    [ValidateSet('', 'BreakNodeQueueBijection', 'SkipMode2StopBeforeStart', 'SkipIommuPowerExclusion', 'IgnoreCapsVisibleVram', 'SkipHostBoQuarantine', 'BreakVcnCapsV4Fallback')]
     [string]$Mutation = ''
 )
 # Permanent cross-boundary Phoenix / WDDM 2.9 KMD integration control:
@@ -40,7 +40,7 @@ function Edit-Count([string]$text, [string]$old, [string]$new, [int]$expected, [
 if (-not $PhoenixLib) {
     $libOut = Join-Path $Out 'phx-lib'
     $libPath = Join-Path $libOut 'nagi_phoenix.lib'
-    & python -I -B "$repo\driver\phoenix\tools\build_phoenix_lib.py" --root "$Root" --out "$libOut"
+    & python -I -B "$repo\driver\phoenix\tools\build_phoenix_lib.py" --root "$Root" --out "$libOut" --flavour lab
     if ($LASTEXITCODE -ne 0) { throw 'build_phoenix_lib.py failed' }
 } else {
     $libPath = (Resolve-Path -LiteralPath $PhoenixLib).Path
@@ -168,6 +168,14 @@ function Stage-Mutation([string]$mutName, [string]$stageDir) {
             $h = Edit-Count $h '#include "../phoenix/include/nagi_phoenix_api.h"' '#include "nagi_phoenix_api.h"' 1 "$mutName-inc"
             [IO.File]::WriteAllText((Join-Path $stageDir 'phoenix_host_ops_bridge.h'), $h)
         }
+        'BreakVcnCapsV4Fallback' {
+            $h = (Get-Content "$repo\driver\kmd\phoenix_caps_bridge.h" -Raw).Replace("`r`n", "`n")
+            $old = 'vcnActive = (Host->ExposeVcnIp != 0u && GfxCfg->vcn_fw_version != 0u && Host->NodeCount >= 4u) ? 1u : 0u;'
+            $new = 'vcnActive = (Host->ExposeVcnIp != 0u && Host->NodeCount >= 4u) ? 1u : 0u;'
+            $h = Edit-Count $h $old $new 1 $mutName
+            $h = Edit-Count $h '#include "../phoenix/include/nagi_phoenix_api.h"' '#include "nagi_phoenix_api.h"' 1 "$mutName-inc"
+            [IO.File]::WriteAllText((Join-Path $stageDir 'phoenix_caps_bridge.h'), $h)
+        }
         default { throw "unknown mutation: $mutName" }
     }
 }
@@ -202,7 +210,8 @@ $allMutations = @(
     'SkipMode2StopBeforeStart',
     'SkipIommuPowerExclusion',
     'IgnoreCapsVisibleVram',
-    'SkipHostBoQuarantine'
+    'SkipHostBoQuarantine',
+    'BreakVcnCapsV4Fallback'
 )
 foreach ($m in $allMutations) {
     $mutDir = Join-Path $Out ("neg-$m")

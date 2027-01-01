@@ -98,6 +98,7 @@ typedef struct _BC250_DEVICE {
     struct { PCM_RESOURCE_LIST TranslatedResourceList; } DeviceInfo;
     const BC250_DEVICE_PROFILE* Profile;
     BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     BC250_CONNECTOR Connector;
     BC250_OPM Opm;
     BOOLEAN FullWddm, Started, SourceVisible, ModeActive, PresentSeen;
@@ -484,40 +485,48 @@ static void TestSubmitGuard(void)
 {
     BC250_DEVICE_PROFILE gc1013 = { 0 };
     BC250_DEVICE_PROFILE gc1101 = { 0 };
+    BC250_DEVICE_PROFILE gc1100 = { 0 };
     BC250_DEVICE_PROFILE gcZero = { 0 };
-    BC250_DEVICE d10 = { 0 }, d11 = { 0 }, d0 = { 0 }, dNull = { 0 };
+    BC250_DEVICE d10 = { 0 }, d11 = { 0 }, d1100 = { 0 }, d0 = { 0 }, dNull = { 0 };
     gc1013.GcVersion = BC250_IP_VERSION(10, 1, 3);
     gc1101.GcVersion = BC250_IP_VERSION(11, 0, 1);
+    gc1100.GcVersion = BC250_IP_VERSION(11, 0, 0);
     d10.Profile = &gc1013;
     d11.Profile = &gc1101;
+    d1100.Profile = &gc1100;
     d0.Profile = &gcZero;
 
     CHECK(Bc250UmdSubmitFamilySupported(BC250_IP_VERSION(10, 1, 3)) == 1);
-    CHECK(Bc250UmdSubmitFamilySupported(BC250_IP_VERSION(11, 0, 1)) == 0); /* Phoenix / Legion Go */
+    CHECK(Bc250UmdSubmitFamilySupported(BC250_IP_VERSION(11, 0, 1)) == 1);
     CHECK(Bc250UmdSubmitFamilySupported(BC250_IP_VERSION(11, 0, 0)) == 0);
     CHECK(Bc250UmdSubmitFamilySupported(BC250_IP_VERSION(12, 0, 0)) == 0);
     CHECK(Bc250UmdSubmitFamilySupported(0u) == 0);
 
     CHECK(Bc250UmdContextAdmitted(BC250_IP_VERSION(10, 1, 3), 1) == 1);
     CHECK(Bc250UmdContextAdmitted(BC250_IP_VERSION(10, 1, 3), 0) == 1);
-    CHECK(Bc250UmdContextAdmitted(BC250_IP_VERSION(11, 0, 1), 1) == 0);
+    CHECK(Bc250UmdContextAdmitted(BC250_IP_VERSION(11, 0, 1), 1) == 1);
     CHECK(Bc250UmdContextAdmitted(BC250_IP_VERSION(11, 0, 1), 0) == 1);
+    CHECK(Bc250UmdContextAdmitted(BC250_IP_VERSION(11, 0, 0), 1) == 0);
+    CHECK(Bc250UmdContextAdmitted(BC250_IP_VERSION(11, 0, 0), 0) == 1);
     CHECK(Bc250UmdContextAdmitted(0u, 1) == 0);
 
     /* Spliced real wddm.c CreateContext and SubmitUmdImpl guards. */
     CHECK(ProductionCreateContextGuard(&d10, 0u) == STATUS_SUCCESS);
-    CHECK(ProductionCreateContextGuard(&d11, 0u) == STATUS_INVALID_PARAMETER);
+    CHECK(ProductionCreateContextGuard(&d11, 0u) == STATUS_SUCCESS);
+    CHECK(ProductionCreateContextGuard(&d1100, 0u) == STATUS_INVALID_PARAMETER);
     CHECK(ProductionCreateContextGuard(&d0, 0u) == STATUS_INVALID_PARAMETER);
     CHECK(ProductionCreateContextGuard(&dNull, 0u) == STATUS_INVALID_PARAMETER);
 
     CHECK(ProductionSubmitUmdGuard(&d10, 1u) == STATUS_SUCCESS);
-    CHECK(ProductionSubmitUmdGuard(&d11, 2u) == STATUS_INVALID_PARAMETER);
+    CHECK(ProductionSubmitUmdGuard(&d11, 1u) == STATUS_SUCCESS);
+    CHECK(ProductionSubmitUmdGuard(&d1100, 2u) == STATUS_INVALID_PARAMETER);
     CHECK(ProductionSubmitUmdGuard(&d0, 3u) == STATUS_INVALID_PARAMETER);
     CHECK(ProductionSubmitUmdGuard(&dNull, 4u) == STATUS_INVALID_PARAMETER);
     CHECK(ProductionSubmitUmdGuard(NULL, 5u) == STATUS_INVALID_PARAMETER);
 
     CHECK(ProductionStageCFamilyGate(&d10) == 1);
     CHECK(ProductionStageCFamilyGate(&d11) == 0);
+    CHECK(ProductionStageCFamilyGate(&d1100) == 0);
     CHECK(ProductionStageCFamilyGate(&d0) == 0);
     CHECK(ProductionStageCFamilyGate(&dNull) == 0);
 }
@@ -1665,6 +1674,7 @@ static void TestRenderOnlyDisplayDdiGuards(void)
     memset(fb, 0, sizeof(fb));
 
     dcnDev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    dcnDev.DcnCaps = &Bc250DcnCaps201;
     dcnDev.FullWddm = TRUE;
     dcnDev.Started = TRUE;
     dcnDev.SourceVisible = TRUE;
@@ -1688,6 +1698,7 @@ static void TestRenderOnlyDisplayDdiGuards(void)
     CHECK(OpmQueryInterface(&dcnDev, &qi) == STATUS_SUCCESS && opmIface.DxgkDdiOPMCreateProtectedOutput != NULL);
     CHECK(OpmCreateProtectedOutput(&dcnDev, BC250_CHILD_UID, OPM_SEMANTICS_OPM, &opmHandle) == STATUS_SUCCESS && opmHandle != NULL);
     CHECK(OpmDestroyProtectedOutput(&dcnDev, opmHandle) == STATUS_SUCCESS);
+    CHECK(OpmCreateProtectedOutput(&dcnDev, BC250_CHILD_UID + 1u, OPM_SEMANTICS_OPM, &opmHandle) == OPM_STATUS_INVALID_TARGET);
 
     memset(&opmIface, 0, sizeof(opmIface));
     CHECK(OpmQueryInterface(&roDev, &qi) == STATUS_NOT_SUPPORTED && opmIface.DxgkDdiOPMCreateProtectedOutput == NULL);

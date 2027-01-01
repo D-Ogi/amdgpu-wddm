@@ -592,7 +592,7 @@ static BOOLEAN WddmMpo3Notify(_In_ BC250_DEVICE* Device, _In_ const DXGKARGCB_NO
 {
     DXGKARGCB_NOTIFY_INTERRUPT_DATA mpo;
     DXGK_MULTIPLANE_OVERLAY_VSYNC_INFO2 layer;
-    if (!Bc250Mpo3Report(&wddm->Mpo3, Data->CrtcVsync.PhysicalAddress.QuadPart, &count, &presentId)) return FALSE;
+    if (!Bc250Mpo3Report(&wddm->Source[0].Mpo3, Data->CrtcVsync.PhysicalAddress.QuadPart, &count, &presentId)) return FALSE;
     layer.PresentId = presentId;
     mpo.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2;
     mpo.CrtcVsyncWithMultiPlaneOverlay2.pMultiPlaneOverlayVsyncInfo = count ? &layer : NULL;

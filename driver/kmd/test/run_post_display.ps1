@@ -41,16 +41,16 @@ if($WrongSavedSurface) {
 if($ResumeRefusalIgnored) {
     $path="$Out\post_display_actual.c"
     $text=[IO.File]::ReadAllText($path)
-    $pattern='status = WddmWriterResume\(Device\);\r?\n        if \(!NT_SUCCESS\(status\)\) return status;'
+    $pattern='status = WddmWriterResumeClaim\(Device, Claim\);\r?\n        if \(!NT_SUCCESS\(status\)\) return status;'
     if(([regex]::Matches($text,$pattern)).Count -ne 2){throw 'Resume refusal mutation anchor changed'}
-    $text=[regex]::Replace($text,$pattern,'status = WddmWriterResume(Device); (void)status;')
+    $text=[regex]::Replace($text,$pattern,'status = WddmWriterResumeClaim(Device, Claim); (void)status;')
     [IO.File]::WriteAllText($path,$text)
 }
 if($SavedApplicationSurface) {
     $path="$Out\post_display_actual.c"
     $text=[IO.File]::ReadAllText($path)
     $guard='Surface->Physical!=(ULONGLONG)Device->RuntimeFramebufferPhysical.QuadPart'
-    $callPattern='return DcnReservedSurfaceCore\(Device,Surface->Width,Surface->Height,Surface->Pitch,\s+Surface->Visible != 0 \? TRUE : FALSE,FALSE,FALSE\);'
+    $callPattern='return DcnReservedSurfaceCore\(Device,Surface->Width,Surface->Height,Surface->Pitch,\s+Surface->Visible != 0 \? TRUE : FALSE,FALSE,FALSE,Claim\);'
     $calls=[regex]::Matches($text,$callPattern)
     if($calls.Count -ne 1){throw 'Owned restore call anchor changed'}
     $call=$calls[0].Value

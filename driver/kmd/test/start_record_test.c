@@ -372,6 +372,7 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
     NTSTATUS (*Start)(struct _BC250_DEVICE* Device, PVOID* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
 #include "display_backend.h"
+#include "display_lifecycle.h"
 #include "gpu_clock.h"
 #include "memory_limits.h"
 #include "wddm29_iommu_bridge.h"
@@ -430,6 +431,7 @@ typedef struct _BC250_DEVICE {
     LONG StartVisibilityPending;
     LONG CommitBlankPending;
     NTSTATUS PostDisplayStopStatus;
+    BC250_DISPLAY_LIFECYCLE DisplayLifecycle;
 } BC250_DEVICE;
 
 #include "record_actual.inc"
@@ -514,6 +516,7 @@ static void CuModeBegin(BC250_DEVICE* d) { (void)d; }
 static unsigned childBegins;
 static void ConnectorChildBegin(BC250_DEVICE* d) { (void)d; childBegins++; StartEvent(EVENT_CHILD_BEGIN); }
 static void ConnectionChangeStartReset(BC250_DEVICE* d) { (void)d; }
+static void DisplayLifecycleStartReset(BC250_DEVICE* d) { (void)d; }
 /* BD-343: the output state of the start-health witness, which the start sets once, before StartHealthReady, from its
    display-start state and the child connection the connector reports (start_health.c StartHealthOutput). */
 static unsigned outputCalls, readyAtOutput;

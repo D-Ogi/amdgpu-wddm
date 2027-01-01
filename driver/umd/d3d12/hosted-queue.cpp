@@ -1,6 +1,7 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "hosted-queue.h"
+#include "srw-lock.h"
 #include <d3dkmthk.h>
 #include <memory>
 #include <new>
@@ -21,9 +22,9 @@ HostedQueue::Alias* HostedQueue::find(uint32_t token) noexcept {
 }
 unsigned HostedQueue::discard_metadata() noexcept {
     // The caller has already excluded all callers. No callback runs here.
-    AcquireSRWLockExclusive(&lock_);active_=false;unsigned count=0;
+    SrwExclusive held(lock_);active_=false;unsigned count=0;
     for(auto& alias:aliases_){if(alias.cookie)++count;alias.reset();}
-    ReleaseSRWLockExclusive(&lock_);return count;
+    return count;
 }
 HRESULT HostedQueue::dispatch(void* user,uint32_t op,void* argument) noexcept {
     auto self=static_cast<HostedQueue*>(user);
@@ -67,43 +68,45 @@ HRESULT HostedQueue::invoke(uint32_t op,void* argument) noexcept {
 
     Alias* alias=nullptr;
     if(create || destroy){
-        AcquireSRWLockExclusive(&lock_);
-        if(!active_){ReleaseSRWLockExclusive(&lock_);return E_UNEXPECTED;}
-        if(create){
-            for(auto& entry:aliases_)if(entry.cookie==cookie){ReleaseSRWLockExclusive(&lock_);return E_UNEXPECTED;}
-            if(next_token_==0x7fffffffu){ReleaseSRWLockExclusive(&lock_);return E_OUTOFMEMORY;}
-            for(auto& entry:aliases_)if(!entry.cookie){alias=&entry;break;}
-            if(!alias){ReleaseSRWLockExclusive(&lock_);return E_OUTOFMEMORY;}
-            alias->cookie=cookie;alias->token=++next_token_;alias->busy.store(true,std::memory_order_release);
-        }else{
-            alias=find(token);
-            if(!alias || alias->cookie!=cookie){ReleaseSRWLockExclusive(&lock_);return E_INVALIDARG;}
-            if(alias->busy.load(std::memory_order_acquire)){ReleaseSRWLockExclusive(&lock_);return E_PENDING;}
+        {
+            SrwExclusive held(lock_);
+            if(!active_)return E_UNEXPECTED;
+            if(create){
+                for(auto& entry:aliases_)if(entry.cookie==cookie)return E_UNEXPECTED;
+                if(next_token_==0x7fffffffu)return E_OUTOFMEMORY;
+                for(auto& entry:aliases_)if(!entry.cookie){alias=&entry;break;}
+                if(!alias)return E_OUTOFMEMORY;
+                alias->cookie=cookie;alias->token=++next_token_;
+            }else{
+                alias=find(token);
+                if(!alias || alias->cookie!=cookie)return E_INVALIDARG;
+                if(alias->busy.load(std::memory_order_acquire))return E_PENDING;
+            }
             alias->busy.store(true,std::memory_order_release);
         }
-        ReleaseSRWLockExclusive(&lock_);
         Call call{this,alias,op,payload};
-        HRESULT hr=registry_.with_binding(alias->cookie,device_,pinned,&call);
-        AcquireSRWLockExclusive(&lock_);
+        const HRESULT hr=registry_.with_binding(alias->cookie,device_,pinned,&call);
+        SrwExclusive held(lock_);
         if(create && hr==S_OK)static_cast<D3DKMT_CREATECONTEXTVIRTUAL*>(payload)->hContext=alias->token;
         if((create && hr!=S_OK) || (destroy && hr==S_OK))alias->reset();
         else alias->busy.store(false,std::memory_order_release);
-        ReleaseSRWLockExclusive(&lock_);return hr;
+        return hr;
     }
 
     // Hot path (SubmitCommand, SubmitCommandEx, Wait, Signal, PublishProgress, UpdateGpuVirtualAddress):
     // Shared lock_ + per-alias atomic busy avoids device-wide exclusive SRWLock contention across queues
     // and eliminates the post-callback lock acquisition entirely.
-    AcquireSRWLockShared(&lock_);
-    if(!active_){ReleaseSRWLockShared(&lock_);return E_UNEXPECTED;}
-    alias=find(token);
-    if(!alias){ReleaseSRWLockShared(&lock_);return E_INVALIDARG;}
-    bool expected=false;
-    if(!alias->busy.compare_exchange_strong(expected,true,std::memory_order_acq_rel,std::memory_order_acquire)){
-        ReleaseSRWLockShared(&lock_);return E_PENDING;
+    void* alias_cookie;
+    {
+        SrwShared held(lock_);
+        if(!active_)return E_UNEXPECTED;
+        alias=find(token);
+        if(!alias)return E_INVALIDARG;
+        bool expected=false;
+        if(!alias->busy.compare_exchange_strong(expected,true,std::memory_order_acq_rel,std::memory_order_acquire))
+            return E_PENDING;
+        alias_cookie=alias->cookie;
     }
-    void* const alias_cookie=alias->cookie;
-    ReleaseSRWLockShared(&lock_);
     // Neither alias metadata lock nor registry lock is held over a callback.
     // busy excludes overlapping operations/retirement on this alias; different
     // aliases remain independent. Registry pin excludes physical queue teardown.

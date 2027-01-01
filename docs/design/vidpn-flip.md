@@ -56,7 +56,7 @@ afford. `DXGKDDI_SETVIDPNSOURCEADDRESS` is annotated `_IRQL_requires_min_(PASSIV
 `_IRQL_requires_max_(PROFILE_LEVEL - 1)` (d3dkmddi.h) - a flip may be programmed from inside the VSync interrupt
 itself - so a busy-wait there would stall the very DPC that is supposed to report the flip's completion
 (section 5). `Bc250WddmSetVidPnSourceAddress` (`wddm.c:2476-2528`) calls `DcnFlipSourceAddress` only when the
-address actually changed (`InterlockedExchange64` on `wddm->PrimaryAddress`, unconditionally on IRQL, since
+address actually changed (`InterlockedExchange64` on `source->PrimaryAddress`, unconditionally on IRQL, since
 `MmioDcnRead`/`MmioDcnWriteEx` take no lock of their own - `mmio.c` - and are legal at any level reachable here).
 `WddmVSyncArm(device, TRUE)` - which does take a spin lock and, with the gate closed, calls `KeSetTimerEx` -
 is skipped above `DISPATCH_LEVEL` exactly as it already was before this change (`wddm.c:2526`, `high` computed
@@ -102,7 +102,7 @@ on any register-read failure. This mirrors amdgpu's own `dm_vupdate_high_irq`, w
 previous surface for the instant right after VUPDATE if the CRTC caught the update mid-scan. Facts M94 measured
 the bit clearing within one frame, so a still-pending read defers the report to the next tick
 (`Device->DcnVsyncDeferred`, counted) rather than reporting early. In the ordinary case this should not defer
-more than once. Once clear, the DPC reports `DXGK_INTERRUPT_CRTC_VSYNC` with `wddm->PrimaryAddress` - the same
+more than once. Once clear, the DPC reports `DXGK_INTERRUPT_CRTC_VSYNC` with `source->PrimaryAddress` - the same
 address `SetVidPnSourceAddress` last stored, which is also the address `DcnFlipSourceAddress` already wrote to
 the hardware - through the existing `WddmReport` (`wddm.c:159-161`'s own comment: nothing else retires a queued
 flip). **DECISION**: report `CRTC_VSYNC`, not a second, separate `DISPLAYONLY_VSYNC` - this table is the full

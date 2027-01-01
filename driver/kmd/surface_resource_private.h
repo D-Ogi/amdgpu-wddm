@@ -49,11 +49,10 @@ static __inline int Bc250SurfaceGpuOnlyRecordInit(BC250_SURFACE_GPU_ONLY_RECORD*
 // without querying a display signal.
 #define BC250_SURFACE_RESOURCE_CROSS_ADAPTER 0x20ul
 #define BC250_SURFACE_RESOURCE_ACCESS_MASK 0x37ul
-// The only video present source display.c offers and the only one SetVidPnSourceAddress accepts
-// (wddm.c). Every flip-eligible primary names it. A mode list is the change that must come first if
-// this ever stops being 0, and the DirectFlip rule refuses anything else until then
-// (ref/ddi-display/d3d10umddi.md: both allocations of a direct flip share one VidPnSourceId).
+// Default video present source alias for legacy single-source callers.
 #define BC250_SCANOUT_VIDPN_SOURCE 0ul
+// Matches D3DDDI_ID_UNINITIALIZED (0xFFFFFFFFu) without requiring WDK headers.
+#define BC250_VIDPN_SOURCE_UNINITIALIZED 0xFFFFFFFFu
 typedef struct _BC250_SURFACE_RESOURCE_PRIVATE {
     unsigned long Magic, Version, Shared, Access;
     // D3D11_TEXTURE2D_DESC1, serialized explicitly. Format is DXGI_FORMAT.

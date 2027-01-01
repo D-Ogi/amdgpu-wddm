@@ -257,7 +257,19 @@ static void check_caps_profiles(void)
     put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, 0x000B0003u);
     CHECK(!bc250hsa_caps_profile(caps, n));
     put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, 0x000B0001u);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 0u);
+    CHECK(!bc250hsa_caps_profile(caps, n));
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 1u);
+    CHECK(!bc250hsa_caps_profile(caps, n));
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 2u);
+    CHECK(!bc250hsa_caps_profile(caps, n));
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 5u);
+    CHECK(!bc250hsa_caps_profile(caps, n));
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 0xFFFFFFFFu);
+    CHECK(!bc250hsa_caps_profile(caps, n));
+    /* Version 4 with the real 1472-byte VCN caps layout, then with trailing bytes. */
     put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 4u);
+    CHECK(bc250hsa_caps_profile(caps, n) == phoenix);
     put_u32_le(caps, BC250HSA_CAPS_OFF_SIZE, n + 4u);
     CHECK(!bc250hsa_caps_profile(caps, n - 1u));
     CHECK(bc250hsa_caps_profile(caps, n) == phoenix);

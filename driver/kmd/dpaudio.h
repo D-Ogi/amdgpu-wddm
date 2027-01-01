@@ -36,21 +36,28 @@ typedef struct _BC250_DPAUDIO {
     BOOLEAN Written;                        // this start wrote the endpoint: the stop path must clear AUDIO_ENABLED
     BOOLEAN StreamWritten;                  // the stream is on: the stop path must turn it off first
     BOOLEAN TmdsMode;                        // protocol of the owed stop, not the next sink's protocol
+    BOOLEAN ModeSetPending;                 // the inherited HDMI check skipped audio on this start
 } BC250_DPAUDIO;
 
 struct _BC250_DEVICE;
+struct _BC250_EDID_INFO;
 struct _BC250_ESCAPE_DPAUDIO;
 void DpAudioInitialize(struct _BC250_DEVICE* Device);                   // AddDevice
-void DpAudioStart(struct _BC250_DEVICE* Device);                        // StartDevice, after the inherited timing
+void DpAudioStart(struct _BC250_DEVICE* Device);                        // the taken over link, or after a mode set
 void DpAudioResume(struct _BC250_DEVICE* Device);                       // back in D0
 void DpAudioStop(struct _BC250_DEVICE* Device);                         // StopDevice before WddmStop/DcnStop; D3
 // Checks outstanding register cleanup under the audio leaf lock. The outer
 // connector operation owner must exclude a new start while acting on the result.
 BOOLEAN DpAudioQuiesced(struct _BC250_DEVICE* Device);
+// A refusal of the DVI takeover can leave an HDMI stream with no sound. Record it for this start only.
+// The state of the last audio operation can survive StopDevice and cannot identify the current start.
+void DpAudioSetModeSetPending(struct _BC250_DEVICE* Device, BOOLEAN Pending);
+BOOLEAN DpAudioAwaitsModeSet(struct _BC250_DEVICE* Device, const struct _BC250_EDID_INFO* Monitor);
 void DpAudioPathPower(struct _BC250_DEVICE* Device, BOOLEAN On);        // CommitVidPn path power transition
 // Step 4's container ID: DxgkDdiGetChildContainerId (pnp.c) hands over the port ID and identity the operating
 // system made for the child, after DxgkDdiStartDevice has returned. PASSIVE_LEVEL.
-void DpAudioContainerId(struct _BC250_DEVICE* Device, ULONGLONG PortId, USHORT Manufacturer, USHORT Product);
+void DpAudioContainerId(struct _BC250_DEVICE* Device, ULONGLONG PortId, USHORT Manufacturer, USHORT Product,
+                        ULONG ChildUid);
 // Size: BC250_DPAUDIO_ABI1_SIZE or sizeof(BC250_ESCAPE_DPAUDIO), checked by display.c; nothing past it is touched.
 void DpAudioRequest(struct _BC250_DEVICE* Device, struct _BC250_ESCAPE_DPAUDIO* Data, ULONG Size, BOOLEAN Admin,
                     ULONG EscapeFlags);

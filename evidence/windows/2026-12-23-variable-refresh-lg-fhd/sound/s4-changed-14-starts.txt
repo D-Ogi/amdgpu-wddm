@@ -1,0 +1,16 @@
+driver 2CBBFA2BEC92AD9DDE4608774AABF633BB106D4BF69043FC56ECC66E29D4D773 utc 03:26:31Z
+start 1 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 1.724 s | sound 1.724 s | endpoints in Windows 0
+start 2 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set 2.265 s | sound 2.267 s | endpoints in Windows 0
+start 3 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 1.834 s | sound 1.834 s | endpoints in Windows 0
+start 4 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.552 s | sound 1.552 s | endpoints in Windows 0
+start 5 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 2.132 s | sound 2.132 s | endpoints in Windows 0
+start 6 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.631 s | sound 1.633 s | endpoints in Windows 0
+start 7 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 2.177 s | sound 2.177 s | endpoints in Windows 0
+start 8 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 1.784 s | sound 1.785 s | endpoints in Windows 0
+start 9 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set 1.411 s | sound 1.413 s | endpoints in Windows 0
+start 10 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set 2.068 s | sound 2.068 s | endpoints in Windows 0
+start 11 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.655 s | sound 1.657 s | endpoints in Windows 0
+start 12 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 2.125 s | sound 2.125 s | endpoints in Windows 0
+start 13 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set 1.608 s | sound 1.609 s | endpoints in Windows 0
+start 14 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set 2.321 s | sound 2.323 s | endpoints in Windows 0
+SILENT 0 of 14

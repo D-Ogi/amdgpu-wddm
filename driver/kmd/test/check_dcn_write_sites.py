@@ -12,6 +12,12 @@ aliases, and refuses a site whose register is on neither list, or on the lab lis
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) block. It also refuses a site whose register argument it cannot resolve to a
 name. A read-modify-write wrapper (WRAPPERS) is a write site of the register it names, and its own write of its
 parameter is a pass-through. Before the scan, fixed snippets are the positive and the negative controls.
+
+A per-pipe write site names its register through a local variable. Such a variable is followed to every assignment
+the driver compiles, and each register it can hold must be admitted. The check refuses it as before when any
+assignment is not a register name, when the variable takes a form the check does not model, or when its address
+escapes. Assignments inside an #ifdef BC250_TEST_* block belong to a host suite, which steers the register of a
+pipe through its own macro; no build of the driver compiles them.
 """
 from pathlib import Path
 import argparse
@@ -23,7 +29,10 @@ WRAPPERS = ('CursorUpdate',)
 CALL = re.compile(r'\b(?:MmioDcnWriteEx|' + '|'.join(WRAPPERS) + r')\s*\(\s*(\w+)\s*,\s*([^,()]+?)\s*,')
 ALIAS = re.compile(r'^\s*#\s*define\s+(\w+)\s+(BC250_REG_DMU_\w+)\s*$', re.M)
 LAB = 'AMDGPU_WDDM_LAB_FLAVOUR'
+TEST = 'BC250_TEST_'
 PASS_THROUGH = {('dcn_cursor.c', 'Offset')}
+VARIABLE = re.compile(r'^[A-Za-z_]\w*$')
+COMPARISONS = ('==', '!=', '<=', '>=')
 
 
 def strip_comments(text):
@@ -51,6 +60,14 @@ def strip_comments(text):
 
 def lab_lines(text):
     """For each line (0-based), whether it lies inside an #if block that only the lab flavour compiles."""
+    return [state[0] for state in conditional_lines(text)]
+
+
+def conditional_lines(text):
+    """For each line (0-based): inside a lab-flavour-only block, and inside a host-suite-only block.
+
+    A host suite defines a BC250_TEST_* macro to steer the register of a pipe. No build of the driver defines one,
+    so the driver always takes the other branch of such a block."""
     stack, inside = [], []
     for line in text.split('\n'):
         d = line.strip()
@@ -59,14 +76,51 @@ def lab_lines(text):
                 stack.append('lab')
             elif re.match(r'#\s*ifndef\s+' + LAB + r'\b', d) or re.match(r'#\s*if\s+!\s*defined\s*\(\s*' + LAB + r'\s*\)\s*$', d):
                 stack.append('release')
+            elif re.match(r'#\s*ifdef\s+' + TEST + r'\w+', d) or re.match(r'#\s*if\s+defined\s*\(\s*' + TEST + r'\w+\s*\)\s*$', d):
+                stack.append('test')
             else:
                 stack.append('other')
         elif re.match(r'#\s*el', d) and stack:
-            stack[-1] = {'lab': 'release', 'release': 'lab'}.get(stack[-1], 'other')
+            stack[-1] = {'lab': 'release', 'release': 'lab', 'test': 'other'}.get(stack[-1], 'other')
         elif re.match(r'#\s*endif', d) and stack:
             stack.pop()
-        inside.append('lab' in stack)
+        inside.append(('lab' in stack, 'test' in stack))
     return inside
+
+
+def held_registers(code, name, aliases, test_at):
+    """Every register a local register variable can hold in a build of the driver, or None when it cannot be followed."""
+    found = set()
+    for m in re.finditer(r'\b' + re.escape(name) + r'\s*([-+*/|&^%!<>=]*=)\s*([^;]*);', code):
+        operator = m.group(1)
+        if operator in COMPARISONS:
+            continue                                        # a comparison, not an assignment
+        if operator != '=':
+            return None                                     # a compound assignment this check does not model
+        if test_at[code.count('\n', 0, m.start())]:
+            continue                                        # a host suite's own register, never the driver's
+        register = m.group(2).strip()
+        register = aliases.get(register, register)
+        if not register.startswith('BC250_REG_DMU_'):
+            return None
+        found.add(register)
+    for m in re.finditer(r'&\s*' + re.escape(name) + r'\b', code):
+        if not test_at[code.count('\n', 0, m.start())]:
+            return None                                     # its address escapes: the writes cannot be followed
+    return found or None
+
+
+def judge(register, names, release, lab, lab_line):
+    """None when MmioDcnWriteEx admits the register at this site, else the reason it refuses it."""
+    if register not in names:
+        return 'not a register name this check can resolve'
+    offset = names[register]
+    if offset in release:
+        return None
+    if offset in lab and lab_line:
+        return None
+    return ('on the lab list only, outside a lab-flavour block' if offset in lab else
+            'not on g_MmioDcnWriteAllow: MmioDcnWriteEx refuses it with STATUS_ACCESS_DENIED')
 
 
 def tables(regs):
@@ -86,25 +140,30 @@ def scan(name, text, names, release, lab):
     """The refusals of one source file: (line, register argument, reason)."""
     code = strip_comments(text)
     aliases = dict(ALIAS.findall(code))
-    inside = lab_lines(code)
+    inside = conditional_lines(code)
+    lab_at = [state[0] for state in inside]
+    test_at = [state[1] for state in inside]
     refusals, sites = [], 0
     for m in CALL.finditer(code):
         sites += 1
         line = code.count('\n', 0, m.start())
         argument = m.group(2).strip()
         register = aliases.get(argument, argument)
-        if register not in names:
-            if (name, argument) not in PASS_THROUGH:
-                refusals.append((line + 1, argument, 'not a register name this check can resolve'))
+        if register in names:
+            reason = judge(register, names, release, lab, lab_at[line])
+            if reason:
+                refusals.append((line + 1, register, reason))
             continue
-        offset = names[register]
-        if offset in release:
+        if (name, argument) in PASS_THROUGH:
             continue
-        if offset in lab and inside[line]:
+        held = held_registers(code, argument, aliases, test_at) if VARIABLE.match(argument) else None
+        if held is None:
+            refusals.append((line + 1, argument, 'not a register name this check can resolve'))
             continue
-        reason = ('on the lab list only, outside a lab-flavour block' if offset in lab else
-                  'not on g_MmioDcnWriteAllow: MmioDcnWriteEx refuses it with STATUS_ACCESS_DENIED')
-        refusals.append((line + 1, register, reason))
+        for register in sorted(held):
+            reason = judge(register, names, release, lab, lab_at[line])
+            if reason:
+                refusals.append((line + 1, f'{argument} holds {register}', reason))
     return sites, refusals
 
 
@@ -112,10 +171,24 @@ def controls(names, release, lab):
     by_offset = {v: k for k, v in names.items()}
     allowed = by_offset[min(release)]
     refused = 'BC250_REG_DMU_HUBP0_DCHUBP_CNTL'
+    write = 'x = MmioDcnWriteEx(Device, reg, v, TRUE);'
     cases = [(f'x = MmioDcnWriteEx(Device, {allowed}, v, TRUE);', 0),
              (f'x = MmioDcnWriteEx(Device, {refused}, v, TRUE);', 1),
              (f'x = CursorUpdate(Device, {allowed}, m, v);', 0),
-             (f'x = CursorUpdate(Device, {refused}, m, v);', 1)]
+             (f'x = CursorUpdate(Device, {refused}, m, v);', 1),
+             # A register held in a local variable: every assignment the driver compiles must be admitted, an
+             # assignment that is not a register name is refused, and so is an escape of the variable's address.
+             (f'ULONG reg = {allowed};\n{write}', 0),
+             (f'ULONG reg = {refused};\n{write}', 1),
+             (f'ULONG reg = {allowed};\nreg = {refused};\n{write}', 1),
+             (f'ULONG reg = {allowed};\nreg = PipeRegister(k);\n{write}', 1),
+             (f'ULONG reg = {allowed};\nreg += 4ul;\n{write}', 1),
+             (f'ULONG reg = {allowed};\nTake(&reg);\n{write}', 1),
+             (write, 1),
+             (f'ULONG reg = {allowed};\nif (reg == 0ul) return;\n{write}', 0),
+             (f'ULONG reg = {allowed};\n#ifdef {TEST}PIPE_REG\nreg = {TEST}PIPE_REG(k);\n#endif\n{write}', 0),
+             (f'ULONG reg = {allowed};\n#ifdef {TEST}PIPE_REG\nreg = {TEST}PIPE_REG(k);\n#else\nreg = {refused};\n'
+              f'#endif\n{write}', 1)]
     if lab:
         lab_name = by_offset[min(lab)]
         cases += [(f'#if defined({LAB})\nx = MmioDcnWriteEx(Device, {lab_name}, v, TRUE);\n#endif\n', 0),

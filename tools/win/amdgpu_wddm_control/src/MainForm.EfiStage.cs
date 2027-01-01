@@ -20,6 +20,7 @@ namespace AmdgpuWddmControl
     {
         EfiStageSnapshot _efiStage;
         int _efiSelectedDisk = -1;
+        int _efiReadEpoch;
         bool _efiReading, _efiChanging, _efiReadFailed;
         List<BootOrderEntry> _bootOrderDraft;
         int _bootOrderSelected;
@@ -29,15 +30,21 @@ namespace AmdgpuWddmControl
 
         void ReadEfiStage()
         {
+            if (!EfiStageControl.CanRead(BoardCapabilities.Current)) return;
             if (EfiFixture) { _efiStage = EfiStageControl.Fixture(); return; }
             if (_efiReading || _efiChanging || !IsHandleCreated) return;
             _efiReading = true;
-            int disk = _efiSelectedDisk;
+            int disk = _efiSelectedDisk, epoch = _efiReadEpoch;
             if (_page == "driver") ShowPage(_page, null, false);
             Task.Run(() => Crash.Watched("EFI stage read", () => EfiStageActions.ReadSnapshot(null, disk))).ContinueWith(task =>
             {
                 if (IsDisposed || Disposing) return;
                 _efiReading = false;
+                if (!EfiStageControl.IsCurrentRead(BoardCapabilities.Current, disk, epoch, _efiSelectedDisk, _efiReadEpoch))
+                {
+                    ReadEfiStage();
+                    return;
+                }
                 _efiReadFailed = task.Status != TaskStatus.RanToCompletion || task.Result == null;
                 _efiStage = _efiReadFailed ? null : task.Result;
                 _bootOrderDraft = null;
@@ -60,7 +67,8 @@ namespace AmdgpuWddmControl
                 card.Add(Ui.Dim(Strings.T("efi.reading"), card.Inner));
 
             var snap = _efiStage;
-            if (snap != null && snap.Disks != null && snap.Disks.Count > 1)
+            bool hasTarget = EfiStageControl.HasActionTarget(snap, _efiSelectedDisk);
+            if (snap != null && snap.Disks != null && (snap.Disks.Count > 1 || (!hasTarget && snap.Disks.Count == 1)))
             {
                 card.Add(Ui.Dim(Strings.T("efi.disk"), card.Inner));
                 var diskCombo = new ComboBox
@@ -72,7 +80,7 @@ namespace AmdgpuWddmControl
                     AccessibleName = Strings.T("efi.disk")
                 };
                 int wanted = _efiSelectedDisk >= 0 ? _efiSelectedDisk : snap.SelectedDiskNumber;
-                int sel = 0;
+                int sel = -1;
                 for (int i = 0; i < snap.Disks.Count; i++)
                 {
                     diskCombo.Items.Add(snap.Disks[i].Label);
@@ -106,7 +114,8 @@ namespace AmdgpuWddmControl
             refresh.Enabled = !_efiReading && !_efiChanging;
 
             var repairFiles = Ui.Button(Strings.T("efi.btn.repair-files"), (s, e) => RunEfiStageAction("repair-files", "efi.plan.repair-files", false));
-            repairFiles.Enabled = !busy;
+            bool canUseOptions = !busy && hasTarget && EfiStageControl.CanUseSavedOptions(BoardCapabilities.Current);
+            repairFiles.Enabled = canUseOptions;
 
             bool needsRepair = snap != null && snap.NeedsRouteRepair;
             bool canSwitchRoute = snap != null && snap.StageInstalled && snap.MediaRoute != "mbr-usb";
@@ -116,19 +125,19 @@ namespace AmdgpuWddmControl
             if (needsRepair)
             {
                 var repairRoute = Ui.Button(Strings.T("efi.btn.repair-route"), (s, e) => RunEfiStageAction("repair-boot", "efi.plan.repair-route", true), true);
-                repairRoute.Enabled = !busy;
+                repairRoute.Enabled = canUseOptions;
                 buttons.Controls.Add(repairRoute);
             }
             else if (canSwitchRoute && !stageActive)
             {
                 var enableRoute = Ui.Button(Strings.T("efi.btn.enable-route"), (s, e) => RunEfiStageAction("enable-boot", "efi.plan.enable-route", true));
-                enableRoute.Enabled = !busy;
+                enableRoute.Enabled = canUseOptions;
                 buttons.Controls.Add(enableRoute);
             }
             if (canSwitchRoute && (stageActive || needsRepair))
             {
                 var removeRoute = Ui.Button(Strings.T("efi.btn.remove-route"), (s, e) => RunEfiStageAction("remove-boot", "efi.plan.remove-route", false));
-                removeRoute.Enabled = !busy;
+                removeRoute.Enabled = !busy && hasTarget;
                 buttons.Controls.Add(removeRoute);
             }
             card.Add(buttons);
@@ -311,6 +320,7 @@ namespace AmdgpuWddmControl
         void LoadBootOrderElevated()
         {
             if (EfiFixture || _efiChanging || _efiReading) return;
+            int disk = _efiSelectedDisk, epoch = _efiReadEpoch;
             _efiChanging = true;
             Result(Strings.T("efi.reading"), true);
             string tempOut = Path.Combine(Path.GetTempPath(), "amdgpu-wddm-boot-order-" + Guid.NewGuid().ToString("N") + ".json");
@@ -335,6 +345,11 @@ namespace AmdgpuWddmControl
             {
                 if (IsDisposed || Disposing) return;
                 _efiChanging = false;
+                if (!EfiStageControl.IsCurrentRead(BoardCapabilities.Current, disk, epoch, _efiSelectedDisk, _efiReadEpoch))
+                {
+                    ReadEfiStage();
+                    return;
+                }
                 if (task.Status == TaskStatus.RanToCompletion)
                 {
                     int code = task.Result.Key;
@@ -471,15 +486,23 @@ namespace AmdgpuWddmControl
         void RunEfiStageAction(string verb, string planKey, bool includeConsent)
         {
             if (EfiFixture || _efiChanging || _efiReading) return;
+            var snapshot = _efiStage;
+            int disk = _efiSelectedDisk, epoch = _efiReadEpoch;
+            if (!EfiStageControl.HasActionTarget(snapshot, disk)) return;
+            string target = snapshot.SelectedDiskNumber.ToString(CultureInfo.InvariantCulture);
             var plan = new PlainDialog { Title = Strings.T("efi.plan.title") };
+            plan.Notes.Add(Strings.T("efi.disk") + " " + target);
             plan.Changes.Add(Strings.T(planKey));
             plan.Notes.Add(Strings.T("efi.plan.restart"));
             // The verbs with consent start the boot stage before Windows. Windows then sees its TPM and its Secure Boot state.
             if (!ConfirmDialog.Ask(this, plan, includeConsent ? Hints.AntiCheat() : null)) return;
 
-            var cli = new List<string> { EfiStageControl.CliSwitch, verb };
+            // The modal confirmation pumps refresh messages. Only act on the confirmed selection.
+            if (_efiReading || _efiChanging || !ReferenceEquals(snapshot, _efiStage)
+                || !EfiStageControl.IsCurrentRead(BoardCapabilities.Current, disk, epoch, _efiSelectedDisk, _efiReadEpoch)) return;
+            var cli = new List<string> { EfiStageControl.CliSwitch, verb, "--expect-esp", target, snapshot.EspIdentity };
             if (includeConsent) cli.Add("--consent");
-            if (_efiSelectedDisk >= 0) { cli.Add("--disk"); cli.Add(_efiSelectedDisk.ToString(CultureInfo.InvariantCulture)); }
+            if (disk >= 0) { cli.Add("--disk"); cli.Add(disk.ToString(CultureInfo.InvariantCulture)); }
             _efiChanging = true;
             Result(Strings.T("efi.working"), true);
             Task.Run(() => Crash.Watched("EFI stage change", () => Program.RunElevatedCode(cli.ToArray()))).ContinueWith(task =>

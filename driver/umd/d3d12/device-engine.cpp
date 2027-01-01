@@ -530,11 +530,17 @@ public:
             ddi_mode2_note(line);
         }
         ddi_experiment_report();
+        engine_ddi::EngineFuncs117 engine_funcs{};
+        *engine_ddi::engine_funcs_ptr(&engine_funcs)=access_.functions;
+#if !defined(BC250_VKD3D_ENGINE_FUNCS_SIZE_1_17)
+        engine_funcs.GetLinearAlgebraMatrixConversionDestinationInfo=access_.linear_algebra_funcs.get_dest_info;
+        engine_funcs.ConvertLinearAlgebraMatrix=access_.linear_algebra_funcs.convert_matrix;
+#endif
         engine_ddi::ContextCreateInfo context{};
         context.size=sizeof(context);context.boundary_revision=engine_ddi::kBoundaryRevision;
         context.memory_mode=engine_ddi::MemoryMode::RuntimeBacked;
         context.ddi_interface=D3D12DDI_INTERFACE_VERSION_R8;context.ddi_version=device_.ddi_version;
-        context.engine_device=engine_;context.engine_funcs=&access_.functions;
+        context.engine_device=engine_;context.engine_funcs=engine_ddi::engine_funcs_ptr(&engine_funcs);
         context.hooks={sizeof(context.hooks),&device_,report_error,report_list_error,is_lost,bind_list,allocate,free,
                        adopt};
         result=engine_ddi::create_device_context(&context,&context_);stage("DeviceContext",result);
@@ -609,7 +615,7 @@ public:
                 }
             }
             const bool abi116=access_.functions.AbiVersion>=((1u<<16)|16u) &&
-                access_.functions.Size>=sizeof(BC250_VKD3D_ENGINE_FUNCS) &&
+                access_.functions.Size>=engine_ddi::kEngineFuncsSize116 &&
                 access_.functions.GetQueueSubmissionTimeline &&
                 access_.functions.QueryQueueSubmissionState;
             if(abi116){
@@ -693,6 +699,25 @@ public:
             ddi_mode2_note("amdgpu_wddm_d3d12 null-draw-ceiling on\n");
         }
 #endif
+        // 64-bit default gated by the UMD-local (vendor, device) table (Phoenix ON by default; other parts OFF until
+        // measured). Lab builds also accept shadow-primary to force it on for hardware trials; shadow-primary-off
+        // disables it in both flavours.
+        {
+            bool want_shadow=false;
+            if constexpr (sizeof(void*)==8){
+                const uint32_t dev_id=device_.adapter ? device_.adapter->contract.caps.device.device_id : 0u;
+                want_shadow=engine_ddi::shadow_primary_default_for_device(0x1002u,dev_id);
+            }
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+            if(ddi_experiment("shadow-primary"))want_shadow=true;
+#endif
+            if(ddi_experiment_off("shadow-primary"))want_shadow=false;
+            if(want_shadow){
+                result=engine_ddi::set_shadow_primary(context_,true);stage("ShadowPrimary",result);
+                if(result!=S_OK)return result;
+                ddi_mode2_note("amdgpu_wddm_d3d12 shadow-primary on\n");
+            }
+        }
         // Asynchronous pipeline compilation, on unless the experiment async-pso-off says otherwise (BD-158,
         // engine-ddi.h set_pso_policy): pfnCreatePipelineState validates and copies on the calling thread and
         // returns S_OK, and the engine's create runs on a process-wide pool, so a game that creates its pipelines
@@ -709,6 +734,11 @@ public:
             pso_=true;
             ddi_mode2_note("amdgpu_wddm_d3d12 async-pso on\n");
         }
+        // Temporary residency protection for dedicated committed RT/DS initializations: wired unconditionally
+        // on both x64 and x86, whether private-slab is enabled or not, and independent of residency_hold.
+        result=engine_ddi::set_residency_evict_hook(context_,evict_slab_allocation,&device_);
+        stage("ResidencyEvictHook",result);
+        if(result!=S_OK)return result;
         // Wave 9B: PrivateCommittedSlabPool suballocates eligible private GPU-only committed textures and RTAS
         // buffers <= 2 MiB inside 16 MiB 2 MiB-aligned slabs on 64-bit processes (32-bit stays dedicated to preserve
         // BD-210 VA headroom). Slab residency (virgin_hold and !ever_evicted) requires import_memory's residency hold,

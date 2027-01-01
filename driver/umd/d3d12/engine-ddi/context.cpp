@@ -9,6 +9,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <tuple>
 #include <type_traits>
 #include "../stdio-log.h"
@@ -323,6 +324,8 @@ void DeviceContext::release(PendingRelease* node) noexcept {
             wait.ids[s] = q->id;
             wait.states[s] = q->state.load();
             wait.done[s] = observed_value(q);
+            // A later poll must not clear a failed observation while we pin the fence.
+            if (wait.done[s] == kFenceRemoved) node->stuck = true;
             // Every successful submit already signals our private fence (or fused submission timeline). An uncovered mark
             // means an in-flight or failed engine Signal/submit, not a future application Signal. Do not spend
             // the whole DDI bound waiting for a signal that may never be issued successfully.
@@ -630,6 +633,17 @@ HRESULT set_overlay_format_hook(DeviceContext* context, OverlayFormatHook hook) 
     return S_OK;
 }
 
+HRESULT set_residency_evict_hook(DeviceContext* context, ResidencyEvictHook hook, void* cookie) noexcept {
+    if (!context) {
+        log_refusal("set_residency_evict_hook: refused (no context)");
+        return E_INVALIDARG;
+    }
+    context->residency_evict = hook;
+    context->residency_evict_cookie = hook ? cookie : nullptr;
+    log_line("residency evict hook %s", hook ? "set" : "cleared");
+    return S_OK;
+}
+
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 HRESULT set_null_draw_ceiling(DeviceContext* context, bool on) noexcept {
     if (!context) {
@@ -641,6 +655,35 @@ HRESULT set_null_draw_ceiling(DeviceContext* context, bool on) noexcept {
     return S_OK;
 }
 #endif
+
+HRESULT set_shadow_primary(DeviceContext* context, bool on) noexcept {
+    if (!context) {
+        log_refusal("set_shadow_primary: refused (no context)");
+        return E_INVALIDARG;
+    }
+    context->shadow_primary_enabled = on;
+    log_line("shadow primary %s", on ? "on" : "off");
+    return S_OK;
+}
+
+bool shadow_primary_default_lookup(const ShadowPrimaryDeviceRow* rows, size_t count,
+                                   uint32_t vendor, uint32_t device) noexcept {
+    if (!rows || !count || vendor > 0xFFFFu || device > 0xFFFFu) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (rows[i].vendor == vendor && rows[i].device == device) return true;
+    }
+    return false;
+}
+
+bool shadow_primary_default_for_device(uint32_t vendor, uint32_t device) noexcept {
+    // Devices where shadow-primary backing has been measured on hardware for the 64-bit default:
+    // - 1002:15BF (Phoenix): +2.3% at 2560x1600, +1.4% at 1280x720 windowed, byte-identical output (enabled).
+    // - 1002:13FE (Cyan Skillfish / BC-250): no measurable frame-time change at 1920x1080 (kept off); others off.
+    static constexpr ShadowPrimaryDeviceRow kDefaultDevices[] = {
+        {0x1002u, 0x15BFu},
+    };
+    return shadow_primary_default_lookup(kDefaultDevices, std::size(kDefaultDevices), vendor, device);
+}
 
 HRESULT set_internal_allocation_capture_hook(DeviceContext* context, InternalAllocationCaptureHook hook,
                                              void* shell_ctx) noexcept {
@@ -814,6 +857,7 @@ HRESULT create_device_context(const ContextCreateInfo* info, DeviceContext** out
         c->funcs.GetQueueSubmissionTimeline = nullptr;
         c->funcs.QueryQueueSubmissionState = nullptr;
     }
+    c->linear_algebra_funcs = linear_algebra_engine_funcs(info->engine_funcs);
     c->ddi_interface = info->ddi_interface;
     c->ddi_version = info->ddi_version;
     // The engine device's own work graph tier. The engine reports tier 1.0 only in a process where work graphs are
@@ -848,14 +892,38 @@ HRESULT destroy_device_context(DeviceContext* context, uint32_t* live_objects) n
         if (rp->deferred_count.load(std::memory_order_acquire) != 0)
             replay_drain_all(rp, Drain::Teardown);
     }
-    // Two passes advance two-phase nodes from phase 1 -> phase 2 -> retired once all queues have closed,
-    // releasing retired slab children so slab_pool_drain_empty can reclaim empty slabs and the zero buffer.
+    // Two passes advance two-phase nodes from phase 1 -> phase 2 -> retired once all queues have closed.
     context->process_retired();
     context->process_retired();
-    slab_pool_drain_empty(context);
-    context->process_retired();
-    context->process_retired();
-    uint32_t live = context->live.load();
+    // Tear down the private internal init queue only once every application queue and application object is gone
+    // (app_queues == 0 && live == pending), honoring "changes nothing on S_FALSE" for premature teardown calls.
+    uint32_t app_queues = 0;
+    uint32_t live_now = 0;
+    uint32_t pending_now = 0;
+    AcquireSRWLockShared(&context->lock);
+    EngineQueue* cur_iq = context->init_queue.load(std::memory_order_acquire);
+    const uint64_t iq_bit = (cur_iq && cur_iq->slot < kMaxEngineQueues && context->queues[cur_iq->slot] == cur_iq)
+                                ? (uint64_t{1} << cur_iq->slot)
+                                : 0;
+    const uint64_t app_mask = context->queue_mask & ~iq_bit;
+    for (uint32_t s = 0; s < kMaxEngineQueues; ++s) app_queues += static_cast<uint32_t>((app_mask >> s) & 1);
+    live_now = context->live.load(std::memory_order_acquire);
+    pending_now = context->pending.load(std::memory_order_acquire);
+    ReleaseSRWLockShared(&context->lock);
+    if (app_queues == 0 && live_now == pending_now) {
+        AcquireSRWLockExclusive(&context->init_queue_lock);
+        EngineQueue* iq = context->init_queue.exchange(nullptr, std::memory_order_acq_rel);
+        ReleaseSRWLockExclusive(&context->init_queue_lock);
+        if (iq) {
+            if (destroy_engine_queue(iq) == QueueClose::NotRetired) context->init_queue_unretired = true;
+            context->process_retired();
+            context->process_retired();
+        }
+        slab_pool_drain_empty(context);
+        context->process_retired();
+        context->process_retired();
+    }
+    uint32_t live = context->live.load() + (context->init_queue_unretired ? 1u : 0u);
     AcquireSRWLockShared(&context->lock);
     for (uint32_t s = 0; s < kMaxEngineQueues; ++s) live += (context->queue_mask >> s) & 1;
     ReleaseSRWLockShared(&context->lock);
@@ -1214,6 +1282,16 @@ HRESULT fill_render_pass(D3D12DDI_RENDER_PASS_FUNCS_0053* table, SIZE_T table_si
     if (FAILED(hr)) return hr;
     *table = D3D12DDI_RENDER_PASS_FUNCS_0053{};
     fill_render_pass_commands(table);
+    return S_OK;
+}
+
+HRESULT fill_linear_algebra(native12::sm610::LinearAlgebraDdiTable* table, SIZE_T table_size,
+                            const FillInfo* info) noexcept {
+    if (!table || table_size != sizeof(native12::sm610::LinearAlgebraDdiTable)) return E_INVALIDARG;
+    HRESULT hr = install_resolver(info);
+    if (FAILED(hr)) return hr;
+    *table = native12::sm610::LinearAlgebraDdiTable{};
+    fill_linear_algebra_commands(table);
     return S_OK;
 }
 

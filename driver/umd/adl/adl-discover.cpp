@@ -3,7 +3,8 @@
 // Discovery for the open ADL subset: which adapters run our kernel-mode driver, and what the operating system says
 // about them. Every value comes from the system, nothing from a table:
 //
-//   identity      SetupAPI display-class device nodes whose service is our KMD (kOurServices). PCI ids from the
+//   identity      SetupAPI display-class device nodes whose service is our KMD
+//                 (driver/contract/amdgpu_service_names.h). PCI ids from the
 //                 first hardware id, name, driver key and DriverVersion from the device node.
 //   running       D3DKMTEnumAdapters2: a device node counts only when a WDDM adapter with the same PCI location
 //                 (KMTQAITYPE_ADAPTERADDRESS) exists, that is when our driver runs on it now. The LUID and the
@@ -24,6 +25,7 @@
 
 #include "adl-abi.h"
 #include "adl-model.h"
+#include "../../contract/amdgpu_service_names.h"
 
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(status) (((NTSTATUS)(status)) >= 0)
@@ -31,18 +33,17 @@
 
 namespace {
 
-// The service names of our kernel-mode driver (driver/kmd/bc250kmd.inf, AddService). A test build may name a host
-// adapter's service instead, so that the discovery runs against real hardware without an AMD GPU.
+// The service names of our kernel-mode driver come from the shared contract header
+// (driver/contract/amdgpu_service_names.h). A test build may name a host adapter's
+// service instead, so that the discovery runs against real hardware without an AMD GPU.
 #if defined(BC250_ADL_TEST_SERVICE)
 #define ADL_WIDE_NAME2(x) L## #x
 #define ADL_WIDE_NAME(x) ADL_WIDE_NAME2(x)
-const wchar_t* const kOurServices[] = {ADL_WIDE_NAME(BC250_ADL_TEST_SERVICE)};
-#else
-const wchar_t* const kOurServices[] = {L"bc250kmd"};
 #endif
 
 struct Candidate {
     AdlGpu gpu;
+    int service_rank;
     int matched;
 };
 
@@ -60,14 +61,55 @@ void ToText(char* dst, size_t cap, const wchar_t* src)
     }
 }
 
-bool IsOurService(const wchar_t* service)
+int ServiceRank(const wchar_t* service)
 {
-    for (const wchar_t* ours : kOurServices) {
-        if (_wcsicmp(service, ours) == 0) {
-            return true;
+#if defined(BC250_ADL_TEST_SERVICE)
+    return amdgpu_kmd_ascii_ieq_w(service, ADL_WIDE_NAME(BC250_ADL_TEST_SERVICE)) ? 0 : -1;
+#else
+    return amdgpu_kmd_service_rank(service);
+#endif
+}
+
+void SortCandidatesByRank(Candidate* candidates, int count)
+{
+    // Stable sort by service priority rank so primary service candidates precede
+    // legacy candidates before WDDM adapter matching, independent of SetupAPI order.
+    for (int i = 1; i < count; i++) {
+        Candidate cur = candidates[i];
+        int j = i - 1;
+        while (j >= 0 && candidates[j].service_rank > cur.service_rank) {
+            candidates[j + 1] = candidates[j];
+            j--;
+        }
+        candidates[j + 1] = cur;
+    }
+}
+
+int SelectMatchedCandidates(const Candidate* candidates, int count, int* out_indices, int out_cap)
+{
+    if (!candidates || count <= 0) {
+        return 0;
+    }
+    int best_rank = -1;
+    for (int c = 0; c < count; c++) {
+        if (candidates[c].matched && candidates[c].service_rank >= 0 &&
+            (best_rank < 0 || candidates[c].service_rank < best_rank)) {
+            best_rank = candidates[c].service_rank;
         }
     }
-    return false;
+    if (best_rank < 0) {
+        return 0;
+    }
+    int selected = 0;
+    for (int c = 0; c < count; c++) {
+        if (candidates[c].matched && candidates[c].service_rank == best_rank) {
+            if (out_indices && selected < out_cap) {
+                out_indices[selected] = c;
+            }
+            selected++;
+        }
+    }
+    return selected;
 }
 
 bool GetStringProperty(HDEVINFO set, SP_DEVINFO_DATA* node, DWORD property, wchar_t* out, DWORD chars)
@@ -126,7 +168,8 @@ int FindCandidates(Candidate* out, int cap)
     node.cbSize = sizeof(node);
     for (DWORD i = 0; count < cap && SetupDiEnumDeviceInfo(set, i, &node); i++) {
         wchar_t text[512];
-        if (!GetStringProperty(set, &node, SPDRP_SERVICE, text, 512) || !IsOurService(text)) {
+        int rank = -1;
+        if (!GetStringProperty(set, &node, SPDRP_SERVICE, text, 512) || (rank = ServiceRank(text)) < 0) {
             continue;
         }
         DWORD bus = 0, address = 0;
@@ -136,6 +179,7 @@ int FindCandidates(Candidate* out, int cap)
         }
         Candidate* c = &out[count];
         memset(c, 0, sizeof(*c));
+        c->service_rank = rank;
         c->gpu.bus = bus;
         c->gpu.device = (address >> 16) & 0xffff;
         c->gpu.function = address & 0xffff;
@@ -168,6 +212,7 @@ int FindCandidates(Candidate* out, int cap)
         count++;
     }
     SetupDiDestroyDeviceInfoList(set);
+    SortCandidatesByRank(out, count);
     return count;
 }
 
@@ -473,12 +518,47 @@ void AdlDiscover(AdlSnapshot* s)
     if (count > 0) {
         MatchRunningAdapters(candidates, count);
     }
-    for (int c = 0; c < count; c++) {
-        if (candidates[c].matched) {
-            s->gpus[s->gpu_count++] = candidates[c].gpu;
-        }
+    int selected[ADL_MODEL_MAX_GPUS];
+    int selected_count = SelectMatchedCandidates(candidates, count, selected, ADL_MODEL_MAX_GPUS);
+    for (int i = 0; i < selected_count && s->gpu_count < ADL_MODEL_MAX_GPUS; i++) {
+        s->gpus[s->gpu_count++] = candidates[selected[i]].gpu;
     }
     HeapFree(GetProcessHeap(), 0, candidates);
     AddEntries(s);
     AddDisplays(s);
 }
+
+#if defined(BC250_ADL_TEST_HOOKS)
+extern "C" __declspec(dllexport) int ADL_API Bc250AdlTest_SelectServices(const wchar_t* const* services,
+                                                                          const int* matched, int count,
+                                                                          int* out_indices, int out_cap)
+{
+    if (!services || count <= 0) {
+        return 0;
+    }
+    Candidate* candidates =
+        (Candidate*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, ADL_MODEL_MAX_GPUS * sizeof(Candidate));
+    if (!candidates) {
+        return 0;
+    }
+    int cand_count = 0;
+    for (int i = 0; i < count && cand_count < ADL_MODEL_MAX_GPUS; i++) {
+        int rank = ServiceRank(services[i]);
+        if (rank < 0) {
+            continue;
+        }
+        Candidate* c = &candidates[cand_count++];
+        c->gpu.bus = (uint32_t)i;
+        c->service_rank = rank;
+        c->matched = matched ? (matched[i] ? 1 : 0) : 1;
+    }
+    SortCandidatesByRank(candidates, cand_count);
+    int picked[ADL_MODEL_MAX_GPUS];
+    int picked_count = SelectMatchedCandidates(candidates, cand_count, picked, ADL_MODEL_MAX_GPUS);
+    for (int i = 0; i < picked_count && out_indices && i < out_cap; i++) {
+        out_indices[i] = (int)candidates[picked[i]].gpu.bus;
+    }
+    HeapFree(GetProcessHeap(), 0, candidates);
+    return picked_count;
+}
+#endif

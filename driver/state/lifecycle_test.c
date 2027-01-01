@@ -6,11 +6,13 @@
 #include <windows.h>
 #include <strsafe.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <sddl.h>
 #include <authz.h>
 #include "state.h"
+#include "dword_keys.generated.h"
 #include "transfer.h"
 #include "../kmd/state_adapter.h"
 typedef LONG NTSTATUS;
@@ -76,7 +78,28 @@ static NTSTATUS TestGetDacl(PSECURITY_DESCRIPTOR s,BOOLEAN *p,PACL *a,BOOLEAN *d
 static BYTE shared_security[4096];static DWORD shared_security_bytes;
 static unsigned shared_security_writes;static NTSTATUS shared_query_failure,shared_set_failure;
 static unsigned checks,failures,allocations,handoff_allocations,flush_calls,failed_flushes,ready_writes,active_writes;
-static unsigned create_calls,set_calls,delete_calls,security_calls,uuid_calls,scenarios;
+static unsigned create_calls,set_calls,delete_calls,security_calls,uuid_calls,scenarios,board_probe_calls;
+static NTSTATUS board_probe_status=STATUS_OBJECT_NAME_NOT_FOUND;
+static char log_lines[32][256];
+static unsigned log_count;
+static void GuardLog(const char *format,...)
+{
+    va_list args;
+    if(log_count<32){
+        va_start(args,format);
+        vsnprintf(log_lines[log_count],sizeof(log_lines[log_count]),format,args);
+        va_end(args);
+    }
+    ++log_count;
+}
+static void ClearLogs(void){memset(log_lines,0,sizeof(log_lines));log_count=0;}
+static BOOL LogContains(const char *needle)
+{
+    unsigned i,limit=log_count<32?log_count:32;
+    for(i=0;i<limit;++i)if(strstr(log_lines[i],needle))return TRUE;
+    return FALSE;
+}
+static NTSTATUS BoardMemoryStoreProbeDirectory(void){++board_probe_calls;return board_probe_status;}
 static unsigned fail_flush_at,flush_keys[64];
 static WCHAR failed_flush_path[256];
 static const char *test_case;
@@ -294,7 +317,8 @@ static void Reset(const char *name)
     }
     SetNumber(1,L"CuMode",40);SetNumber(1,L"DpmMode",0);SetNumber(1,L"EnableFullWddm",1);
     handoff_bytes=flush_calls=failed_flushes=ready_writes=active_writes=0;
-    create_calls=set_calls=delete_calls=security_calls=uuid_calls=0;
+    create_calls=set_calls=delete_calls=security_calls=uuid_calls=board_probe_calls=0;
+    board_probe_status=STATUS_OBJECT_NAME_NOT_FOUND;ClearLogs();
     fail_flush_at=0;memset(flush_keys,0,sizeof(flush_keys));failed_flush_path[0]=0;TestShared.BootId=124;
     shared_security_writes=0;shared_query_failure=shared_set_failure=0;
     SharedSecurity(L"O:SYG:SYD:P(A;OICI;KA;;;SY)(A;OICI;CCDCLCSWRPSDRC;;;BA)"
@@ -744,6 +768,36 @@ int main(void)
         DriverStateClose();NoLeaks();
     }
     HangRecordCases();
+    {
+        Fresh("factory warns when BoardMemory exists without blocking activation");
+        board_probe_status=STATUS_SUCCESS;
+        CHECK(InitReadOnly()==0 && Candidate!=NULL && board_probe_calls==1);
+        CHECK(log_count==1 && LogContains("factory defaults active while \\DriverData\\amdgpu-wddm\\BoardMemory exists"));
+        CHECK(DriverStateActivate(unbound)==0 && DriverStateReady());
+        DriverStateClose();NoLeaks();
+        ClearLogs();board_probe_calls=0;
+        CHECK(InitReadOnly()==0 && Candidate==NULL && board_probe_calls==0 && log_count==0);
+        DriverStateClose();NoLeaks();
+
+        Fresh("factory logs unexpected BoardMemory probe error without blocking");
+        board_probe_status=STATUS_ACCESS_DENIED;
+        CHECK(InitReadOnly()==0 && Candidate!=NULL && board_probe_calls==1);
+        CHECK(log_count==1 && LogContains("factory defaults active; BoardMemory probe 0xC0000022"));
+        CHECK(DriverStateActivate(unbound)==0 && DriverStateReady());
+        DriverStateClose();NoLeaks();
+
+        Fresh("factory is silent when BoardMemory path is absent");
+        board_probe_status=STATUS_OBJECT_PATH_NOT_FOUND;
+        CHECK(InitReadOnly()==0 && Candidate!=NULL && board_probe_calls==1 && log_count==0);
+        DriverStateClose();NoLeaks();
+
+        Reset("active generation Ready mismatch logs refusal");
+        root=Key(L"S\\StateV2",TRUE);SetString(root,L"Active",L"01000000000000000000000000000000");
+        gen=Key(GenerationPath,TRUE);SetNumber(gen,L"Ready",AmdgpuStateSchema()+1);
+        CHECK(InitReadOnly()==STATUS_DEVICE_CONFIGURATION_ERROR);
+        CHECK(log_count==1 && LogContains("active Ready schema") && LogContains(AmdgpuStateCatalogId()));
+        NoLeaks();
+    }
     // Per-adapter real transaction + kernel lifecycle: two adapters in both orders, stop one, reload both.
 #undef Candidate
 #undef AcceptedTransfer
@@ -788,6 +842,8 @@ int main(void)
                 DriverStateAdapterClose(&b);
                 CHECK(DriverStateAdapterActivate(&b,hashB)==STATUS_REVISION_MISMATCH);
                 CHECK(!DriverStateAdapterReady(&b) && !b.Root && !b.Candidate);
+                CHECK(DriverStateAdapterReady(&a) && active_writes==writesBefore);
+                CHECK(DriverStateEntryFullWddm()==2);
             }
             DriverStateAdapterClose(&a);DriverStateAdapterClose(&b);
             DriverStateClose();NoLeaks();

@@ -164,27 +164,37 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
             contract_reason,static_cast<unsigned long>(contract_hr));amdgpu_wddm_log::flush();
         return contract_hr;
     }
-    BC250_VKD3D_ENGINE_FUNCS funcs{};funcs.Size=sizeof(funcs);
-    // Prefer ABI 1.16 (inline submission timeline retirement fusion); fall back to 1.15 (batched markers),
-    // 1.14 (planar QueryImagePlanes), and 1.12 when an older engine DLL is paired.
+    engine_ddi::EngineFuncs117 funcs117{};
+    // Prefer ABI 1.17 (Linear Algebra conversion entry points); fall back cleanly to 1.16 (inline submission
+    // timeline retirement fusion), 1.15 (batched markers), 1.14 (planar QueryImagePlanes), and 1.12 when paired
+    // with an older engine DLL.
+    constexpr UINT32 abi_1_16=(1u<<16)|16u;
     constexpr UINT32 abi_1_15=(1u<<16)|15u;
     constexpr UINT32 abi_1_14=(1u<<16)|14u;
     constexpr UINT32 abi_min=(1u<<16)|12u;
-    HRESULT hr=getter(BC250_VKD3D_ENGINE_ABI_VERSION,&funcs);
+    BC250_VKD3D_ENGINE_FUNCS* const funcs_ptr=engine_ddi::engine_funcs_ptr(&funcs117);
+    funcs_ptr->Size=static_cast<UINT32>(engine_ddi::kEngineFuncsSize117);
+    HRESULT hr=getter(engine_ddi::kEngineAbi117,funcs_ptr);
     if(hr==E_NOINTERFACE){
-        funcs={};funcs.Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
-        hr=getter(abi_1_15,&funcs);
+        funcs117={};funcs_ptr->Size=static_cast<UINT32>(engine_ddi::kEngineFuncsSize116);
+        hr=getter(abi_1_16,funcs_ptr);
     }
     if(hr==E_NOINTERFACE){
-        funcs={};funcs.Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14;
-        hr=getter(abi_1_14,&funcs);
+        funcs117={};funcs_ptr->Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_15;
+        hr=getter(abi_1_15,funcs_ptr);
     }
     if(hr==E_NOINTERFACE){
-        funcs={};funcs.Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
-        hr=getter(abi_min,&funcs);
+        funcs117={};funcs_ptr->Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_14;
+        hr=getter(abi_1_14,funcs_ptr);
+    }
+    if(hr==E_NOINTERFACE){
+        funcs117={};funcs_ptr->Size=BC250_VKD3D_ENGINE_FUNCS_SIZE_1_13;
+        hr=getter(abi_min,funcs_ptr);
     }
     if(FAILED(hr))return hr;
-    if(!engine_ddi::engine_funcs_abi_valid(&funcs,abi_min) || !funcs.QueryAdapterCaps)return E_NOINTERFACE;
+    if(!engine_ddi::engine_funcs_abi_valid(funcs_ptr,abi_min) || !funcs_ptr->QueryAdapterCaps)return E_NOINTERFACE;
+    const BC250_VKD3D_ENGINE_FUNCS funcs=*funcs_ptr;
+    const engine_ddi::LinearAlgebraEngineFuncs la_funcs=engine_ddi::linear_algebra_engine_funcs(funcs_ptr);
     hr=resolve_instance_policy(adapter,owner);if(FAILED(hr))return hr;
     AdapterQueryScope scope(get,adapter.contract.luid,adapter.instance_policy,true);if(!scope.entered())return E_UNEXPECTED;
     // These are admission-only placeholders. QueryAdapterCaps cannot call them;
@@ -194,7 +204,7 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
     LUID luid{};std::memcpy(&luid,&adapter.contract.luid,sizeof(luid));
     BC250_VKD3D_DEVICE_CREATE_INFO info{sizeof(info),funcs.AbiVersion,scope.entry(),luid,D3D_FEATURE_LEVEL_11_0,
         BC250_VKD3D_QUEUE_MODE_INLINE,&services,BC250_VKD3D_INSTANCE_MODE_PRIVATE};
-    hr=with_caps_env([&]{ return engine_ddi::query_adapter_caps(&funcs,&info,&owner.caps); });
+    hr=with_caps_env([&]{ return engine_ddi::query_adapter_caps(funcs_ptr,&info,&owner.caps); });
     if(SUCCEEDED(hr) && (!scope.completed() || queue_calls))return E_UNEXPECTED;
     if(SUCCEEDED(hr))hr=apply_memory_policy(adapter,owner);
     // BD-506: GetCaps 1071 (SUPPORT_BATCHED_MARKERS) requires engine ABI 1.15 and calibrated history-buffer
@@ -251,7 +261,18 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
         amdgpu_wddm_log::print("d3d12-caps experiment feature-level-12-2-off result=%08lx\n",static_cast<unsigned long>(hr));
         amdgpu_wddm_log::flush();
     }
-    if(SUCCEEDED(hr))owner.access={funcs,get,owner.caps};
+    // Linear Algebra Tier 1.0 stays gated to Tier 0 until mandatory conformance tests pass.
+    // Lab builds may opt in with the Lab-class "linear-algebra-tier1" switch (still requiring ABI 1.17).
+    if(SUCCEEDED(hr)){
+        const bool allow_la=la_funcs.valid() && ddi_experiment("linear-algebra-tier1");
+        hr=engine_ddi::set_linear_algebra_reporting(owner.caps,allow_la);
+        if(allow_la){
+            amdgpu_wddm_log::print("d3d12-caps experiment linear-algebra-tier1 result=%08lx\n",
+                static_cast<unsigned long>(hr));
+            amdgpu_wddm_log::flush();
+        }
+    }
+    if(SUCCEEDED(hr))owner.access={funcs,get,owner.caps,la_funcs};
     return hr;
 }
 HRESULT ensure_caps(Adapter& adapter, AdapterCapsOwner** out) noexcept {
@@ -308,6 +329,17 @@ HRESULT adapter_render_pass_supported(Adapter& adapter,bool* supported) noexcept
     HRESULT hr=ensure_caps(adapter,&owner);
     if(FAILED(hr))return hr;
     *supported=engine_ddi::render_pass_supported(owner->caps);
+    return S_OK;
+}
+HRESULT adapter_linear_algebra_supported(Adapter& adapter,bool* supported) noexcept {
+    if(!supported)return E_INVALIDARG;
+    *supported=false;
+    AdapterCapsOwner* owner{};
+    HRESULT hr=ensure_caps(adapter,&owner);
+    if(FAILED(hr))return hr;
+    const UINT adopted=adapter.ddi_version.load(std::memory_order_acquire);
+    const uint32_t build=adopted?(adopted>>16)&0xFFFFu:kDdiMax;
+    *supported=engine_ddi::linear_algebra_supported(owner->caps,build);
     return S_OK;
 }
 HRESULT get_adapter_engine(Adapter& adapter, AdapterEngineAccess* access) noexcept {

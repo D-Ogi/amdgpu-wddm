@@ -40,9 +40,10 @@ param(
                                     # When both are explicit they must agree. Flavour alone controls the build.
     [string]$QualityWorkspace = '',
     [string]$WddmLevel = '',        # lab flavour only: /DBC250_WDDM_LEVEL for a fixed bisection image, e.g. 0x2400
-    [string]$PhoenixLib = '',       # lab flavour only: path to nagi_phoenix.lib for M4/M5 Phoenix KMD integration
+    [string]$PhoenixLib = '',       # optional prebuilt nagi_phoenix.lib; built under <Out>\phoenix-lib when omitted
     [switch]$PhoenixPackage,        # lab flavour only: build sibling <Out>\package-phoenix with Phoenix INF + 11 blobs
-    [string]$PhoenixUmdDir = ''     # lab flavour only: directory with Phoenix UMD subdirs (desktop, d3d11, d3d12, vulkan)
+    [string]$PhoenixUmdDir = '',    # lab flavour only: directory with Phoenix UMD subdirs (desktop, d3d11, d3d12, vulkan)
+    [string]$ControlSource = ''     # one more source, with a function nothing calls, for tools\quality\kmd_unreached.py
 )
 
 $ErrorActionPreference = 'Stop'
@@ -210,9 +211,6 @@ function Format-PhoenixLabInf([string]$SourceText, [string]$BaseInfPath, [string
 $env:INCLUDE = ''; $env:LIB = ''
 . (Join-Path $here '..\..\tools\quality\kmd-build-context.ps1')
 $sources = @(Get-OrdinalBuildFiles (Join-Path $here '*.c'))
-if (-not $PhoenixLib) {
-    $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -notin @('phoenix_host.c', 'phoenix_kmd.c', 'phoenix_paging.c', 'phoenix_dcn314.c', 'phoenix_gfx_floor.c') })
-}
 # M4, M5: AMD's imported code and the shim it compiles against (ADR 0002). Same flags; the imports get the warning
 # disables documented in driver\amdgpu-import\PROVENANCE.md, from the build line, never by editing them.
 $repo = Split-Path (Split-Path $here)
@@ -220,6 +218,13 @@ $repo = Split-Path (Split-Path $here)
 # driver\common\board. The miniport compiles it from there. Its directory is on the include path of the two groups
 # below, because board_memory_identity.c includes the header by name.
 $sources += Join-Path $repo 'driver\common\board\board_identity.c'
+# The gate of unreached functions adds one source whose function nothing calls. A build that keeps that function in
+# the image drops nothing, so the gate cannot judge it. No other caller passes this.
+if ($ControlSource) {
+    if (-not $CompileOnly) { throw '-ControlSource belongs to a gate build (-CompileOnly)' }
+    if (-not (Test-Path -LiteralPath $ControlSource)) { throw "-ControlSource not found: $ControlSource" }
+    $sources += (Resolve-Path -LiteralPath $ControlSource).Path
+}
 if ((-not $CompileOnly) -and (-not $ExportCommandsOnly)) {
     $packageContext = Resolve-Bc250PackageContext -Repo $repo -Kits $Kits -QualityWorkspace $QualityWorkspace
     $QualityWorkspace = $packageContext.workspace
@@ -261,12 +266,11 @@ if ($WddmLevel) {
     $clFlags += "/DBC250_WDDM_LEVEL=$WddmLevel"
     Write-Host "wddm level: $WddmLevel (lab bisection image)"
 }
+$clFlags += "/I$repo\driver\phoenix\include"
+$clFlags += '/DAMDGPU_WDDM_PHOENIX_KMD=1'
 if ($PhoenixLib) {
-    if ($Flavour -ne 'lab') { throw '-PhoenixLib requires -Flavour lab (never linked into release builds)' }
     if (-not (Test-Path -LiteralPath $PhoenixLib)) { throw "-PhoenixLib not found: $PhoenixLib" }
-    $clFlags += "/I$repo\driver\phoenix\include"
-    $clFlags += '/DAMDGPU_WDDM_PHOENIX_KMD=1'
-    Write-Host "phoenix kmd: linked with $PhoenixLib (lab flavour only)"
+    Write-Host "phoenix kmd: linked with $PhoenixLib ($Flavour flavour)"
 }
 if ($PhoenixPackage -and $Flavour -ne 'lab') {
     throw '-PhoenixPackage requires -Flavour lab'
@@ -316,6 +320,17 @@ if(-not $CompileOnly) {
     & (Join-Path $repo 'tools\quality\quick.cmd') $QualityWorkspace (Join-Path $Out 'quality') $repo 'KmdPackage' $Kits
     if($LASTEXITCODE -ne 0) { throw 'Fast quality gates failed; KMD package not built' }
 }
+# After the capture of the source identity: a source that changes while this library builds must fail the package.
+if (-not $PhoenixLib) {
+    # The package context has chosen the workspace. A compile-only build has none and takes the environment.
+    $phxRoot = if ($QualityWorkspace) { $QualityWorkspace } elseif ($env:BC250_ROOT) { $env:BC250_ROOT } else { Split-Path (Split-Path $Kits) }
+    $phxOut = Join-Path $Out 'phoenix-lib'
+    Write-Host "phoenix lib ($Flavour)"
+    & python -B (Join-Path $repo 'driver\phoenix\tools\build_phoenix_lib.py') '--root' $phxRoot '--out' $phxOut '--flavour' $Flavour '--lib-only'
+    if ($LASTEXITCODE -ne 0) { throw "build_phoenix_lib.py failed ($LASTEXITCODE)" }
+    $PhoenixLib = Join-Path $phxOut 'nagi_phoenix.lib'
+    if (-not (Test-Path -LiteralPath $PhoenixLib)) { throw "build_phoenix_lib.py wrote no $PhoenixLib" }
+}
 
 # BD-166: the version resource, compiled before the link because the kernel driver cannot be stamped afterwards
 # (the release pins its Authenticode digest, and a stamp after the signature would break it). versionstamp.py
@@ -346,7 +361,7 @@ Invoke-Tool (Join-Path $bin 'link.exe') (@('/nologo', '/DRIVER', '/SUBSYSTEM:NAT
     'aux_klib.lib', 'displib.lib', 'ntoskrnl.lib', 'hal.lib', 'bufferoverflowfastfailk.lib', 'libcntpr.lib', 'ntstrsafe.lib', 'cng.lib',
     "/OUT:$pkg\bc250kmd.sys", "/PDB:$Out\bc250kmd.pdb", "/MAP:$Out\bc250kmd.map") +
     (Get-OrdinalBuildFiles "$obj\*.obj") +                  # fixed order: /OPT:ICF folds by input order
-    @($PhoenixLib | Where-Object { $_ }) +                  # optional lab-only isolated nagi_phoenix.lib
+    @($PhoenixLib | Where-Object { $_ }) +                  # isolated nagi_phoenix.lib
     @($res | Where-Object { $_ }))                          # the version resource, named here and never globbed
 Copy-Item "$pkg\bc250kmd.sys" (Join-Path $Out 'bc250kmd.unsigned.sys') -Force
 
@@ -374,6 +389,7 @@ if($CompileOnly) {
 }
 
 Copy-Item (Join-Path $here 'bc250kmd.inf') $pkg -Force
+Copy-Item (Join-Path $repo 'driver\phoenix\inf\bc250kmd_phoenix.inf') (Join-Path $Out 'bc250kmd_phoenix.inf') -Force
 Copy-Item (Join-Path $repo 'driver\state\amdgpu-state.bin') $pkg -Force
 # A signed development package follows the same immutable firmware layout. A
 # compile-only gate above has no external firmware dependency.

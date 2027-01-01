@@ -825,6 +825,18 @@ static partial class UnitTests
             "efi-stage: unchecking Nagi EFI restores the Windows test mode notice");
         Check(InstallFlow.PlanChangeIds(false, "off", false, false, false).SequenceEqual(new[] { "plan.change.test-mode.on" }),
             "efi-stage: unchecking Nagi EFI restores the test-mode-already-on notice");
+        Check(InstallFlow.PlanChangeIds(false, "off", false, true, true, false).SequenceEqual(new[] { "plan.change.kernel-signers" }),
+            "efi-stage: healthy Custom Kernel Signers emits plan.change.kernel-signers");
+        foreach (var efiSel in new[] { true, false })
+        {
+            var c52 = InstallFlow.PlanChangeIds(false, "off", false, true, efiSel, true);
+            Check(c52.SequenceEqual(new[] { "plan.change.kernel-signers.code52" }) && !c52.Contains("plan.change.kernel-signers"),
+                "efi-stage: Custom Kernel Signers with Code 52 (efiStage=" + efiSel + ") emits plan.change.kernel-signers.code52 and never plan.change.kernel-signers");
+        }
+        var cks52Run = new EngineRun(Id);
+        cks52Run.Apply(Ev(1, "decision", "\"action\":\"repair\",\"efi_stage\":false,\"efi_cks_code52\":true,\"efi_requires_reset_warning\":true"));
+        Check(cks52Run.Decision != null && cks52Run.Decision.EfiCksCode52 && cks52Run.Decision.EfiRequiresResetWarning && !cks52Run.Decision.EfiStage,
+            "efi-stage: decision event carries independent efi_cks_code52 and efi_requires_reset_warning even when efi_stage is false");
         Check(InstallFlow.EfiStageArguments(null).Length == 0, "efi-stage: an answer nobody stated passes no switch");
         Check(InstallFlow.EfiStageArguments(true).SequenceEqual(new[] { "-EfiStage" }), "efi-stage: the box on states -EfiStage");
         Check(InstallFlow.EfiStageArguments(false).SequenceEqual(new[] { "-NoEfiStage" }), "efi-stage: the box off states -NoEfiStage");
@@ -860,12 +872,54 @@ static partial class UnitTests
             "efi-stage: finish screen without EFI stage does not show EFI boot order reminder");
         foreach (var lang in Strings.Languages)
         {
-            foreach (var id in new[] { "efi.title", "efi.stage", "efi.stage.note", "efi.disk" })
+            foreach (var id in new[] { "efi.title", "efi.stage", "efi.stage.note", "efi.disk", "plan.change.efi-cks", "plan.change.efi-cks.note" })
                 Check(Strings.In(lang, id).Trim().Length > 0 && Strings.In(lang, id).Contains("Nagi EFI"), "efi-stage: " + lang + " " + id + " names Nagi EFI");
+            var c52Text = Strings.In(lang, "plan.change.kernel-signers.code52");
+            Check(c52Text.Trim().Length > 0 && c52Text.Contains("Custom Kernel Signers") && c52Text.Contains("52") &&
+                  !c52Text.Contains("lets Windows load the driver") && NoInternals.Find(c52Text).Count == 0,
+                "efi-stage: " + lang + " plan.change.kernel-signers.code52 warns about Code 52 under Custom Kernel Signers without internals");
+            var c52Note = Strings.In(lang, "plan.change.kernel-signers.code52.note");
+            Check(c52Note.Trim().Length > 0 && c52Note.Contains("Nagi Windows 11 USB") &&
+                  !c52Note.Contains("keep Windows test mode") && !c52Note.Contains("zachować tryb testowy") && NoInternals.Find(c52Note).Count == 0,
+                "efi-stage: " + lang + " plan.change.kernel-signers.code52.note warns without claiming test mode is already active");
+            var efiNote = Strings.In(lang, "plan.change.efi-cks.note");
+            string testModeWord = lang == "en" ? "test mode"
+                                : lang == "es" ? "modo de prueba"
+                                : lang == "ja" ? "テスト モード"
+                                : lang == "ko" ? "테스트 모드"
+                                : lang == "pl" ? "tryb testowy"
+                                : "modo de teste";
+            string resetWord = lang == "en" ? "Reset this PC"
+                             : lang == "es" ? "Restablecer este equipo"
+                             : lang == "ja" ? "この PC を初期状態に戻す"
+                             : lang == "ko" ? "이 PC 초기화"
+                             : lang == "pl" ? "Resetuj ustawienia do stanu początkowego"
+                             : "Restaurar o PC";
+            string backupWord = lang == "en" ? "backup"
+                              : lang == "es" ? "copia de seguridad"
+                              : lang == "ja" ? "バックアップ"
+                              : lang == "ko" ? "백업"
+                              : lang == "pl" ? "kopię zapasową"
+                              : "backup";
+            int tmIdx = c52Note.IndexOf(testModeWord, StringComparison.OrdinalIgnoreCase);
+            int rsIdx = c52Note.IndexOf(resetWord, StringComparison.OrdinalIgnoreCase);
+            Check(tmIdx >= 0 && rsIdx > tmIdx && c52Note.IndexOf(backupWord, StringComparison.OrdinalIgnoreCase) >= 0,
+                "efi-stage: " + lang + " plan.change.kernel-signers.code52.note puts test mode before reset and warns to make a backup");
+            int efiLastTmIdx = efiNote.LastIndexOf(testModeWord, StringComparison.OrdinalIgnoreCase);
+            int efiResetAfterTmIdx = efiLastTmIdx >= 0 ? efiNote.IndexOf(resetWord, efiLastTmIdx, StringComparison.OrdinalIgnoreCase) : -1;
+            Check(efiNote.IndexOf(backupWord, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                  efiLastTmIdx >= 0 && efiResetAfterTmIdx > efiLastTmIdx && NoInternals.Find(efiNote).Count == 0,
+                "efi-stage: " + lang + " plan.change.efi-cks.note names reset again after test mode and warns to make a backup");
             var rem = Strings.In(lang, "efi.boot-order.reminder");
             Check(rem.Contains("BC-250 EFI Stage") && rem.Contains("Boot Option #1") && rem.Contains("F11") && NoInternals.Find(rem).Count == 0,
                 "efi-stage: " + lang + " efi.boot-order.reminder names BC-250 EFI Stage, Boot Option #1, F11 and has no internals");
         }
+        Check(Strings.In("en", "plan.change.efi-cks.note").Contains("Reset this PC") &&
+              Strings.In("en", "plan.change.efi-cks.note").Contains("Nagi Windows 11 USB") &&
+              formSource.Contains("d.EfiCksCode52") && formSource.Contains("d.EfiRequiresResetWarning") &&
+              formSource.Contains("\"plan.change.kernel-signers.code52\"") &&
+              formSource.Contains("\"plan.change.kernel-signers.code52.note\""),
+            "efi-stage: plan.change.efi-cks.note and plan.change.kernel-signers.code52 warn about Reset this PC / fresh Nagi USB and CKS Code 52");
         Check(Regex.IsMatch(formSource, @"bool\?\s+_efiStage;") && Regex.IsMatch(formSource, @"_efiStage\s*\?\?\s*\(d != null && d\.EfiStage\)") &&
               Regex.IsMatch(formSource, @"bool\s+testModeOff\s*=\s*!efiSelected\s*&&") &&
               Regex.IsMatch(formSource, @"efiBox\.CheckedChanged\s*\+=\s*\(s,\s*e\)\s*=>\s*\{[^}]*ShowSoon\(Screen\.Plan\);") &&

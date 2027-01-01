@@ -158,6 +158,7 @@
 #define BC250_UMD_PRIVATE_H
 
 #include "amdgpu_drm.h"     /* third_party/, imported; pulls uapi-shim/drm.h */
+#include "bc250_caps_query.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -166,16 +167,11 @@ extern "C" {
 /* "BC25" little endian. Any other value: not our blob, do not parse it. */
 #define BC250_UMD_PRIVATE_MAGIC     0x35324342u
 
-/* 3: version 2 plus submittable_node_mask, appended. See the versioning rule above. Nothing was
- * moved or removed, so a version-1 or version-2 reader still finds every field it knows where it
- * expects it; it just stops short. Bumped while nothing consumed the blob yet, which was the
- * cheapest moment. bc250kmd copies these bytes from QueryAdapterInfo (driver/kmd/umd_caps.c).
- * ADR 0013 (docs/adr/0013-node-layout-3d-plus-sdma.md). */
-#define BC250_UMD_PRIVATE_VERSION   3u
-
-/* 4: version 3 plus Phoenix VCN 4.0.2 metadata carved from reserved_v3 (strictly 1472 bytes).
- * BC-250 keeps version 3 with all vcn_* fields zero. */
-#define BC250_UMD_PRIVATE_VERSION_VCN 4u
+/* BC250_UMD_PRIVATE_VERSION (3), BC250_UMD_PRIVATE_VERSION_VCN (4), and
+ * bc250_umd_private_version_supported() live in bc250_caps_query.h above so every
+ * reader (with or without the Linux UAPI shim) shares one version gate.
+ * Version 3 appends submittable_node_mask (ADR 0013); version 4 carves Phoenix VCN
+ * metadata from reserved_v3 while keeping the 1472-byte layout unchanged. */
 
 /* Sized by the UAPI so a future IP type does not silently fall off the end. */
 #define BC250_UMD_HW_IP_MAX         AMDGPU_HW_IP_NUM   /* 10, amdgpu_drm.h:948 */
@@ -224,7 +220,7 @@ struct bc250_umd_kernel {
 struct bc250_umd_private {
     /* --- envelope: these four words never move --- */
     __u32 magic;                        /* BC250_UMD_PRIVATE_MAGIC */
-    __u32 version;                      /* BC250_UMD_PRIVATE_VERSION */
+    __u32 version;                      /* BC250_UMD_PRIVATE_VERSION or BC250_UMD_PRIVATE_VERSION_VCN */
     __u32 size;                         /* sizeof(struct bc250_umd_private) as the KMD built it */
     __u32 flags;                        /* BC250_UMD_F_* */
 

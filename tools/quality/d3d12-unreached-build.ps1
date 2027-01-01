@@ -36,7 +36,7 @@ try {
         if ($failed) { $failed; throw "$flavour`: $($failed.Count) source file(s) do not compile" }
         $objects=@($sources | ForEach-Object { "$dir\obj\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" })
         & link.exe /nologo /DLL "/OUT:$dir\shell.dll" "/MAP:$dir\shell.map" /OPT:REF /OPT:NOICF /INCREMENTAL:NO `
-            "/DEF:$repo\driver\umd\d3d12\amdgpu_wddm_d3d12.def" @objects
+            "/DEF:$repo\driver\umd\d3d12\amdgpu_wddm_d3d12.def" '/ENTRY:Bc250UmdDllEntry' @objects
         if ($LASTEXITCODE) { throw "$flavour`: the link failed ($LASTEXITCODE)" }
     }
 } finally { Restore-ProcessEnvironment $saved }

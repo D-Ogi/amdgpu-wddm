@@ -133,6 +133,7 @@ $sources = @(
     "$repo\driver\kmd\amd_identity_policy.c",
     "$repo\driver\shim\bc250_pte.c",
     "$repo\driver\shim\bc250_gart.c",
+    "$repo\driver\shim\bc250_cpu.c",
     "$repo\driver\shim\bc250_smu_metrics.c"
 )
 

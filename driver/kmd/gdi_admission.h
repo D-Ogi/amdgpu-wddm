@@ -460,4 +460,20 @@ static __inline int Bc250GdiLocalWindowPlacement(unsigned long Type, unsigned lo
     Policy->Aperture = 0;
     return 1;
 }
+
+// For type 0 the record policy requests the aperture for shared surfaces.
+// Only v1 and ordinary v2/v3 may give up the CPU view on a GPU desktop,
+// and only when shared residency allows demotion to the aperture.
+// Legacy alone does not prove a v1 record. Keep the CPU, display and
+// cross-adapter classes on their existing paths.
+static __inline int Bc250GdiSharedLocalFirst(unsigned long Type, unsigned long Version, unsigned long CpuViewClass,
+                                             int ApertureOffered, int DesktopOnGpu, int SharedResidency,
+                                             const BC250_GDI_ALLOCATION_POLICY* Policy)
+{
+    if (Type || !ApertureOffered || !DesktopOnGpu || !SharedResidency || !Policy) return 0;
+    if (!Policy->Aperture || !Policy->CpuVisible || Policy->Cached || Policy->AccessedPhysically) return 0;
+    if (Version == 1ul) return CpuViewClass == BC250_CPU_VIEW_LEGACY;
+    return (Version == 2ul || Version == BC250_SURFACE_RESOURCE_TEXTURE_VERSION) &&
+           CpuViewClass == BC250_CPU_VIEW_LB7A_PLAIN;
+}
 #endif

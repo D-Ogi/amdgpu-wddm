@@ -86,11 +86,13 @@ static void handles(void)
     CHECK(OpmCreate(&t, TARGET, TARGET, OPM_SEMANTICS_COPP, &h2) == OPM_STATUS_SUCCESS);
     CHECK(h1 != SENTINEL && h1 != 0 && h2 != SENTINEL && h2 != 0 && h1 != h2);
     CHECK(OpmSlotOf(&t, h1) != OPM_OUTPUT_SLOTS && OpmSlotOf(&t, h2) != OPM_OUTPUT_SLOTS);
+    CHECK(OpmTargetOf(&t, h1) == TARGET && OpmTargetOf(&t, h2) == TARGET);
     CHECK(t.Created == 2u);
     s1 = OpmSlotOf(&t, h1);
     // Another target, or other semantics: refused, and the handle is unchanged.
     CHECK(OpmCreate(&t, TARGET + 1u, TARGET, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
     CHECK(OpmCreate(&t, 0u, TARGET, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreate(&t, 0u, 0u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
     CHECK(OpmCreate(&t, TARGET, TARGET, 2u, &h) == OPM_STATUS_OPM_NOT_SUPPORTED && h == SENTINEL);
     CHECK(OpmCreate(&t, TARGET, TARGET, 0xFFFFFFFFu, &h) == OPM_STATUS_OPM_NOT_SUPPORTED && h == SENTINEL);
     CHECK(t.Created == 2u);
@@ -129,7 +131,65 @@ static void handles(void)
     CHECK(OpmDestroy(&t, all[5]) == OPM_STATUS_OPM_INVALID_HANDLE);
     for (i = 0; i < OPM_OUTPUT_SLOTS; ++i) if (i != 5u) CHECK(OpmDestroy(&t, all[i]) == OPM_STATUS_SUCCESS);
     CHECK(OpmDestroy(&t, h) == OPM_STATUS_SUCCESS);
-    for (i = 0; i < OPM_OUTPUT_SLOTS; ++i) CHECK(t.Live[i] == 0);
+    for (i = 0; i < OPM_OUTPUT_SLOTS; ++i) CHECK(t.Live[i] == 0 && t.TargetId[i] == 0u);
+}
+
+static void target_ranges(void)
+{
+    OPM_OUTPUTS t;
+    unsigned long long h = SENTINEL, h0 = SENTINEL, h1 = SENTINEL, multi[4];
+    unsigned i, s0;
+
+    /* TargetCount == 0: every target is refused and handle stays unchanged. */
+    memset(&t, 0, sizeof(t));
+    CHECK(OpmCreateForRange(&t, TARGET, TARGET, 0u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, 0u, 0u, 0u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, TARGET + 1u, TARGET, 0u, OPM_SEMANTICS_COPP, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(t.Created == 0u);
+
+    /* TargetCount == 1: admits only TARGET; refuses TARGET - 1, TARGET + 1, 0, UINT_MAX. */
+    CHECK(OpmCreateForRange(&t, TARGET, TARGET, 1u, OPM_SEMANTICS_OPM, &h0) == OPM_STATUS_SUCCESS && h0 != SENTINEL);
+    s0 = OpmSlotOf(&t, h0);
+    CHECK(s0 < OPM_OUTPUT_SLOTS && OpmTargetOf(&t, h0) == TARGET);
+    CHECK(OpmCreateForRange(&t, TARGET - 1u, TARGET, 1u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, TARGET + 1u, TARGET, 1u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, 0u, TARGET, 1u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, 0xFFFFFFFFu, TARGET, 1u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmDestroy(&t, h0) == OPM_STATUS_SUCCESS);
+    CHECK(OpmTargetOf(&t, h0) == 0u && t.TargetId[s0] == 0u);
+
+    /* TargetCount == 2: concurrent handles on targets 0 and 1, isolated target IDs. */
+    h0 = SENTINEL; h1 = SENTINEL;
+    CHECK(OpmCreateForRange(&t, TARGET, TARGET, 2u, OPM_SEMANTICS_OPM, &h0) == OPM_STATUS_SUCCESS);
+    CHECK(OpmCreateForRange(&t, TARGET + 1u, TARGET, 2u, OPM_SEMANTICS_COPP, &h1) == OPM_STATUS_SUCCESS);
+    CHECK(h0 != SENTINEL && h1 != SENTINEL && h0 != h1);
+    CHECK(OpmTargetOf(&t, h0) == TARGET && OpmTargetOf(&t, h1) == TARGET + 1u);
+    CHECK(OpmCreateForRange(&t, TARGET - 1u, TARGET, 2u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, TARGET + 2u, TARGET, 2u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, 0u, TARGET, 2u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, 0xFFFFFFFFu, TARGET, 2u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmDestroy(&t, h0) == OPM_STATUS_SUCCESS);
+    CHECK(OpmTargetOf(&t, h0) == 0u && OpmTargetOf(&t, h1) == TARGET + 1u);
+    CHECK(OpmDestroy(&t, h1) == OPM_STATUS_SUCCESS);
+    CHECK(OpmTargetOf(&t, h1) == 0u);
+    CHECK(OpmTargetOf(&t, 0ull) == 0u && OpmTargetOf(&t, SENTINEL) == 0u);
+
+    /* TargetCount == 4: admits TARGET..TARGET+3 concurrently, refuses boundaries. */
+    for (i = 0; i < 4u; ++i) {
+        multi[i] = SENTINEL;
+        CHECK(OpmCreateForRange(&t, TARGET + i, TARGET, 4u, (i & 1u) ? OPM_SEMANTICS_COPP : OPM_SEMANTICS_OPM, &multi[i]) == OPM_STATUS_SUCCESS);
+        CHECK(OpmTargetOf(&t, multi[i]) == TARGET + i);
+    }
+    CHECK(OpmCreateForRange(&t, TARGET - 1u, TARGET, 4u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, TARGET + 4u, TARGET, 4u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, 0u, TARGET, 4u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    CHECK(OpmCreateForRange(&t, 0xFFFFFFFFu, TARGET, 4u, OPM_SEMANTICS_OPM, &h) == OPM_STATUS_INVALID_TARGET && h == SENTINEL);
+    for (i = 0; i < 4u; ++i) CHECK(OpmTargetOf(&t, multi[i]) == TARGET + i);
+    for (i = 0; i < 4u; ++i) {
+        CHECK(OpmDestroy(&t, multi[i]) == OPM_STATUS_SUCCESS);
+        CHECK(OpmTargetOf(&t, multi[i]) == 0u);
+    }
+    for (i = 0; i < OPM_OUTPUT_SLOTS; ++i) CHECK(t.Live[i] == 0 && t.TargetId[i] == 0u);
 }
 
 // The seven refused calls: STATUS_GRAPHICS_OPM_NOT_SUPPORTED each time, with a live handle, a destroyed one or none,
@@ -190,6 +250,7 @@ int main(void)
 {
     query_interface();
     handles();
+    target_ranges();
     refused();
     query_log();
     printf("opm_policy_test: %u checks, %u failures\n", checks, bad);

@@ -3,6 +3,7 @@
 #include "queue-engine.h"
 #include "present-copy-sync.h"
 #include "queue-request.h"
+#include "srw-lock.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -501,7 +502,17 @@ void test_destroy_while_pinned(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) 
 }
 } // namespace
 
+// The asserts of the registry rest on this predicate, so a predicate that always says yes must fail here.
+static void lock_predicate_sees_both_modes() {
+    SRWLOCK lock = SRWLOCK_INIT;
+    assert(!native12::srw_is_held(lock));
+    { const native12::SrwShared held(lock); assert(native12::srw_is_held(lock)); }
+    assert(!native12::srw_is_held(lock));
+    { const native12::SrwExclusive held(lock); assert(native12::srw_is_held(lock)); }
+    assert(!native12::srw_is_held(lock));
+}
 int main() {
+    lock_predicate_sees_both_modes();
     const auto args = descriptor();
     {
         Fixture f;
@@ -531,6 +542,8 @@ int main() {
         assert(f.registry.execute(stale, 0, nullptr) == E_INVALIDARG);
         unsigned unresolved = 99;
         assert(f.registry.discard_retired_metadata(unresolved) == E_PENDING && !unresolved);
+        native12::QueueEngineSlot no_serial{a.cookie, 0, &f.device};   // a live queue, but not a slot that create() filled
+        assert(f.registry.destroy(no_serial) == E_INVALIDARG && no_serial.cookie && !f.closes);
         const auto gone = a;
         assert(f.registry.destroy(a) == S_OK && !a.cookie && !a.serial && f.closes == 1);
         context = f.runtime[1].context;

@@ -22,6 +22,7 @@
 #ifndef BC250_PHOENIX_DCN314_REGS_H
 #define BC250_PHOENIX_DCN314_REGS_H
 
+#include "phoenix_dcn314_counts.h"
 #include "phoenix_dcn314_scanout.h"
 
 #if defined(__cplusplus)
@@ -31,12 +32,64 @@ extern "C" {
 /* ---- Reference Segment Bases (IP Discovery provides runtime bases) -------- */
 #define BC250_PHX_DCN314_DMU_SEG1_DEFAULT                  0x000000C0u
 #define BC250_PHX_DCN314_DMU_SEG2_DEFAULT                  0x000034C0u
+#define BC250_PHX_DCN314_DMU_SEG3_DEFAULT                  0x00009000u
 #define BC250_PHX_DCN314_MP1_SEG0_DEFAULT                  0x00016000u
 
-#define BC250_PHX_DCN314_HUBP_COUNT                        4u
+/* Instance counts & strides verified against Linux v7.3 dcn_3_1_4_offset.h. */
+#define BC250_PHX_DCN314_ODM_COUNT                         4u
+#define BC250_PHX_DCN314_DPP_COUNT                         4u
+#define BC250_PHX_DCN314_OPP_COUNT                         4u
+#define BC250_PHX_DCN314_MPCC_COUNT                        4u
+#define BC250_PHX_DCN314_DOMAIN_PG_COUNT                   4u
+#define BC250_PHX_DCN314_DIG_COUNT                         5u
+#define BC250_PHX_DCN314_HPD_COUNT                         5u
+#define BC250_PHX_DCN314_AUX_COUNT                         5u
+#define BC250_PHX_DCN314_DDC_GPIO_COUNT                    5u
+
 #define BC250_PHX_DCN314_HUBP_STRIDE                       0x00DCu
-#define BC250_PHX_DCN314_OTG_COUNT                         4u
 #define BC250_PHX_DCN314_OTG_STRIDE                        0x0080u
+#define BC250_PHX_DCN314_ODM_STRIDE                        0x0010u
+#define BC250_PHX_DCN314_DPP_STRIDE                        0x016Bu
+#define BC250_PHX_DCN314_OPP_STRIDE                        0x005Au
+#define BC250_PHX_DCN314_DIG_STRIDE                        0x0100u
+#define BC250_PHX_DCN314_HPD_STRIDE                        0x0008u
+#define BC250_PHX_DCN314_AUX_STRIDE                        0x001Cu
+#define BC250_PHX_DCN314_DDC_GPIO_STRIDE                   0x0004u
+#define BC250_PHX_DCN314_DOMAIN_PG_STRIDE                  0x0002u
+#define BC250_PHX_DCN314_MPCC_STRIDE                       0x0020u
+#define BC250_PHX_DCN314_MPC_OUT_STRIDE                    0x0004u
+#define BC250_PHX_DCN314_DCCG_OTG_STRIDE                   0x0004u
+
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L) || defined(__clang__)
+#define BC250_PHX_DCN314_STATIC_ASSERT(cond, tag) _Static_assert((cond), #tag)
+#else
+#define BC250_PHX_DCN314_STATIC_ASSERT(cond, tag) \
+    typedef char bc250_phx_dcn314_sa_##tag[(cond) ? 1 : -1]
+#endif
+
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_HUBP_STRIDE == 0x00DCu, hubp_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_OTG_STRIDE == 0x0080u, otg_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_ODM_STRIDE == 0x0010u, odm_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_DPP_STRIDE == 0x016Bu, dpp_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_OPP_STRIDE == 0x005Au, opp_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_DIG_STRIDE == 0x0100u, dig_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_HPD_STRIDE == 0x0008u, hpd_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_AUX_STRIDE == 0x001Cu, aux_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_MPCC_STRIDE == 0x0020u, mpcc_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_MPC_OUT_STRIDE == 0x0004u, mpc_out_stride);
+BC250_PHX_DCN314_STATIC_ASSERT(BC250_PHX_DCN314_DCCG_OTG_STRIDE == 0x0004u, dccg_otg_stride);
+
+/* ---- Pipe Power Gating & PHY Symclk (DMU BASE_IDX = 2) -------------------- */
+#define BC250_PHX_DCN314_PHYASYMCLK_CLOCK_CNTL             0x0052u /* A..E: +0..+4 */
+#define BC250_PHX_DCN314_DOMAIN0_PG_CONFIG                 0x0080u /* 0..3, stride 0x2 */
+#define BC250_PHX_DCN314_DOMAIN0_PG_STATUS                 0x0081u /* 0..3, stride 0x2 */
+#define BC250_PHX_DCN314_DOMAIN_PG_POWER_FORCEON_MASK      0x00000001u
+#define BC250_PHX_DCN314_DOMAIN_PG_POWER_GATE_MASK         0x00000100u
+#define BC250_PHX_DCN314_DOMAIN_PG_DESIRED_PWR_STATE_MASK  0x10000000u
+#define BC250_PHX_DCN314_DOMAIN_PG_PGFSM_PWR_STATUS_SHIFT  30u
+#define BC250_PHX_DCN314_DOMAIN_PG_PGFSM_PWR_STATUS_MASK   0xC0000000u
+#define BC250_PHX_DCN314_DC_IP_REQUEST_CNTL                0x0095u
+#define BC250_PHX_DCN314_DC_IP_REQUEST_EN_MASK             0x00000001u
 
 /* ---- DCHUBBUB / VM (DMU BASE_IDX = 2) ------------------------------------- */
 #define BC250_PHX_DCN314_VM_FB_LOCATION_BASE               0x0475u
@@ -57,15 +110,28 @@ extern "C" {
 
 /* Scanout diagnostics. The fields below use DMU segment 2. */
 #define BC250_PHX_DCN314_DCHUBBUB_ARB_DRAM_STATE_CNTL      0x04FCu
+#define BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A 0x04FDu
+#define BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_STRIDE 0x0009u
+#define BC250_PHX_DCN314_DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_MASK 0x00003FFFu
 #define BC250_PHX_DCN314_DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_A 0x0503u
 #define BC250_PHX_DCN314_DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_B 0x050Cu
 #define BC250_PHX_DCN314_DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_C 0x0515u
 #define BC250_PHX_DCN314_DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_D 0x051Eu
+#define BC250_PHX_DCN314_DCHUBBUB_ARB_WATERMARK_CHANGE_CNTL 0x0522u
 #define BC250_PHX_DCN314_DCHUBBUB_DET0_CTRL                0x04BBu
 #define BC250_PHX_DCN314_DCHUBBUB_DET1_CTRL                0x04BCu
 #define BC250_PHX_DCN314_DCHUBBUB_DET2_CTRL                0x04BDu
 #define BC250_PHX_DCN314_DCHUBBUB_DET3_CTRL                0x04BEu
+#define BC250_PHX_DCN314_DCHUBBUB_DET_SIZE_MASK            0x00000007u
+#define BC250_PHX_DCN314_DCHUBBUB_DET_SIZE_CURRENT_SHIFT   8u
+#define BC250_PHX_DCN314_DCHUBBUB_DET_SIZE_CURRENT_MASK    0x00000700u
 #define BC250_PHX_DCN314_DCHUBBUB_COMPBUF_CTRL             0x04BAu
+#define BC250_PHX_DCN314_DCHUBBUB_COMPBUF_SIZE_MASK        0x0000001Fu
+#define BC250_PHX_DCN314_DCHUBBUB_COMPBUF_SIZE_CURRENT_SHIFT 8u
+#define BC250_PHX_DCN314_DCHUBBUB_COMPBUF_SIZE_CURRENT_MASK 0x00001F00u
+#define BC250_PHX_DCN314_DCHUBBUB_COMPBUF_DONE_INT_EN      0x00010000u
+#define BC250_PHX_DCN314_DCHUBBUB_COMPBUF_DONE_INT_CLEAR   0x00080000u
+#define BC250_PHX_DCN314_DCHUBBUB_COMPBUF_CONFIG_ERROR_MASK 0x80000000u
 #define BC250_PHX_DCN314_DCFCLK_CNTL                       0x0533u
 
 /* ---- HUBP0..3 / HUBPREQ0..3 / CURSOR0_0..3 (DMU BASE_IDX = 2, stride 0xDC) */
@@ -121,6 +187,9 @@ extern "C" {
 #define BC250_PHX_DCN314_DCHUBP_CNTL_TTU_DISABLE           0x00001000u
 #define BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_STATUS_MASK 0x70000000u
 #define BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_CLEAR_MASK  0x80000000u
+
+#define BC250_PHX_DCN314_HUBP0_HUBP_CLK_CNTL               0x05F4u
+#define BC250_PHX_DCN314_HUBP_CLK_CNTL_CLOCK_ENABLE_MASK   0x00000001u
 
 #define BC250_PHX_DCN314_HUBP0_HUBPREQ_DEBUG_DB            0x05F6u
 #define BC250_PHX_DCN314_HUBPREQ_DEBUG_DB_DISABLE_DV       0x00000100u
@@ -279,8 +348,11 @@ extern "C" {
 #define BC250_PHX_DCN314_CURSOR0_0_CURSOR_SURFACE_ADDR_HI  0x067Au
 #define BC250_PHX_DCN314_CURSOR_CONTROL_ENABLE_MASK        0x00000001u
 
-/* ---- DPP0 / DSCL0 (DMU BASE_IDX = 2; dcn_3_1_4_offset.h / dcn10_dpp_dscl.c) */
+/* ---- DPP0..3 / DSCL0..3 (DMU BASE_IDX = 2, stride 0x16B) ------------------ */
+#define BC250_PHX_DCN314_DPP_TOP0_DPP_CONTROL              0x0CC5u
+#define BC250_PHX_DCN314_DPP_CONTROL_CLOCK_ENABLE_MASK     0x00000010u
 #define BC250_PHX_DCN314_DSCL0_SCL_MODE                    0x0CFBu
+#define BC250_PHX_DCN314_CM0_CM_CONTROL                    0x0D20u
 #define BC250_PHX_DCN314_DSCL_MODE_MASK                    0x00000007u
 #define BC250_PHX_DCN314_DSCL_MODE_444_BYPASS              0u
 #define BC250_PHX_DCN314_DSCL_MODE_444_RGB_ENABLE          1u
@@ -331,8 +403,11 @@ extern "C" {
 #define BC250_PHX_DCN314_DSCL0_DSCL_MEM_PWR_STATUS         0x0D18u
 #define BC250_PHX_DCN314_DSCL_LUT_MEM_PWR_STATE_MASK       0x00000003u
 
-/* ---- DPG0 (DMU BASE_IDX = 2) ---------------------------------------------- */
+/* ---- OPP0..3 / FMT0..3 / DPG0..3 (DMU BASE_IDX = 2, stride 0x5A) ---------- */
+#define BC250_PHX_DCN314_FMT0_FMT_BIT_DEPTH_CONTROL        0x1841u
 #define BC250_PHX_DCN314_DPG0_CONTROL                      0x1854u
+#define BC250_PHX_DCN314_OPP_PIPE0_OPP_PIPE_CONTROL        0x188Cu
+#define BC250_PHX_DCN314_OPP_PIPE_CLOCK_EN_MASK            0x00000001u
 #define BC250_PHX_DCN314_DPG_CONTROL_EN_MASK               0x00000001u
 #define BC250_PHX_DCN314_DPG_CONTROL_MODE_SHIFT            4u
 #define BC250_PHX_DCN314_DPG_CONTROL_MODE_MASK             0x00000070u
@@ -356,8 +431,18 @@ extern "C" {
 #define BC250_PHX_DCN314_DPG0_STATUS                       0x185Bu
 #define BC250_PHX_DCN314_DPG_STATUS_DBUF_PENDING_MASK      0x00000001u
 
-/* ---- ODM0 / OPTC0 Underflow & OTG0..3 (DMU BASE_IDX = 2, stride 0x80) ----- */
+/* ---- ODM0..3 (stride 0x10) & OTG0..3 (stride 0x80) (DMU BASE_IDX = 2) ----- */
 #define BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL    0x1ACAu
+#define BC250_PHX_DCN314_ODM0_OPTC_DATA_SOURCE_SELECT      0x1ACBu
+#define BC250_PHX_DCN314_ODM0_OPTC_DATA_FORMAT_CONTROL     0x1ACCu
+#define BC250_PHX_DCN314_ODM0_OPTC_BYTES_PER_PIXEL         0x1ACDu
+#define BC250_PHX_DCN314_ODM_NUM_INPUT_SEG_MASK            0x00000003u
+#define BC250_PHX_DCN314_ODM_NUM_OUTPUT_SEG_SHIFT          8u
+#define BC250_PHX_DCN314_ODM_NUM_OUTPUT_SEG_MASK           0x00000300u
+#define BC250_PHX_DCN314_ODM_SEG0_SRC_SEL_SHIFT            16u
+#define BC250_PHX_DCN314_ODM_SEG0_SRC_SEL_MASK             0x000F0000u
+#define BC250_PHX_DCN314_ODM_SEG1_SRC_SEL_SHIFT            20u
+#define BC250_PHX_DCN314_ODM_SEG1_SRC_SEL_MASK             0x00F00000u
 #define BC250_PHX_DCN314_OPTC_UNDERFLOW_OCCURRED_STATUS    0x00000400u
 #define BC250_PHX_DCN314_OPTC_UNDERFLOW_CLEAR              0x00001000u
 #define BC250_PHX_DCN314_OPTC_UNDERFLOW_OCCURRED_CURRENT   0x00002000u
@@ -439,7 +524,17 @@ extern "C" {
      BC250_PHX_DCN314_GSS_VUPDATE_NO_LOCK_EVENT_CLEAR |    \
      BC250_PHX_DCN314_GSS_VREADY_EVENT_CLEAR)
 
+#define BC250_PHX_DCN314_OTG0_VSTARTUP_PARAM               0x1B86u
+#define BC250_PHX_DCN314_OTG_VSTARTUP_START_MASK           0x000003FFu
+#define BC250_PHX_DCN314_OTG0_VUPDATE_PARAM                0x1B87u
+#define BC250_PHX_DCN314_OTG_VUPDATE_OFFSET_MASK           0x0000FFFFu
+#define BC250_PHX_DCN314_OTG_VUPDATE_WIDTH_SHIFT           16u
+#define BC250_PHX_DCN314_OTG_VUPDATE_WIDTH_MASK            0x03FF0000u
+#define BC250_PHX_DCN314_OTG0_VREADY_PARAM                 0x1B88u
+#define BC250_PHX_DCN314_OTG_VREADY_OFFSET_MASK            0x0000FFFFu
+
 #define BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK           0x1B8Au
+#define BC250_PHX_DCN314_OTG0_GSL_CONTROL                  0x1B8Bu
 #define BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK              0x00000001u
 #define BC250_PHX_DCN314_OTG_MASTER_LOCK_STATUS_MASK       0x00000100u
 
@@ -460,10 +555,22 @@ extern "C" {
 #define BC250_PHX_DCN314_OTG_MASTER_LOCK_SEL_SHIFT         25u
 #define BC250_PHX_DCN314_OTG_MASTER_LOCK_SEL_MASK          0x0E000000u
 
-/* ---- DMU seg1 Clocks (DMU BASE_IDX = 1) ----------------------------------- */
+/* ---- DMU seg1 Clocks (DMU BASE_IDX = 1; OTG0..3 stride 0x4) --------------- */
 #define BC250_PHX_DCN314_DCCG_GATE_DISABLE_CNTL            0x0074u
 #define BC250_PHX_DCN314_DCCG_GATE_DISABLE_CNTL2           0x007Cu
 #define BC250_PHX_DCN314_DENTIST_DISPCLK_CNTL              0x0064u
+#define BC250_PHX_DCN314_SYMCLK32_SE_CNTL                  0x0065u
+#define BC250_PHX_DCN314_DTBCLK_P_CNTL                     0x0068u
+#define BC250_PHX_DCN314_OTG_PIXEL_RATE_DIV                0x006Fu
+#define BC250_PHX_DCN314_OTG_PIXEL_RATE_DIV_K1_SHIFT(otg)  ((uint32_t)(otg) * 3u)
+#define BC250_PHX_DCN314_OTG_PIXEL_RATE_DIV_K1_MASK(otg)   (0x1u << ((uint32_t)(otg) * 3u))
+#define BC250_PHX_DCN314_OTG_PIXEL_RATE_DIV_K2_SHIFT(otg)  (((uint32_t)(otg) * 3u) + 1u)
+#define BC250_PHX_DCN314_OTG_PIXEL_RATE_DIV_K2_MASK(otg)   (0x3u << (((uint32_t)(otg) * 3u) + 1u))
+#define BC250_PHX_DCN314_PIXEL_RATE_DIV_BY_1               0u
+#define BC250_PHX_DCN314_PIXEL_RATE_DIV_BY_2               1u
+#define BC250_PHX_DCN314_PIXEL_RATE_DIV_BY_4               3u
+#define BC250_PHX_DCN314_OTG1_PIXRATE_DIVK1_MASK           0x00000008u
+#define BC250_PHX_DCN314_OTG1_PIXRATE_DIVK2_MASK           0x00000030u
 #define BC250_PHX_DCN314_DENTIST_DISPCLK_WDIV_MASK         0x0000007Fu
 #define BC250_PHX_DCN314_DENTIST_DISPCLK_RDIV_SHIFT        8u
 #define BC250_PHX_DCN314_DENTIST_DISPCLK_RDIV_MASK         0x00007F00u
@@ -480,13 +587,188 @@ extern "C" {
 
 #define BC250_PHX_DCN314_DP_DTO0_PHASE                     0x0081u
 #define BC250_PHX_DCN314_DP_DTO0_MODULO                    0x0082u
+#define BC250_PHX_DCN314_DPPCLK0_DTO_PARAM                 0x0099u /* 0..3: +0..+3 */
+#define BC250_PHX_DCN314_DPPCLK_DTO_PHASE_MASK             0x000000FFu
+#define BC250_PHX_DCN314_DPPCLK_DTO_MODULO_SHIFT           16u
+#define BC250_PHX_DCN314_DPPCLK_DTO_MODULO_MASK            0x00FF0000u
+#define BC250_PHX_DCN314_DPPCLK_DTO_CTRL                   0x00B6u
+#define BC250_PHX_DCN314_DPPCLK1_DTO_ENABLE_MASK           0x00000010u
+#define BC250_PHX_DCN314_DPPCLK1_DTO_DB_EN_MASK            0x00000020u
 
 /* Phoenix DCN 3.1.4 nominal dprefclk (dcn314_clk_mgr.c:862). */
 #define BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ              600000u
 
+/* ---- HPD0..4 (stride 0x8), AUX0..4 (stride 0x1C), DIG/DP0..4 (stride 0x100)
+ * and DDC/AUX GPIO Pad Controls (DMU BASE_IDX = 2) -------------------------- */
+#define BC250_PHX_DCN314_HPD0_DC_HPD_INT_STATUS            0x1F14u
+#define BC250_PHX_DCN314_HPD0_DC_HPD_INT_CONTROL           0x1F15u
+#define BC250_PHX_DCN314_HPD0_DC_HPD_CONTROL               0x1F16u
+#define BC250_PHX_DCN314_HPD0_DC_HPD_TOGGLE_FILT_CNTL      0x1F18u
+#define BC250_PHX_DCN314_HPD_INT_STATUS_MASK               0x00000001u
+#define BC250_PHX_DCN314_HPD_SENSE_MASK                    0x00000002u
+#define BC250_PHX_DCN314_HPD_SENSE_DELAYED_MASK            0x00000010u
+#define BC250_PHX_DCN314_HPD_RX_INT_STATUS_MASK            0x00000100u
+#define BC250_PHX_DCN314_HPD_INT_ACK_MASK                  0x00000001u
+#define BC250_PHX_DCN314_HPD_INT_POLARITY_MASK             0x00000100u
+#define BC250_PHX_DCN314_HPD_INT_EN_MASK                   0x00010000u
+#define BC250_PHX_DCN314_HPD_RX_INT_ACK_MASK               0x00100000u
+#define BC250_PHX_DCN314_HPD_RX_INT_EN_MASK                0x01000000u
+#define BC250_PHX_DCN314_HPD_EN_MASK                       0x10000000u
+
+#define BC250_PHX_DCN314_DP_AUX0_AUX_CONTROL               0x1F50u
+#define BC250_PHX_DCN314_DP_AUX0_AUX_SW_CONTROL            0x1F51u
+#define BC250_PHX_DCN314_DP_AUX0_AUX_ARB_CONTROL           0x1F52u
+#define BC250_PHX_DCN314_DP_AUX0_AUX_INTERRUPT_CONTROL     0x1F53u
+#define BC250_PHX_DCN314_DP_AUX0_AUX_SW_STATUS             0x1F54u
+#define BC250_PHX_DCN314_DP_AUX0_AUX_SW_DATA               0x1F56u
+#define BC250_PHX_DCN314_DP_AUX0_AUX_DPHY_RX_CONTROL1      0x1F5Bu
+#define BC250_PHX_DCN314_AUX_RX_TIMEOUT_LEN_SHIFT          8u
+#define BC250_PHX_DCN314_AUX_RX_TIMEOUT_LEN_MASK           0x00007F00u
+#define BC250_PHX_DCN314_AUX_RX_TIMEOUT_LEN_MUL_SHIFT      15u
+#define BC250_PHX_DCN314_AUX_RX_TIMEOUT_LEN_MUL_MASK       0x00018000u
+
+#define BC250_PHX_DCN314_DIG0_DIG_FE_CNTL                  0x208Bu
+#define BC250_PHX_DCN314_DIG0_DIG_CLOCK_PATTERN            0x208Eu
+#define BC250_PHX_DCN314_DIG0_DIG_FIFO_CTRL0               0x2091u
+#define BC250_PHX_DCN314_DIG0_DIG_BE_CNTL                  0x20B1u
+#define BC250_PHX_DCN314_DIG0_DIG_BE_EN_CNTL               0x20B2u
+#define BC250_PHX_DCN314_DP0_DP_LINK_CNTL                  0x2108u
+#define BC250_PHX_DCN314_DP0_DP_PIXEL_FORMAT               0x2109u
+#define BC250_PHX_DCN314_DP0_DP_MSA_COLORIMETRY            0x210Au
+#define BC250_PHX_DCN314_DP0_DP_CONFIG                     0x210Bu
+#define BC250_PHX_DCN314_DP0_DP_VID_STREAM_CNTL            0x210Cu
+#define BC250_PHX_DCN314_DP0_DP_STEER_FIFO                 0x210Du
+#define BC250_PHX_DCN314_DP0_DP_MSA_MISC                   0x210Eu
+#define BC250_PHX_DCN314_DP0_DP_DPHY_INTERNAL_CTRL         0x210Fu
+#define BC250_PHX_DCN314_DP0_DP_VID_TIMING                 0x2110u
+#define BC250_PHX_DCN314_DP0_DP_VID_N                      0x2111u
+#define BC250_PHX_DCN314_DP0_DP_VID_M                      0x2112u
+#define BC250_PHX_DCN314_DP0_DP_LINK_FRAMING_CNTL          0x2113u
+#define BC250_PHX_DCN314_DP0_DP_DPHY_CNTL                  0x2117u
+#define BC250_PHX_DCN314_DP0_DP_DPHY_TRAINING_PATTERN_SEL  0x2118u
+#define BC250_PHX_DCN314_DP0_DP_DPHY_PRBS_CNTL             0x211Du
+#define BC250_PHX_DCN314_DP0_DP_DPHY_SCRAM_CNTL            0x211Eu
+#define BC250_PHX_DCN314_DP0_DP_SEC_CNTL                   0x212Bu
+#define BC250_PHX_DCN314_DP0_DP_MSA_TIMING_PARAM1          0x214Cu
+#define BC250_PHX_DCN314_DP0_DP_MSA_TIMING_PARAM2          0x214Du
+#define BC250_PHX_DCN314_DP0_DP_MSA_TIMING_PARAM3          0x214Eu
+#define BC250_PHX_DCN314_DP0_DP_MSA_TIMING_PARAM4          0x214Fu
+
+#define BC250_PHX_DCN314_DIG_FE_SOURCE_SELECT_MASK         0x00000007u
+#define BC250_PHX_DCN314_DIG_FE_SYMCLK_FE_ON_MASK          0x01000000u
+#define BC250_PHX_DCN314_DIG_FIFO_ENABLE_MASK              0x00000001u
+#define BC250_PHX_DCN314_DIG_FIFO_RESET_MASK               0x00000002u
+#define BC250_PHX_DCN314_DIG_FIFO_READ_START_LEVEL_SHIFT   2u
+#define BC250_PHX_DCN314_DIG_FIFO_READ_START_LEVEL_MASK    0x0000007Cu
+#define BC250_PHX_DCN314_DIG_FIFO_OUTPUT_PIXEL_MODE_MASK   0x00000100u
+#define BC250_PHX_DCN314_DIG_FIFO_RESET_DONE_MASK          0x00100000u
+#define BC250_PHX_DCN314_DIG_BE_FE_SOURCE_SELECT_SHIFT     8u
+#define BC250_PHX_DCN314_DIG_BE_FE_SOURCE_SELECT_MASK      0x00007F00u
+#define BC250_PHX_DCN314_DIG_BE_MODE_SHIFT                 16u
+#define BC250_PHX_DCN314_DIG_BE_MODE_MASK                  0x00070000u
+#define BC250_PHX_DCN314_DIG_BE_HPD_SELECT_SHIFT           28u
+#define BC250_PHX_DCN314_DIG_BE_HPD_SELECT_MASK            0x70000000u
+#define BC250_PHX_DCN314_DIG_BE_ENABLE_MASK                0x00000001u
+#define BC250_PHX_DCN314_DIG_BE_SYMCLK_BE_ON_MASK          0x00000100u
+#define BC250_PHX_DCN314_DP_LINK_TRAINING_COMPLETE_MASK    0x00000010u
+#define BC250_PHX_DCN314_DP_PIXEL_ENCODING_MASK            0x00000007u
+#define BC250_PHX_DCN314_DP_COMPONENT_DEPTH_SHIFT          24u
+#define BC250_PHX_DCN314_DP_COMPONENT_DEPTH_MASK           0x07000000u
+#define BC250_PHX_DCN314_DP_PIXEL_PER_CYCLE_MODE_MASK      0x40000000u
+#define BC250_PHX_DCN314_DP_MSA_MISC0_SHIFT                24u
+#define BC250_PHX_DCN314_DP_MSA_MISC0_MASK                 0xFF000000u
+#define BC250_PHX_DCN314_DP_CONFIG_UDI_LANES_SHIFT         0u
+#define BC250_PHX_DCN314_DP_CONFIG_UDI_LANES_MASK          0x00000003u
+#define BC250_PHX_DCN314_DP_VID_STREAM_ENABLE_MASK         0x00000001u
+#define BC250_PHX_DCN314_DP_VID_STREAM_DIS_DEFER_SHIFT     8u
+#define BC250_PHX_DCN314_DP_VID_STREAM_DIS_DEFER_MASK      0x00000300u
+#define BC250_PHX_DCN314_DP_VID_STREAM_STATUS_MASK         0x00010000u
+#define BC250_PHX_DCN314_DP_STEER_FIFO_RESET_MASK          0x00000001u
+#define BC250_PHX_DCN314_DP_VID_M_N_GEN_EN_MASK            0x00000100u
+#define BC250_PHX_DCN314_DP_VID_N_MUL_SHIFT                10u
+#define BC250_PHX_DCN314_DP_VID_N_MUL_MASK                 0x00000C00u
+#define BC250_PHX_DCN314_DP_VID_M_MASK                     0x00FFFFFFu
+#define BC250_PHX_DCN314_DP_VID_N_MASK                     0x00FFFFFFu
+#define BC250_PHX_DCN314_DP_IDLE_BS_INTERVAL_SHIFT         0u
+#define BC250_PHX_DCN314_DP_IDLE_BS_INTERVAL_MASK          0x0003FFFFu
+#define BC250_PHX_DCN314_DP_VBID_DISABLE_MASK              0x01000000u
+#define BC250_PHX_DCN314_DP_VID_ENHANCED_FRAME_MODE_MASK   0x10000000u
+#define BC250_PHX_DCN314_DP_DPHY_BYPASS_MASK               0x00010000u
+#define BC250_PHX_DCN314_DP_DPHY_TRAINING_PAT_SEL_MASK     0x00000003u
+#define BC250_PHX_DCN314_DP_DPHY_PRBS_EN_MASK              0x00000001u
+#define BC250_PHX_DCN314_DP_DPHY_SCRAMBLER_DIS_MASK        0x00000001u
+#define BC250_PHX_DCN314_DP_DPHY_SCRAMBLER_ADVANCE_MASK    0x00000010u
+#define BC250_PHX_DCN314_DP_DPHY_SCRAMBLER_BS_COUNT_SHIFT  8u
+#define BC250_PHX_DCN314_DP_DPHY_SCRAMBLER_BS_COUNT_MASK   0x0003FF00u
+#define BC250_PHX_DCN314_DP_SEC_STREAM_ENABLE_MASK         0x00000001u
+#define BC250_PHX_DCN314_DP_MSA_VSYNCPOL_MASK              0x00008000u
+#define BC250_PHX_DCN314_DP_MSA_HSYNCPOL_MASK              0x80000000u
+
+/* DDC GPIO pads (DDC1..5: stride 4 from 0x28D0) & shared AUX/I2C pad control. */
+#define BC250_PHX_DCN314_DC_GPIO_DDC1_MASK                 0x28D0u
+#define BC250_PHX_DCN314_DC_GPIO_DDC_AUX_PAD_MODE_MASK     0x00010000u
+#define BC250_PHX_DCN314_DC_GPIO_DDC1_A                    0x28D1u
+#define BC250_PHX_DCN314_DC_GPIO_DDC1_EN                   0x28D2u
+#define BC250_PHX_DCN314_DC_GPIO_DDC1_Y                    0x28D3u
+#define BC250_PHX_DCN314_DC_GPIO_AUX_CTRL_5                0x291Du
+#define BC250_PHX_DCN314_AUX_CTRL_5_DDC_I2CMODE_SHIFT      12u
+#define BC250_PHX_DCN314_AUX_CTRL_5_DDC_PAD_I2CMODE(idx)   (1u << (12u + (uint32_t)(idx)))
+
+/* ---- MPC / MPCC0..3 (DMU BASE_IDX = 3; MPCC stride 0x20, OUT stride 0x4) -- */
+#define BC250_PHX_DCN314_MPCC0_TOP_SEL                     0x0000u
+#define BC250_PHX_DCN314_MPCC0_BOT_SEL                     0x0001u
+#define BC250_PHX_DCN314_MPCC0_OPP_ID                      0x0002u
+#define BC250_PHX_DCN314_MPCC0_CONTROL                     0x0003u
+#define BC250_PHX_DCN314_MPCC0_UPDATE_LOCK_SEL             0x0005u
+#define BC250_PHX_DCN314_MPCC0_BG_R_CR                     0x0009u
+#define BC250_PHX_DCN314_MPCC0_BG_G_Y                      0x000Au
+#define BC250_PHX_DCN314_MPCC0_BG_B_CB                     0x000Bu
+#define BC250_PHX_DCN314_MPCC0_STATUS                      0x000Du
+#define BC250_PHX_DCN314_MPC_OUT0_MUX                      0x0580u
+#define BC250_PHX_DCN314_MPCC_TOP_SEL_MASK                 0x0000000Fu
+#define BC250_PHX_DCN314_MPCC_BOT_SEL_MASK                 0x0000000Fu
+#define BC250_PHX_DCN314_MPCC_OPP_ID_MASK                  0x0000000Fu
+#define BC250_PHX_DCN314_MPCC_MODE_MASK                    0x00000003u
+#define BC250_PHX_DCN314_MPCC_STATUS_IDLE_MASK             0x00000001u
+#define BC250_PHX_DCN314_MPCC_STATUS_BUSY_MASK             0x00000002u
+#define BC250_PHX_DCN314_MPCC_STATUS_DISABLED_MASK         0x00000004u
+#define BC250_PHX_DCN314_MPC_OUT_MUX_MASK                  0x0000000Fu
+
+/* ---- DCN Interrupt Handler IDs (Client 0x04, irqsrcs_dcn_1_0.h) ----------- */
+#define BC250_PHX_IH_CLIENTID_DCE                          0x04u
+#define BC250_PHX_IH_SRCID_DC_HPD                          0x09u
+#define BC250_PHX_IH_CTXID_DC_HPD_BASE                     0u    /* HPD1..5: 0..4 */
+#define BC250_PHX_IH_CTXID_DC_HPD_RX_BASE                  6u    /* HPD1..5 RX: 6..10 */
+#define BC250_PHX_IH_SRCID_OTG0_VSTARTUP                   0x3Cu /* OTG0..3: 0x3C..0x3F */
+#define BC250_PHX_IH_SRCID_HUBP0_FLIP_INT                  0x4Fu /* HUBP0..3: 0x4F..0x52 */
+#define BC250_PHX_IH_SRCID_OTG0_VUPDATE_NO_LOCK            0x57u /* OTG0..3: 0x57..0x5A */
+#define BC250_PHX_IH_SRCID_DMCUB_OUTBOX                    0x68u
+#define BC250_PHX_IH_CTXID_DMCUB_OUTBOX_HP                 6u
+#define BC250_PHX_IH_CTXID_DMCUB_OUTBOX_LP                 8u
+
 /* ---- DMUB & PWRSEQ0 Backlight PWM (DMU BASE_IDX = 2) ---------------------- */
+#define BC250_PHX_DCN314_DMCUB_CW4_BASE                    0x64000000u
+#define BC250_PHX_DCN314_DMCUB_REGION3_CW4_BASE_ADDRESS    0x01A9u
+#define BC250_PHX_DCN314_DMCUB_REGION3_CW4_TOP_ADDRESS     0x01B1u
+#define BC250_PHX_DCN314_DMCUB_CW4_TOP_ADDRESS_MASK        0x1FFFFFFFu
+#define BC250_PHX_DCN314_DMCUB_CW4_ENABLE_MASK             0x80000000u
+#define BC250_PHX_DCN314_DMCUB_REGION3_CW4_OFFSET          0x01BDu
+#define BC250_PHX_DCN314_DMCUB_REGION3_CW4_OFFSET_HIGH     0x01BEu
+#define BC250_PHX_DCN314_DMCUB_INBOX1_BASE_ADDRESS         0x01D4u
+#define BC250_PHX_DCN314_DMCUB_INBOX1_SIZE                 0x01D5u
+#define BC250_PHX_DCN314_DMCUB_INBOX1_WPTR                 0x01D6u
+#define BC250_PHX_DCN314_DMCUB_INBOX1_RPTR                 0x01D7u
+#define BC250_PHX_DCN314_DMCUB_OUTBOX1_BASE_ADDRESS        0x01DCu
+#define BC250_PHX_DCN314_DMCUB_OUTBOX1_SIZE                0x01DDu
+#define BC250_PHX_DCN314_DMCUB_OUTBOX1_WPTR                0x01DEu
+#define BC250_PHX_DCN314_DMCUB_OUTBOX1_RPTR                0x01DFu
 #define BC250_PHX_DCN314_DMCUB_SCRATCH0                    0x01E3u
+#define BC250_PHX_DCN314_DMCUB_SCRATCH1                    0x01E4u
+#define BC250_PHX_DCN314_DMCUB_SCRATCH14                   0x01F1u
+#define BC250_PHX_DCN314_DMCUB_SCRATCH15                   0x01F2u
 #define BC250_PHX_DCN314_DMCUB_CNTL                        0x01F6u
+#define BC250_PHX_DCN314_DMCUB_CNTL2                       0x0200u
+#define BC250_PHX_DCN314_DMCUB_CNTL2_SOFT_RESET_MASK       0x00000001u
 
 #define BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_CNTL         0x2F14u
 #define BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_STATE        0x2F15u
@@ -512,19 +794,51 @@ extern "C" {
 #define BC250_PHX_DCN314_BL_PWM_GRP1_REG_UPDATE_PENDING    0x00000100u
 #define BC250_PHX_DCN314_BL_PWM_GRP1_IGNORE_MASTER_LOCK    0x80000000u
 
-/* ---- MP1 13.0.4/5 VBIOSSMC (MP1 BASE_IDX = 0) ----------------------------- */
+/* ---- MP1 13.0.4/5 VBIOSSMC (MP1 13.0.4 BASE_IDX = 1, 13.0.5 BASE_IDX = 0) - */
 #define BC250_PHX_MP1_SMN_C2PMSG_67                        0x0283u
 #define BC250_PHX_MP1_SMN_C2PMSG_83                        0x0293u
 #define BC250_PHX_MP1_SMN_C2PMSG_91                        0x029Bu
 
+/* Linux-verified DCN 3.1.4 VBIOSSMC display-clock allowlist (docs/hardware.md).
+ * Opcodes 0x09 and 0x16 are intentionally excluded and refused by the gate. */
+#define BC250_PHX_VBIOSSMC_MSG_SetDispclkFreq              0x04u
+#define BC250_PHX_VBIOSSMC_MSG_SetDppclkFreq               0x06u
+#define BC250_PHX_VBIOSSMC_MSG_SetHardMinDcfclkByFreq      0x07u
+#define BC250_PHX_VBIOSSMC_MSG_SetDisplayIdleOptimizations 0x12u
 #define BC250_PHX_VBIOSSMC_MSG_GetDprefclkFreq             0x13u
 #define BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry           0x15u
+#define BC250_PHX_VBIOSSMC_MSG_SetDtbClk                   0x17u
+/* Linux dcn314_clk_mgr.c:286-288 minimum DPPCLK floor (100 MHz). */
+#define BC250_PHX_DCN314_MIN_DPPCLK_KHZ                    100000u
 #define BC250_PHX_VBIOSSMC_STATUS_BUSY                     0x0u
 #define BC250_PHX_VBIOSSMC_RESULT_OK                       0x1u
 #define BC250_PHX_VBIOSSMC_RESULT_FAILED                   0xFFu
 #define BC250_PHX_VBIOSSMC_RESULT_UNKNOWN_CMD              0xFEu
 #define BC250_PHX_VBIOSSMC_RESULT_REJECTED_PREREQ          0xFDu
 #define BC250_PHX_VBIOSSMC_RESULT_REJECTED_BUSY            0xFCu
+
+/* Pure-C MP1 VBIOSSMC transport status codes (mapped to NTSTATUS in KMD). */
+#define BC250_PHX_SMU_TX_OK                                0
+#define BC250_PHX_SMU_TX_ERR_ARGS                          -1
+#define BC250_PHX_SMU_TX_ERR_IO                            -2
+#define BC250_PHX_SMU_TX_ERR_BUSY                          -3
+#define BC250_PHX_SMU_TX_ERR_TIMEOUT                       -4
+#define BC250_PHX_SMU_TX_ERR_REJECTED                      -5
+
+typedef struct _BC250_PHX_SMU_IO {
+    void *Ctx;
+    int (*ReadMp1)(void *Ctx, uint32_t RegOff, uint32_t *OutVal);
+    int (*WriteMp1)(void *Ctx, uint32_t RegOff, uint32_t Val);
+    void (*StallUs)(void *Ctx, uint32_t Usec);
+    uint32_t PollStepUs;
+    uint32_t PollMaxSteps;
+} BC250_PHX_SMU_IO;
+
+typedef struct _BC250_PHX_SMU_REPLY {
+    uint32_t PreResp91;
+    uint32_t PostResp91;
+    uint32_t Resp83;
+} BC250_PHX_SMU_REPLY;
 
 /* ---- Preflight Flags & Reason Codes --------------------------------------- */
 #define BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR           0x00000001u
@@ -751,6 +1065,81 @@ typedef struct _BC250_PHX_DCN314_RQ_DLG_TTU_IN {
     uint32_t RefcycPerReqDeliveryPreCur1;
 } BC250_PHX_DCN314_RQ_DLG_TTU_IN;
 
+/* Single mapping of NagiPhxDmlRqDlgTtu fields to BC250_PHX_DCN314_RQ_DLG_TTU_IN
+ * fields, in DML order, so callers copy by name without relying on struct layout. */
+#define BC250_PHX_DCN314_DML_RQ_DLG_FIELDS(X) \
+    X(plane1_base_address, Plane1BaseAddress) \
+    X(drq_expansion_mode, DrqExpansionMode) \
+    X(prq_expansion_mode, PrqExpansionMode) \
+    X(mrq_expansion_mode, MrqExpansionMode) \
+    X(crq_expansion_mode, CrqExpansionMode) \
+    X(rq_l_chunk_size, RqLChunkSize) \
+    X(rq_l_min_chunk_size, RqLMinChunkSize) \
+    X(rq_l_meta_chunk_size, RqLMetaChunkSize) \
+    X(rq_l_min_meta_chunk_size, RqLMinMetaChunkSize) \
+    X(rq_l_dpte_group_size, RqLDpteGroupSize) \
+    X(rq_l_mpte_group_size, RqLMpteGroupSize) \
+    X(rq_l_swath_height, RqLSwathHeight) \
+    X(rq_l_pte_row_height_linear, RqLPteRowHeightLinear) \
+    X(rq_c_chunk_size, RqCChunkSize) \
+    X(rq_c_min_chunk_size, RqCMinChunkSize) \
+    X(rq_c_meta_chunk_size, RqCMetaChunkSize) \
+    X(rq_c_min_meta_chunk_size, RqCMinMetaChunkSize) \
+    X(rq_c_dpte_group_size, RqCDpteGroupSize) \
+    X(rq_c_swath_height, RqCSwathHeight) \
+    X(rq_c_pte_row_height_linear, RqCPteRowHeightLinear) \
+    X(refcyc_h_blank_end, RefcycHBlankEnd) \
+    X(dlg_vblank_end, DlgVblankEnd) \
+    X(min_dst_y_next_start, MinDstYNextStart) \
+    X(refcyc_per_htotal, RefcycPerHtotal) \
+    X(refcyc_x_after_scaler, RefcycXAfterScaler) \
+    X(dst_y_after_scaler, DstYAfterScaler) \
+    X(ref_freq_to_pix_freq, RefFreqToPixFreq) \
+    X(dst_y_prefetch, DstYPrefetch) \
+    X(vratio_prefetch, VratioPrefetch) \
+    X(vratio_prefetch_c, VratioPrefetchC) \
+    X(dst_y_per_vm_vblank, DstYPerVmVblank) \
+    X(dst_y_per_row_vblank, DstYPerRowVblank) \
+    X(refcyc_per_pte_group_vblank_l, RefcycPerPteGroupVblankL) \
+    X(refcyc_per_pte_group_vblank_c, RefcycPerPteGroupVblankC) \
+    X(refcyc_per_meta_chunk_vblank_l, RefcycPerMetaChunkVblankL) \
+    X(refcyc_per_meta_chunk_vblank_c, RefcycPerMetaChunkVblankC) \
+    X(dst_y_per_vm_flip, DstYPerVmFlip) \
+    X(dst_y_per_row_flip, DstYPerRowFlip) \
+    X(refcyc_per_pte_group_flip_l, RefcycPerPteGroupFlipL) \
+    X(refcyc_per_meta_chunk_flip_l, RefcycPerMetaChunkFlipL) \
+    X(dst_y_per_pte_row_nom_l, DstYPerPteRowNomL) \
+    X(refcyc_per_pte_group_nom_l, RefcycPerPteGroupNomL) \
+    X(dst_y_per_pte_row_nom_c, DstYPerPteRowNomC) \
+    X(refcyc_per_pte_group_nom_c, RefcycPerPteGroupNomC) \
+    X(dst_y_per_meta_row_nom_l, DstYPerMetaRowNomL) \
+    X(refcyc_per_meta_chunk_nom_l, RefcycPerMetaChunkNomL) \
+    X(dst_y_per_meta_row_nom_c, DstYPerMetaRowNomC) \
+    X(refcyc_per_meta_chunk_nom_c, RefcycPerMetaChunkNomC) \
+    X(refcyc_per_line_delivery_pre_l, RefcycPerLineDeliveryPreL) \
+    X(refcyc_per_line_delivery_pre_c, RefcycPerLineDeliveryPreC) \
+    X(refcyc_per_line_delivery_l, RefcycPerLineDeliveryL) \
+    X(refcyc_per_line_delivery_c, RefcycPerLineDeliveryC) \
+    X(refcyc_per_vm_dmdata, RefcycPerVmDmdata) \
+    X(vready_at_or_after_vsync, VreadyAtOrAfterVsync) \
+    X(qos_level_low_wm, QosLevelLowWm) \
+    X(qos_level_high_wm, QosLevelHighWm) \
+    X(min_ttu_vblank, MinTtuVblank) \
+    X(qos_level_flip, QosLevelFlip) \
+    X(refcyc_per_req_delivery_l, RefcycPerReqDeliveryL) \
+    X(refcyc_per_req_delivery_pre_l, RefcycPerReqDeliveryPreL) \
+    X(qos_level_fixed_l, QosLevelFixedL) \
+    X(qos_ramp_disable_l, QosRampDisableL) \
+    X(refcyc_per_req_delivery_c, RefcycPerReqDeliveryC) \
+    X(refcyc_per_req_delivery_pre_c, RefcycPerReqDeliveryPreC) \
+    X(qos_level_fixed_c, QosLevelFixedC) \
+    X(qos_ramp_disable_c, QosRampDisableC) \
+    X(refcyc_per_req_delivery_cur0, RefcycPerReqDeliveryCur0) \
+    X(refcyc_per_req_delivery_pre_cur0, RefcycPerReqDeliveryPreCur0) \
+    X(qos_level_fixed_cur0, QosLevelFixedCur0) \
+    X(qos_ramp_disable_cur0, QosRampDisableCur0) \
+    X(refcyc_per_req_delivery_pre_cur1, RefcycPerReqDeliveryPreCur1)
+
 typedef struct _BC250_PHX_DCN314_RQ_DLG_TTU_REGS {
     uint32_t ReqSizeConfig;
     uint32_t ReqSizeConfigC;
@@ -800,29 +1189,16 @@ typedef struct _BC250_PHX_DCN314_RQ_DLG_TTU_REGS {
 BC250_PHX_DCN314_INLINE int
 Bc250PhxDcn314ExtractDmuSeg1(const BC250_IP_TABLE *Table, uint32_t *OutSeg1Dw)
 {
-    const BC250_IP_BLOCK *block = 0;
-    uint32_t seg1 = 0u;
+    return Bc250PhxIpExtractVersionedBaseNonZero(Table, (uint16_t)NAGI_PHX_HWID_DMU,
+                                                 BC250_IP_VERSION(3, 1, 4), 5u, 1u, OutSeg1Dw);
+}
 
-    if (OutSeg1Dw != 0) {
-        *OutSeg1Dw = 0u;
-    }
-    if (Table == 0 || OutSeg1Dw == 0) {
-        return 0;
-    }
-    if (!Bc250PhxIpFindUniquePresentDie0(Table, (uint16_t)NAGI_PHX_HWID_DMU, 0u, &block)) {
-        return 0;
-    }
-    if ((block->Version & 0xFFFFFF00u) != BC250_IP_VERSION(3, 1, 4)) {
-        return 0;
-    }
-    if (!Bc250PhxIpExtractBase(Table, (uint16_t)NAGI_PHX_HWID_DMU, 0u, 5u, 1u, &seg1)) {
-        return 0;
-    }
-    if (seg1 == 0u) {
-        return 0;
-    }
-    *OutSeg1Dw = seg1;
-    return 1;
+/* Extract DMU seg3 base dword (0x9000 on Phoenix; MPC/MPCC) and enforce DCN 3.1.4. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314ExtractDmuSeg3(const BC250_IP_TABLE *Table, uint32_t *OutSeg3Dw)
+{
+    return Bc250PhxIpExtractVersionedBaseNonZero(Table, (uint16_t)NAGI_PHX_HWID_DMU,
+                                                 BC250_IP_VERSION(3, 1, 4), 5u, 3u, OutSeg3Dw);
 }
 
 /* Extract MP1 VBIOSSMC mailbox base dword (0x16000 on Phoenix) and enforce
@@ -891,28 +1267,152 @@ Bc250PhxDcn314SegRegOffset(uint32_t SegBaseDw,
 }
 
 BC250_PHX_DCN314_INLINE int
-Bc250PhxDcn314OtgRegOffset(uint32_t DmuSeg2Dw,
-                           uint32_t OtgIndex,
-                           uint32_t Reg0Offset,
-                           uint32_t Bar5Dwords,
-                           uint32_t *OutDwordOffset)
+Bc250PhxDcn314IndexedRegOffset(uint32_t SegBaseDw,
+                               uint32_t Instance,
+                               uint32_t MaxInstances,
+                               uint32_t Reg0Offset,
+                               uint32_t Stride,
+                               uint32_t Bar5Dwords,
+                               uint32_t *OutDwordOffset)
 {
     uint64_t off;
 
     if (OutDwordOffset != 0) {
         *OutDwordOffset = 0u;
     }
-    if (OutDwordOffset == 0 || OtgIndex >= BC250_PHX_DCN314_OTG_COUNT || Bar5Dwords == 0u) {
+    if (OutDwordOffset == 0 || Instance >= MaxInstances || Bar5Dwords == 0u) {
         return 0;
     }
-    off = (uint64_t)DmuSeg2Dw +
+    off = (uint64_t)SegBaseDw +
           (uint64_t)Reg0Offset +
-          ((uint64_t)OtgIndex * (uint64_t)BC250_PHX_DCN314_OTG_STRIDE);
+          ((uint64_t)Instance * (uint64_t)Stride);
     if (off >= (uint64_t)Bar5Dwords) {
         return 0;
     }
     *OutDwordOffset = (uint32_t)off;
     return 1;
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314OtgRegOffset(uint32_t DmuSeg2Dw,
+                           uint32_t OtgIndex,
+                           uint32_t Reg0Offset,
+                           uint32_t Bar5Dwords,
+                           uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, OtgIndex, BC250_PHX_DCN314_OTG_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_OTG_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314OdmRegOffset(uint32_t DmuSeg2Dw, uint32_t OdmIndex,
+                           uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                           uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, OdmIndex, BC250_PHX_DCN314_ODM_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_ODM_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314DppRegOffset(uint32_t DmuSeg2Dw, uint32_t DppIndex,
+                           uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                           uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, DppIndex, BC250_PHX_DCN314_DPP_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_DPP_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314OppRegOffset(uint32_t DmuSeg2Dw, uint32_t OppIndex,
+                           uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                           uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, OppIndex, BC250_PHX_DCN314_OPP_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_OPP_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314DigRegOffset(uint32_t DmuSeg2Dw, uint32_t DigIndex,
+                           uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                           uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, DigIndex, BC250_PHX_DCN314_DIG_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_DIG_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314HpdRegOffset(uint32_t DmuSeg2Dw, uint32_t HpdIndex,
+                           uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                           uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, HpdIndex, BC250_PHX_DCN314_HPD_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_HPD_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314AuxRegOffset(uint32_t DmuSeg2Dw, uint32_t AuxIndex,
+                           uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                           uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, AuxIndex, BC250_PHX_DCN314_AUX_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_AUX_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314DdcGpioRegOffset(uint32_t DmuSeg2Dw, uint32_t DdcIndex,
+                               uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                               uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, DdcIndex, BC250_PHX_DCN314_DDC_GPIO_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_DDC_GPIO_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314DomainPgRegOffset(uint32_t DmuSeg2Dw, uint32_t DomainIndex,
+                                uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                                uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg2Dw, DomainIndex, BC250_PHX_DCN314_DOMAIN_PG_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_DOMAIN_PG_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314MpccRegOffset(uint32_t DmuSeg3Dw, uint32_t MpccIndex,
+                            uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                            uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg3Dw, MpccIndex, BC250_PHX_DCN314_MPCC_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_MPCC_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314MpcOutRegOffset(uint32_t DmuSeg3Dw, uint32_t OutIndex,
+                              uint32_t Bar5Dwords, uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg3Dw, OutIndex, BC250_PHX_DCN314_OPP_COUNT,
+                                          BC250_PHX_DCN314_MPC_OUT0_MUX,
+                                          BC250_PHX_DCN314_MPC_OUT_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314DccgOtgRegOffset(uint32_t DmuSeg1Dw, uint32_t OtgIndex,
+                               uint32_t Reg0Offset, uint32_t Bar5Dwords,
+                               uint32_t *OutDwordOffset)
+{
+    return Bc250PhxDcn314IndexedRegOffset(DmuSeg1Dw, OtgIndex, BC250_PHX_DCN314_OTG_COUNT,
+                                          Reg0Offset, BC250_PHX_DCN314_DCCG_OTG_STRIDE,
+                                          Bar5Dwords, OutDwordOffset);
 }
 
 /* ---- Pure-C Hardware Decoders & Validators -------------------------------- */
@@ -1027,6 +1527,233 @@ Bc250PhxDcn314EvalSmuResponse(uint32_t C2pmsg91, uint32_t C2pmsg83)
 {
     (void)C2pmsg83;
     return (C2pmsg91 == BC250_PHX_VBIOSSMC_RESULT_OK) ? 1 : 0;
+}
+
+/* Overflow-safe kHz -> MHz ceiling matching Linux khz_to_mhz_ceil (dcn314_smu.c). */
+BC250_PHX_DCN314_INLINE uint32_t
+Bc250PhxDcn314KhzToMhzCeil(uint32_t FreqKhz)
+{
+    if (FreqKhz > (0xFFFFFFFFu - 999u)) {
+        return (FreqKhz / 1000u) + (((FreqKhz % 1000u) != 0u) ? 1u : 0u);
+    }
+    return (FreqKhz + 999u) / 1000u;
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuWaitResponse(const BC250_PHX_SMU_IO *Io, uint32_t *OutResp91)
+{
+    uint32_t step;
+    uint32_t maxSteps;
+    uint32_t resp;
+
+    if (OutResp91 != 0) {
+        *OutResp91 = BC250_PHX_VBIOSSMC_STATUS_BUSY;
+    }
+    if (Io == 0 || OutResp91 == 0 || Io->ReadMp1 == 0) {
+        return BC250_PHX_SMU_TX_ERR_ARGS;
+    }
+    maxSteps = (Io->PollMaxSteps != 0u) ? Io->PollMaxSteps : 2000u;
+    for (step = 0u; step <= maxSteps; step++) {
+        resp = 0u;
+        if (Io->ReadMp1(Io->Ctx, BC250_PHX_MP1_SMN_C2PMSG_91, &resp) != 0) {
+            return BC250_PHX_SMU_TX_ERR_IO;
+        }
+        if (resp != BC250_PHX_VBIOSSMC_STATUS_BUSY) {
+            *OutResp91 = resp;
+            return BC250_PHX_SMU_TX_OK;
+        }
+        if (step < maxSteps && Io->StallUs != 0) {
+            Io->StallUs(Io->Ctx, (Io->PollStepUs != 0u) ? Io->PollStepUs : 10u);
+        }
+    }
+    return BC250_PHX_SMU_TX_ERR_TIMEOUT;
+}
+
+/* Explicit allowlist matching Linux dcn314_smu.c and docs/hardware.md.
+ * Every MP1 VBIOSSMC transaction must pass this gate before any MMIO access. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuMsgAllowed(uint32_t MsgId)
+{
+    switch (MsgId) {
+    case BC250_PHX_VBIOSSMC_MSG_SetDispclkFreq:
+    case BC250_PHX_VBIOSSMC_MSG_SetDppclkFreq:
+    case BC250_PHX_VBIOSSMC_MSG_SetHardMinDcfclkByFreq:
+    case BC250_PHX_VBIOSSMC_MSG_SetDisplayIdleOptimizations:
+    case BC250_PHX_VBIOSSMC_MSG_GetDprefclkFreq:
+    case BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry:
+    case BC250_PHX_VBIOSSMC_MSG_SetDtbClk:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Shared MP1 VBIOSSMC mailbox transaction matching Linux dcn314_smu_send_msg_with_param().
+ * Enforces Bc250PhxDcn314SmuMsgAllowed(MsgId), pre-waits C2PMSG_91, clears C2PMSG_91 to
+ * BUSY (0), writes C2PMSG_83 (param) then C2PMSG_67 (msg_id), waits for C2PMSG_91 != 0,
+ * resets FAILED latch to OK, and checks C2PMSG_91 == RESULT_OK strictly before accepting
+ * C2PMSG_83. Caller must serialize access per adapter at PASSIVE_LEVEL. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuSendMsg(const BC250_PHX_SMU_IO *Io,
+                         uint32_t MsgId,
+                         uint32_t Param,
+                         BC250_PHX_SMU_REPLY *OutReply)
+{
+    BC250_PHX_SMU_REPLY rep;
+    int rc;
+
+    Bc250PhxDcn314ZeroBytes(&rep, sizeof(rep));
+    if (OutReply != 0) {
+        Bc250PhxDcn314ZeroBytes(OutReply, sizeof(*OutReply));
+    }
+    if (Io == 0 || Io->ReadMp1 == 0 || Io->WriteMp1 == 0 || !Bc250PhxDcn314SmuMsgAllowed(MsgId)) {
+        return BC250_PHX_SMU_TX_ERR_ARGS;
+    }
+
+    rc = Bc250PhxDcn314SmuWaitResponse(Io, &rep.PreResp91);
+    if (rc != BC250_PHX_SMU_TX_OK) {
+        if (OutReply != 0) {
+            *OutReply = rep;
+        }
+        return (rc == BC250_PHX_SMU_TX_ERR_TIMEOUT) ? BC250_PHX_SMU_TX_ERR_BUSY : rc;
+    }
+
+    if (Io->WriteMp1(Io->Ctx, BC250_PHX_MP1_SMN_C2PMSG_91, BC250_PHX_VBIOSSMC_STATUS_BUSY) != 0 ||
+        Io->WriteMp1(Io->Ctx, BC250_PHX_MP1_SMN_C2PMSG_83, Param) != 0 ||
+        Io->WriteMp1(Io->Ctx, BC250_PHX_MP1_SMN_C2PMSG_67, MsgId) != 0) {
+        if (OutReply != 0) {
+            *OutReply = rep;
+        }
+        return BC250_PHX_SMU_TX_ERR_IO;
+    }
+
+    rc = Bc250PhxDcn314SmuWaitResponse(Io, &rep.PostResp91);
+    if (rc != BC250_PHX_SMU_TX_OK) {
+        if (OutReply != 0) {
+            *OutReply = rep;
+        }
+        return rc;
+    }
+
+    if (rep.PostResp91 == BC250_PHX_VBIOSSMC_RESULT_FAILED) {
+        /* Clear failed status register latch matching dcn314_smu.c:150. */
+        (void)Io->WriteMp1(Io->Ctx, BC250_PHX_MP1_SMN_C2PMSG_91, BC250_PHX_VBIOSSMC_RESULT_OK);
+        if (OutReply != 0) {
+            *OutReply = rep;
+        }
+        return BC250_PHX_SMU_TX_ERR_REJECTED;
+    }
+
+    if (Io->ReadMp1(Io->Ctx, BC250_PHX_MP1_SMN_C2PMSG_83, &rep.Resp83) != 0) {
+        if (OutReply != 0) {
+            *OutReply = rep;
+        }
+        return BC250_PHX_SMU_TX_ERR_IO;
+    }
+
+    if (OutReply != 0) {
+        *OutReply = rep;
+    }
+    if (!Bc250PhxDcn314EvalSmuResponse(rep.PostResp91, rep.Resp83)) {
+        return BC250_PHX_SMU_TX_ERR_REJECTED;
+    }
+    return BC250_PHX_SMU_TX_OK;
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuSetClockKhz(const BC250_PHX_SMU_IO *Io,
+                             uint32_t MsgId,
+                             uint32_t ReqKhz,
+                             uint32_t *OutActualKhz,
+                             BC250_PHX_SMU_REPLY *OutReply)
+{
+    BC250_PHX_SMU_REPLY rep;
+    uint32_t reqMhz;
+    int rc;
+
+    if (OutActualKhz != 0) {
+        *OutActualKhz = 0u;
+    }
+    reqMhz = Bc250PhxDcn314KhzToMhzCeil(ReqKhz);
+    rc = Bc250PhxDcn314SmuSendMsg(Io, MsgId, reqMhz, &rep);
+    if (OutReply != 0) {
+        *OutReply = rep;
+    }
+    if (rc != BC250_PHX_SMU_TX_OK) {
+        return rc;
+    }
+    if (rep.Resp83 > (0xFFFFFFFFu / 1000u)) {
+        return BC250_PHX_SMU_TX_ERR_REJECTED;
+    }
+    if (OutActualKhz != 0) {
+        *OutActualKhz = rep.Resp83 * 1000u;
+    }
+    return BC250_PHX_SMU_TX_OK;
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuSetDispclkKhz(const BC250_PHX_SMU_IO *Io,
+                               uint32_t ReqDispclkKhz,
+                               uint32_t *OutActualKhz,
+                               BC250_PHX_SMU_REPLY *OutReply)
+{
+    return Bc250PhxDcn314SmuSetClockKhz(Io, BC250_PHX_VBIOSSMC_MSG_SetDispclkFreq,
+                                        ReqDispclkKhz, OutActualKhz, OutReply);
+}
+
+/* Set global DPPCLK frequency with Linux dcn314_clk_mgr.c:286-288 100 MHz
+ * floor. When lowering global DPPCLK while Pipe 0 eDP is active, the caller
+ * must raise DPPCLK0_DTO_PARAM first (dcn314_clk_mgr.c:314-325) so Pipe 0 is
+ * never transiently underclocked. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuSetDppclkKhz(const BC250_PHX_SMU_IO *Io,
+                              uint32_t ReqDppclkKhz,
+                              uint32_t *OutActualKhz,
+                              BC250_PHX_SMU_REPLY *OutReply)
+{
+    if (ReqDppclkKhz < BC250_PHX_DCN314_MIN_DPPCLK_KHZ) {
+        ReqDppclkKhz = BC250_PHX_DCN314_MIN_DPPCLK_KHZ;
+    }
+    return Bc250PhxDcn314SmuSetClockKhz(Io, BC250_PHX_VBIOSSMC_MSG_SetDppclkFreq,
+                                        ReqDppclkKhz, OutActualKhz, OutReply);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuSetHardMinDcfclkKhz(const BC250_PHX_SMU_IO *Io,
+                                     uint32_t ReqDcfclkKhz,
+                                     uint32_t *OutActualKhz,
+                                     BC250_PHX_SMU_REPLY *OutReply)
+{
+    return Bc250PhxDcn314SmuSetClockKhz(Io, BC250_PHX_VBIOSSMC_MSG_SetHardMinDcfclkByFreq,
+                                        ReqDcfclkKhz, OutActualKhz, OutReply);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuSetDisplayIdleOpt(const BC250_PHX_SMU_IO *Io,
+                                   uint32_t IdleInfo,
+                                   BC250_PHX_SMU_REPLY *OutReply)
+{
+    return Bc250PhxDcn314SmuSendMsg(Io, BC250_PHX_VBIOSSMC_MSG_SetDisplayIdleOptimizations,
+                                    IdleInfo, OutReply);
+}
+
+/* Disallow Z-state entry via AllowZstatesEntry (0x15) with param = 0, matching
+ * Linux dcn314_smu_set_zstate_support(DCN_ZSTATE_SUPPORT_DISALLOW). */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuDisallowZstates(const BC250_PHX_SMU_IO *Io,
+                                 BC250_PHX_SMU_REPLY *OutReply)
+{
+    return Bc250PhxDcn314SmuSendMsg(Io, BC250_PHX_VBIOSSMC_MSG_AllowZstatesEntry,
+                                    0u, OutReply);
+}
+
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SmuSetDtbClk(const BC250_PHX_SMU_IO *Io,
+                           int Enable,
+                           BC250_PHX_SMU_REPLY *OutReply)
+{
+    return Bc250PhxDcn314SmuSendMsg(Io, BC250_PHX_VBIOSSMC_MSG_SetDtbClk,
+                                    (Enable != 0) ? 1u : 0u, OutReply);
 }
 
 /* Decode OTG0 timing registers into complete active/total/blank/sync/polarity values.
@@ -2340,18 +3067,17 @@ Bc250PhxDcn314PlanNativeBypass(const BC250_PHX_DCN314_PREFLIGHT_PIPE *Pipe0,
     mpcH = (Dscl0->MpcSize & BC250_PHX_DCN314_MPC_HEIGHT_MASK) >>
            BC250_PHX_DCN314_MPC_HEIGHT_SHIFT;
 
-    needed = 0u;
-    if (vpX != 0u || vpY != 0u || vpW != Otg->HActive || vpH != Otg->VActive ||
-        curPitchPixels < Otg->HActive || autocalActive != 0u) {
-        needed = 1u;
-    } else if (sclMode == BC250_PHX_DCN314_DSCL_MODE_DSCL_BYPASS) {
-        /* Full DSCL hardware bypass on native 1:1 viewport needs no reprogramming. */
-        needed = 0u;
-    } else if (sclMode != BC250_PHX_DCN314_DSCL_MODE_444_BYPASS ||
-               recoutX != 0u || recoutY != 0u ||
-               recoutW != Otg->HActive || recoutH != Otg->VActive ||
-               mpcW != Otg->HActive || mpcH != Otg->VActive) {
-        needed = 1u;
+    {
+        const uint32_t vpMismatch =
+            (vpX != 0u || vpY != 0u || vpW != Otg->HActive || vpH != Otg->VActive ||
+             curPitchPixels < Otg->HActive || autocalActive != 0u) ? 1u : 0u;
+        const uint32_t outMismatch =
+            (sclMode != BC250_PHX_DCN314_DSCL_MODE_DSCL_BYPASS &&
+             (sclMode != BC250_PHX_DCN314_DSCL_MODE_444_BYPASS ||
+              recoutX != 0u || recoutY != 0u ||
+              recoutW != Otg->HActive || recoutH != Otg->VActive ||
+              mpcW != Otg->HActive || mpcH != Otg->VActive)) ? 1u : 0u;
+        needed = (vpMismatch || outMismatch) ? 1u : 0u;
     }
 
     if (needed == 0u) {

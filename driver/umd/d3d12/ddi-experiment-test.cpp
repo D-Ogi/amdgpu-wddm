@@ -261,6 +261,24 @@ int main() {
         assert(admit("private-slab-off", false).kept == "private-slab-off" && admit("private-slab-off", false).dropped.empty());
         assert(admit("private-slab-off", true).kept == "private-slab-off" && admit("private-slab-off", true).dropped.empty());
     }
+    // shadow-primary-off is a SwitchClass::Feature rollback in both flavours; shadow-primary is Lab-only (compiled out of release).
+    {
+        const native12::SwitchRow* off = native12::switch_row(native12::kD3D12Switches, "shadow-primary-off");
+        assert(off && off->cls == native12::SwitchClass::Feature && !off->parameter);
+        assert(admit("shadow-primary-off", false).kept == "shadow-primary-off" && admit("shadow-primary-off", false).dropped.empty());
+        assert(admit("shadow-primary-off", true).kept == "shadow-primary-off" && admit("shadow-primary-off", true).dropped.empty());
+        const native12::SwitchRow* lab = native12::switch_row(native12::kD3D12Switches, "shadow-primary");
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        assert(lab && lab->cls == native12::SwitchClass::Lab && !lab->parameter);
+        assert(admit("shadow-primary", true).kept == "shadow-primary" && admit("shadow-primary", true).dropped.empty());
+        const Admitted rel = admit("shadow-primary", false);
+        assert(rel.kept.empty() && rel.dropped == "shadow-primary" && rel.count.lab == 1u);
+#else
+        assert(lab == nullptr);
+        const Admitted rel = admit("shadow-primary", false);
+        assert(rel.kept.empty() && rel.dropped == "shadow-primary" && rel.count.unknown == 1u);
+#endif
+    }
     // adaptive-replay-off (Fast-Path 1C rollback) is a SwitchClass::Feature switch in both flavours.
     {
         const native12::SwitchRow* off = native12::switch_row(native12::kD3D12Switches, "adaptive-replay-off");
@@ -314,6 +332,30 @@ int main() {
         assert(!std::strstr(row.name, "-force"));
         assert(std::strcmp(row.name, "vrs-emulate-on") != 0);
         assert(std::strcmp(row.name, "feature-level-12-2-force") != 0);
+    }
+
+    // linear-algebra-tier1 is SwitchClass::Lab: dropped in release (always Tier 0), opt-in in lab only when
+    // paired with ABI 1.17 conversion entry points (still Tier 0 by default and on ABI <= 1.16).
+    {
+        const native12::SwitchRow* row = native12::switch_row(native12::kD3D12Switches, "linear-algebra-tier1");
+        assert(row && row->cls == native12::SwitchClass::Lab && !row->parameter);
+        auto allow_la = [](bool la_valid, const char* sw, bool lab_build) {
+            const Admitted a = admit(sw, lab_build);
+            return la_valid && native12::ddi_experiment_listed(a.kept.c_str(), "linear-algebra-tier1");
+        };
+        // 1. Default (no switch, ABI 1.17): Tier 0 in both release and lab.
+        assert(!allow_la(true, "", false));
+        assert(!allow_la(true, "", true));
+        // 2. Release (lab_build=false) + switch + ABI 1.17: dropped as lab-only -> Tier 0.
+        const Admitted rel = admit("linear-algebra-tier1", false);
+        assert(rel.kept.empty() && rel.dropped == "linear-algebra-tier1" && rel.count.lab == 1u);
+        assert(!allow_la(true, "linear-algebra-tier1", false));
+        // 3. Lab (lab_build=true) + switch + ABI 1.17: admitted -> Tier 1.0.
+        const Admitted lab = admit("linear-algebra-tier1", true);
+        assert(lab.kept == "linear-algebra-tier1" && lab.dropped.empty() && lab.count.kept == 1u);
+        assert(allow_la(true, "linear-algebra-tier1", true));
+        // 4. Lab (lab_build=true) + switch + ABI 1.16 (!la_valid): still fails closed -> Tier 0.
+        assert(!allow_la(false, "linear-algebra-tier1", true));
     }
 
     // Without the variable: this image has no profile and the build machine has no machine-wide value.

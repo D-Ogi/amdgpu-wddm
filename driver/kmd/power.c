@@ -88,6 +88,7 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
     NTSTATUS status;
     if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
         Device->SourceVisible=FALSE;
+        Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
         return Device->DisplayBackend==BC250_DISPLAY_BACKEND_NONE ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
     }
     RtlZeroMemory(&post,sizeof(post));
@@ -101,11 +102,13 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
         if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
             PowerHoldFirmwarePipe(Device, status, &post);
             Device->SourceVisible = FALSE;
+            Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
             return STATUS_SUCCESS;
         }
         status = DcnSetVisibility(Device, FALSE);
         if (!NT_SUCCESS(status)) return status;
         Device->SourceVisible = FALSE;
+        Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
         return STATUS_SUCCESS;
     }
     if (ConnectorIsEnabled(Device)) {
@@ -130,6 +133,7 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
             status=DcnSetVisibility(Device,FALSE);
             if (!NT_SUCCESS(status)) return status;
             Device->SourceVisible=FALSE;
+            Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
             return STATUS_SUCCESS;
         }
     }
@@ -138,6 +142,7 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
     if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
         PowerHoldFirmwarePipe(Device, status, &post);
         Device->SourceVisible=FALSE;    // as after every D0: the OS asks for visibility again
+        Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
         return STATUS_SUCCESS;
     }
     if (!NT_SUCCESS(status)) return status;
@@ -152,13 +157,23 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
     status=DcnSetVisibility(Device,FALSE);
     if (!NT_SUCCESS(status)) return status;
     Device->SourceVisible=FALSE;
+    Bc250DisplayClearSourceVisibility(&Device->DisplayLifecycle);
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS PowerResumeClock(BC250_DEVICE* Device)
+{
+    struct bc250_clock_report clock;
+    NTSTATUS status=SmuOwnerStart(&Device->Smu,Device->Mmio);
+    if (!NT_SUCCESS(status)) return status;
+    status=DpmIsPassive(Device)?SmuObserveClock(&Device->Smu,&clock):SmuPrepareClock(&Device->Smu,&clock);
+    if (!NT_SUCCESS(status)) return status;
+    return clock.ready ? status : STATUS_DEVICE_NOT_READY;
 }
 
 NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POWER_ACTION Action)
 {
     BC250_ESCAPE_PSP* report;
-    struct bc250_clock_report clock;
     NTSTATUS status=STATUS_INVALID_DEVICE_STATE;
     LONG phase;
     BOOLEAN unsaved;
@@ -260,11 +275,9 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
         PspPowerLost(Device);
         GartPowerLost(Device);
     }
-    status=SmuOwnerStart(&Device->Smu,Device->Mmio);
+    status=PowerResumeClock(Device);
     if (!NT_SUCCESS(status)) goto Failed;
-    status=DpmIsPassive(Device)?SmuObserveClock(&Device->Smu,&clock):SmuPrepareClock(&Device->Smu,&clock);
-    if (!NT_SUCCESS(status)) goto Failed;
-    if (!clock.ready) {status=STATUS_DEVICE_NOT_READY;goto Failed;}
+    if (verdict==BC250_POWER_WITNESS_LOST) Bc250AuxPathReset(&Device->Modeset.Aux0);
     status=PowerRestoreDisplay(Device);
     if (!NT_SUCCESS(status)) goto Failed;
     status=GartSetPowerRetained(Device,TRUE);

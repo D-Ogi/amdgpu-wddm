@@ -246,126 +246,123 @@ enum BC250_DP_CEC_STATUS Bc250DpCecSetConfig(const BC250_DP_CEC_IO *Io, BC250_DP
     return BC250_DP_CEC_OK;
 }
 
-enum BC250_DP_CEC_STATUS Bc250DpCecTransmit(const BC250_DP_CEC_IO *Io, BC250_DP_CEC_STATE *State,
-    const uint8_t *Msg, uint32_t MsgLen, uint32_t Retries,
-    uint32_t *OutRetries, enum BC250_DP_CEC_TX_STATUS *OutTxStatus)
+static enum BC250_DP_CEC_STATUS CheckedRead(const BC250_DP_CEC_IO *Io, uint32_t Addr,
+    uint8_t *Data, uint32_t Len)
 {
-    uint32_t clampedRetries;
-    uint8_t txInfo = 0u, irqFlags = 0u, txCmd;
-    uint64_t startUs;
-    enum BC250_DP_CEC_STATUS st;
-    enum BC250_DP_CEC_TX_STATUS txSt = BC250_DP_CEC_TX_NONE;
-    const uint8_t txMask = (uint8_t)(DP_CEC_TX_MESSAGE_SENT | DP_CEC_TX_LINE_ERROR |
-        DP_CEC_TX_ADDRESS_NACK_ERROR | DP_CEC_TX_DATA_NACK_ERROR);
+    if (!Io->Current(Io->Context)) return BC250_DP_CEC_CANCELLED;
+    return Io->Read(Io->Context, Addr, Data, Len) == 0 ? BC250_DP_CEC_OK : BC250_DP_CEC_IO_ERROR;
+}
 
-    if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_NONE;
-    if (OutRetries) *OutRetries = 0u;
+static enum BC250_DP_CEC_STATUS CheckedWrite(const BC250_DP_CEC_IO *Io, uint32_t Addr,
+    const uint8_t *Data, uint32_t Len)
+{
+    if (!Io->Current(Io->Context)) return BC250_DP_CEC_CANCELLED;
+    return Io->Write(Io->Context, Addr, Data, Len) == 0 ? BC250_DP_CEC_OK : BC250_DP_CEC_IO_ERROR;
+}
+
+static enum BC250_DP_CEC_STATUS ValidateTransmitRequest(const BC250_DP_CEC_IO *Io,
+    const BC250_DP_CEC_STATE *State, const uint8_t *Msg, uint32_t MsgLen,
+    uint32_t Retries, uint32_t *OutClampedRetries)
+{
+    *OutClampedRetries = 0u;
     if (!IoValid(Io) || !Io->NowUs || !Io->DelayUs || !State || !Msg ||
         MsgLen == 0u || MsgLen > BC250_DP_CEC_MAX_MSG_BYTES) {
         return BC250_DP_CEC_ARGUMENT;
     }
-    clampedRetries = Retries > BC250_DP_CEC_MAX_RETRIES ? BC250_DP_CEC_MAX_RETRIES : Retries;
-    if (OutRetries) *OutRetries = clampedRetries;
-
+    *OutClampedRetries = Retries > BC250_DP_CEC_MAX_RETRIES ? BC250_DP_CEC_MAX_RETRIES : Retries;
     if (!State->Connected || !State->Supported || State->Suspended) return BC250_DP_CEC_UNSUPPORTED;
     if (!State->Enabled) return BC250_DP_CEC_NOT_ENABLED;
-    if (!Io->Current(Io->Context)) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_ABORTED;
-        return BC250_DP_CEC_CANCELLED;
-    }
+    return BC250_DP_CEC_OK;
+}
 
-    // Refuse if a previous TX is still marked active in hardware.
-    if (Io->Read(Io->Context, DP_CEC_TX_MESSAGE_INFO, &txInfo, 1u) != 0) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_IO_ERROR;
-        return BC250_DP_CEC_IO_ERROR;
-    }
-    if (txInfo & DP_CEC_TX_MESSAGE_SEND) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_BUSY;
-        return BC250_DP_CEC_BUSY;
-    }
+static uint8_t EncodeTxCommand(uint32_t MsgLen, uint32_t ClampedRetries)
+{
+    return (uint8_t)((((MsgLen - 1u) << DP_CEC_TX_MESSAGE_LEN_SHIFT) & DP_CEC_TX_MESSAGE_LEN_MASK) |
+                     ((ClampedRetries << DP_CEC_TX_RETRY_COUNT_SHIFT) & DP_CEC_TX_RETRY_COUNT_MASK) |
+                     DP_CEC_TX_MESSAGE_SEND);
+}
 
-    // Drain any pre-existing RX/TX IRQ flags before arming TX so we never confuse an old TX bit.
-    if (!Io->Current(Io->Context)) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_ABORTED;
-        return BC250_DP_CEC_CANCELLED;
-    }
-    if (Io->Read(Io->Context, DP_CEC_TUNNELING_IRQ_FLAGS, &irqFlags, 1u) != 0) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_IO_ERROR;
-        return BC250_DP_CEC_IO_ERROR;
-    }
-    if (irqFlags != 0u) {
-        st = HarvestRxLocked(Io, State, irqFlags);
-        if (st != BC250_DP_CEC_OK) {
-            if (OutTxStatus) *OutTxStatus = (st == BC250_DP_CEC_CANCELLED) ?
-                BC250_DP_CEC_TX_ABORTED : BC250_DP_CEC_TX_IO_ERROR;
-            return st;
-        }
-        st = WriteIrqClear(Io, irqFlags, 1);
-        if (st != BC250_DP_CEC_OK) {
-            if (OutTxStatus) *OutTxStatus = (st == BC250_DP_CEC_CANCELLED) ?
-                BC250_DP_CEC_TX_ABORTED : BC250_DP_CEC_TX_IO_ERROR;
-            return st;
-        }
-    }
+static enum BC250_DP_CEC_TX_STATUS TxStatusForError(enum BC250_DP_CEC_STATUS Status)
+{
+    if (Status == BC250_DP_CEC_CANCELLED) return BC250_DP_CEC_TX_ABORTED;
+    if (Status == BC250_DP_CEC_BUSY) return BC250_DP_CEC_TX_BUSY;
+    if (Status == BC250_DP_CEC_IO_ERROR) return BC250_DP_CEC_TX_IO_ERROR;
+    return BC250_DP_CEC_TX_NONE;
+}
 
+static enum BC250_DP_CEC_STATUS DrainPendingIrq(const BC250_DP_CEC_IO *Io,
+    BC250_DP_CEC_STATE *State, uint8_t *OutIrqFlags)
+{
+    uint8_t irqFlags = 0u;
+    enum BC250_DP_CEC_STATUS st = CheckedRead(Io, DP_CEC_TUNNELING_IRQ_FLAGS, &irqFlags, 1u);
+    *OutIrqFlags = irqFlags;
+    if (st != BC250_DP_CEC_OK || irqFlags == 0u) return st;
+    st = HarvestRxLocked(Io, State, irqFlags);
+    if (st != BC250_DP_CEC_OK) return st;
+    return WriteIrqClear(Io, irqFlags, 1);
+}
+
+static enum BC250_DP_CEC_STATUS ArmTransmit(const BC250_DP_CEC_IO *Io, const uint8_t *Msg,
+    uint32_t MsgLen, uint32_t ClampedRetries)
+{
     // Write TX payload (0x3020) BEFORE writing TX command (0x3003).
-    if (!Io->Current(Io->Context)) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_ABORTED;
-        return BC250_DP_CEC_CANCELLED;
-    }
-    if (Io->Write(Io->Context, DP_CEC_TX_MESSAGE_BUFFER, Msg, MsgLen) != 0) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_IO_ERROR;
-        return BC250_DP_CEC_IO_ERROR;
-    }
-    txCmd = (uint8_t)((((MsgLen - 1u) << DP_CEC_TX_MESSAGE_LEN_SHIFT) & DP_CEC_TX_MESSAGE_LEN_MASK) |
-                      ((clampedRetries << DP_CEC_TX_RETRY_COUNT_SHIFT) & DP_CEC_TX_RETRY_COUNT_MASK) |
-                      DP_CEC_TX_MESSAGE_SEND);
-    if (!Io->Current(Io->Context)) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_ABORTED;
-        return BC250_DP_CEC_CANCELLED;
-    }
-    if (Io->Write(Io->Context, DP_CEC_TX_MESSAGE_INFO, &txCmd, 1u) != 0) {
-        if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_IO_ERROR;
-        return BC250_DP_CEC_IO_ERROR;
-    }
+    uint8_t txCmd = EncodeTxCommand(MsgLen, ClampedRetries);
+    enum BC250_DP_CEC_STATUS st = CheckedWrite(Io, DP_CEC_TX_MESSAGE_BUFFER, Msg, MsgLen);
+    if (st != BC250_DP_CEC_OK) return st;
+    return CheckedWrite(Io, DP_CEC_TX_MESSAGE_INFO, &txCmd, 1u);
+}
 
-    startUs = Io->NowUs(Io->Context);
+static enum BC250_DP_CEC_STATUS PollTransmitResult(const BC250_DP_CEC_IO *Io,
+    BC250_DP_CEC_STATE *State, enum BC250_DP_CEC_TX_STATUS *OutTxStatus)
+{
+    const uint8_t txMask = (uint8_t)(DP_CEC_TX_MESSAGE_SENT | DP_CEC_TX_LINE_ERROR |
+        DP_CEC_TX_ADDRESS_NACK_ERROR | DP_CEC_TX_DATA_NACK_ERROR);
+    uint64_t startUs = Io->NowUs(Io->Context);
+
     for (;;) {
-        if (!Io->Current(Io->Context)) {
-            if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_ABORTED;
-            return BC250_DP_CEC_CANCELLED;
-        }
-        irqFlags = 0u;
-        if (Io->Read(Io->Context, DP_CEC_TUNNELING_IRQ_FLAGS, &irqFlags, 1u) != 0) {
-            if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_IO_ERROR;
-            return BC250_DP_CEC_IO_ERROR;
-        }
-        if (irqFlags != 0u) {
-            st = HarvestRxLocked(Io, State, irqFlags);
-            if (st != BC250_DP_CEC_OK) {
-                if (OutTxStatus) *OutTxStatus = (st == BC250_DP_CEC_CANCELLED) ?
-                    BC250_DP_CEC_TX_ABORTED : BC250_DP_CEC_TX_IO_ERROR;
-                return st;
-            }
-            st = WriteIrqClear(Io, irqFlags, 1);
-            if (st != BC250_DP_CEC_OK) {
-                if (OutTxStatus) *OutTxStatus = (st == BC250_DP_CEC_CANCELLED) ?
-                    BC250_DP_CEC_TX_ABORTED : BC250_DP_CEC_TX_IO_ERROR;
-                return st;
-            }
-            if (irqFlags & txMask) {
-                txSt = DecodeTxFlags(irqFlags);
-                State->TxCount++;
-                if (OutTxStatus) *OutTxStatus = txSt;
-                return BC250_DP_CEC_OK;
-            }
+        uint8_t irqFlags = 0u;
+        enum BC250_DP_CEC_STATUS st = DrainPendingIrq(Io, State, &irqFlags);
+        if (st != BC250_DP_CEC_OK) return st;
+        if ((irqFlags & txMask) != 0u) {
+            State->TxCount++;
+            *OutTxStatus = DecodeTxFlags(irqFlags);
+            return BC250_DP_CEC_OK;
         }
         if ((Io->NowUs(Io->Context) - startUs) >= BC250_DP_CEC_TX_TIMEOUT_US) {
-            if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_TIMEOUT;
+            *OutTxStatus = BC250_DP_CEC_TX_TIMEOUT;
             return BC250_DP_CEC_OK;
         }
         Io->DelayUs(Io->Context, BC250_DP_CEC_TX_STEP_US);
     }
+}
+
+enum BC250_DP_CEC_STATUS Bc250DpCecTransmit(const BC250_DP_CEC_IO *Io, BC250_DP_CEC_STATE *State,
+    const uint8_t *Msg, uint32_t MsgLen, uint32_t Retries,
+    uint32_t *OutRetries, enum BC250_DP_CEC_TX_STATUS *OutTxStatus)
+{
+    uint32_t clampedRetries = 0u;
+    uint8_t txInfo = 0u, staleIrqFlags = 0u;
+    enum BC250_DP_CEC_STATUS st;
+    enum BC250_DP_CEC_TX_STATUS txSt = BC250_DP_CEC_TX_NONE;
+
+    if (OutTxStatus) *OutTxStatus = BC250_DP_CEC_TX_NONE;
+    if (OutRetries) *OutRetries = 0u;
+
+    st = ValidateTransmitRequest(Io, State, Msg, MsgLen, Retries, &clampedRetries);
+    if (OutRetries) *OutRetries = clampedRetries;
+    if (st != BC250_DP_CEC_OK) return st;
+
+    // Refuse if a previous TX is still marked active in hardware.
+    st = CheckedRead(Io, DP_CEC_TX_MESSAGE_INFO, &txInfo, 1u);
+    if (st == BC250_DP_CEC_OK && (txInfo & DP_CEC_TX_MESSAGE_SEND) != 0u) st = BC250_DP_CEC_BUSY;
+
+    // Drain any pre-existing RX/TX IRQ flags before arming TX so we never confuse an old TX bit.
+    if (st == BC250_DP_CEC_OK) st = DrainPendingIrq(Io, State, &staleIrqFlags);
+    if (st == BC250_DP_CEC_OK) st = ArmTransmit(Io, Msg, MsgLen, clampedRetries);
+    if (st == BC250_DP_CEC_OK) st = PollTransmitResult(Io, State, &txSt);
+
+    if (OutTxStatus) *OutTxStatus = (st == BC250_DP_CEC_OK) ? txSt : TxStatusForError(st);
+    return st;
 }
 
 enum BC250_DP_CEC_STATUS Bc250DpCecHandleIrq(const BC250_DP_CEC_IO *Io, BC250_DP_CEC_STATE *State,

@@ -4,7 +4,8 @@ param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-P
       # BD-188 negative controls of the bounded wait of the way down (tools/quality/quick.ps1): each must fail the test.
       [switch]$DrainNone,      # no wait: the first busy answer refuses, as before the fix
       [switch]$DrainWatchdog,  # a watchdog fault is waited for too
-      [switch]$DrainStepCount) # the bound counts delays, not elapsed time
+      [switch]$DrainStepCount, # the bound counts delays, not elapsed time
+      [switch]$RetireSource0Only) # negative control: scan source 0 only in WddmPrimaryRetireOwed
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 if(-not $Source){$Source="$repo\driver\kmd\wddm.c"}
@@ -19,13 +20,14 @@ function Set-Mutant([string]$Text,[string]$Old,[string]$New) {
     if(-not $Text.Contains($Old)){throw "Mutant anchor not found: $Old"}
     return $Text.Replace($Old,$New)
 }
-if($DrainNone -or $DrainWatchdog -or $DrainStepCount){
+if($DrainNone -or $DrainWatchdog -or $DrainStepCount -or $RetireSource0Only){
     $Out="$Out-mutant"                       # never over the files of the real test
     New-Item -ItemType Directory -Force $Out | Out-Null
     $text=[IO.File]::ReadAllText($Source)
     if($DrainNone){$text=Set-Mutant $text 'waited>=BC250_WDDM_SUSPEND_DRAIN_MS)' '1)'}
     if($DrainWatchdog){$text=Set-Mutant $text '!Bc250PowerDrainWorthWaiting(busy) ||' '!(busy!=0) ||'}
     if($DrainStepCount){$text=Set-Mutant $text 'waited>=BC250_WDDM_SUSPEND_DRAIN_MS)' 'rounds>=BC250_WDDM_SUSPEND_DRAIN_MS)'}
+    if($RetireSource0Only){$text=Set-Mutant $text 'if (Wddm->Source[s].RetireOwed) return TRUE;' 'if (s == 0u && Wddm->Source[0].RetireOwed) return TRUE;'}
     $Source="$Out\wddm-mutant.c"
     [IO.File]::WriteAllText($Source,$text)
 }

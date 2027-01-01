@@ -33,8 +33,10 @@
 // or a read-back that differs anywhere runs the stop sequence at once: the stream off, then AUDIO_ENABLED 0. No
 // OTG, HUBP or link register is written here.
 //
-// Entry points: DpAudioStart from Bc250StartDevice after DisplayPrepareInheritedTiming,
-// the seamless-boot point at which Linux adds audio to a stream it did not train (link_dpms.c:2520-2527);
+// Entry points: DpAudioStart from HdmiLinkStartAudio at the start of the device, after DisplayPrepareInheritedTiming
+// (matching Linux link_dpms.c link_set_dpms_on, apply_seamless_boot_optimization branch for DP external displays),
+// from CommitLink (ConnectorLinkCommitResult) after each mode set, and from pnp.c on the D0 path when no connector
+// work is pending; DpAudioAwaitsModeSet tells that commit when only a mode set can help;
 // DpAudioStop from Bc250StopDevice before WddmStop and DcnStop, and on the way to D3, so the next owner (Basic
 // Display, the next start) inherits the stream off and AUDIO_ENABLED 0; DpAudioResume on the way back to D0;
 // DpAudioPathPower from CommitVidPn's path power transitions, so that a monitor powered off is an unplugged sink
@@ -263,6 +265,7 @@ static BOOLEAN BeginStartLocked(BC250_DPAUDIO* audio,BOOLEAN Resume,ULONG enable
                                 ULONG endpointSwitch,ULONG streamSwitch,ULONG containerSwitch)
 {
     if(audio->Written || audio->StreamWritten)return FALSE;
+    audio->ModeSetPending=FALSE;
     if (Resume) audio->Resumes++; else audio->Starts++;
     audio->SwitchEnable=enable;audio->SwitchEndpoint=endpointSwitch;
     audio->SwitchStream=streamSwitch;audio->SwitchContainerId=containerSwitch;
@@ -499,6 +502,26 @@ BOOLEAN DpAudioQuiesced(_Inout_ BC250_DEVICE* Device)
     return quiesced;
 }
 
+void DpAudioSetModeSetPending(_Inout_ BC250_DEVICE* Device, BOOLEAN Pending)
+{
+    BC250_DPAUDIO* audio=&Device->DpAudio;
+    KIRQL irql;
+    KeAcquireSpinLock(&audio->Lock,&irql);
+    audio->ModeSetPending=Pending && !audio->Written && !audio->StreamWritten;
+    KeReleaseSpinLock(&audio->Lock,irql);
+}
+
+BOOLEAN DpAudioAwaitsModeSet(_Inout_ BC250_DEVICE* Device, _In_ const BC250_EDID_INFO* Monitor)
+{
+    BC250_DPAUDIO* audio=&Device->DpAudio;
+    BC250_DPAUDIO_SINK sink;
+    BOOLEAN untried;KIRQL irql;
+    KeAcquireSpinLock(&audio->Lock,&irql);
+    untried=audio->ModeSetPending;
+    KeReleaseSpinLock(&audio->Lock,irql);
+    return untried && Bc250HdmiAudioSinkFromEdid(Monitor,&sink)!=0;
+}
+
 void DpAudioStop(_Inout_ BC250_DEVICE* Device)
 {
     BC250_DPAUDIO* audio = &Device->DpAudio;
@@ -578,17 +601,30 @@ void DpAudioPathPower(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
 // read first, written only when it differs, and bracketed by a presence cycle so that the HD Audio class driver
 // reads the ELD again (dpaudio_seq.c Bc250DpAudioPortIdRefresh says why). A refusal or a failure never touches
 // the endpoint's audio: the stream and AUDIO_ENABLED stay as the start left them.
-void DpAudioContainerId(_Inout_ BC250_DEVICE* Device, ULONGLONG PortId, USHORT Manufacturer, USHORT Product)
+static BOOLEAN DpAudioContainerAdmitSlot(int Slot)
+{
+    return Slot == 0;
+}
+
+void DpAudioContainerId(_Inout_ BC250_DEVICE* Device, ULONGLONG PortId, USHORT Manufacturer, USHORT Product,
+                        ULONG ChildUid)
 {
     BC250_DPAUDIO* audio = &Device->DpAudio;
     BC250_DPAUDIO_PORTID refresh;
     BC250_AZ_IO io;
-    ULONG containerSwitch = GuardReadSetting(DPAUDIO_SETTING_CONTAINER, 1);
+    const int slot = Bc250DisplayChildIndex(Device->DisplayBackend, Device->DcnCaps, ChildUid);
+    ULONG containerSwitch;
     ULONG endpoint, calls;
     BOOLEAN ran = FALSE, enabled;
     long status = 0;
     KIRQL irql;
 
+    if (!DpAudioContainerAdmitSlot(slot)) {
+        GuardLog("dpaudio: container id ignored for child 0x%lX (slot %d): audio binds child 0 only",
+                 ChildUid, slot);
+        return;
+    }
+    containerSwitch = GuardReadSetting(DPAUDIO_SETTING_CONTAINER, 1);
     RtlZeroMemory(&refresh, sizeof(refresh));
     IoOpen(Device, &io);
     KeAcquireSpinLock(&audio->Lock, &irql);

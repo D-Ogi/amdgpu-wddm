@@ -25,6 +25,7 @@
 #include "driver/kmd/gdi_admission.h"
 #include "driver/contract/bc250_shared_surface.h"
 #include "driver/contract/bc250_umd_submit.h"
+#include "driver/contract/bc250_shared_resource_alloc.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -577,9 +578,68 @@ void sweep_shared_create_rule(const std::vector<Shape> &all) {
     pair(mips).fail(1, 1, "outside the envelope (linear_surface_shape): the create takes P7, no opener reads it");
     sweep_cross_adapter(all);
 }
+// Model a future composed-window pair only. No shell creates this form yet.
+// The same 240-byte fixture must decode on both architectures. Simulate independent
+// creator and opener descriptions. A wire match does not prove the GPU layout.
+bool optimal_pairs() {
+    for (unsigned api : {BC250_SR_CREATOR_D3D11, BC250_SR_CREATOR_D3D12}) {
+        BC250_SHARED_RESOURCE a{};
+        a.Magic = BC250_SHARED_RESOURCE_MAGIC;
+        a.Version = BC250_SHARED_RESOURCE_OPTIMAL;
+        a.Bytes = BC250_SHARED_RESOURCE_BYTES;
+        a.Dimension = BC250_SHARED_RESOURCE_TEXTURE2D;
+        a.CreatorApi = api;
+        a.Width = a.ExtentWidth = 1280;
+        a.Height = a.ExtentHeight = 720;
+        a.MipLevels = a.ArraySize = a.SampleCount = a.VkMipLevels = a.VkArrayLayers = a.VkSamples = a.ExtentDepth = 1;
+        a.Format = 87;
+        a.VkFormat = 44;
+        a.BindFlags = BC250_SR_BIND_RENDER_TARGET | BC250_SR_BIND_SHADER_RESOURCE;
+        a.ImageType = BC250_SR_VK_IMAGE_TYPE_2D;
+        a.Tiling = BC250_SR_VK_TILING_OPTIMAL;
+        a.CreateUsage = 0x17;
+        a.MemorySize = 4194304;
+        a.MemoryAlignment = 65536;
+        a.MemoryTypeBits = 1;
+        const BC250_SR_OPTIMAL_LAYOUT layout{
+            1280, 768, 1, 27, 11, 128, 128, 1, 3932160, 3932160, 0, 0, 0, 1, 0, 0, 0, 0, a.MemoryAlignment, 0, 0};
+        a.LayoutHash = Bc250SharedOptimalLayoutHash(&layout);
+        a.DeviceUuid[0] = 1;
+        a.DriverUuid[15] = 7; // Synthetic layout build, independent of pointer width.
+        unsigned char wire[BC250_SHARED_RESOURCE_BYTES + 1]{};
+        std::memcpy(wire + 1, &a, sizeof a);
+        BC250_SHARED_RESOURCE received{};
+        if (Bc250SharedResourceWhyOk(Bc250SharedResourceDecodeWhy(wire + 1, sizeof a, &received)) ||
+            received.Magic || !Bc250SharedResourceWhyOk(
+                Bc250SharedResourceDecodeVersionWhy(wire + 1, sizeof a, &received, 1))) return false;
+        bc250_umd_alloc_private allocation{};
+        unsigned long long bytes = 0;
+        if (!Bc250SharedResourceAllocInit(&allocation, &a) ||
+            !Bc250SharedResourceWhyOk(Bc250SharedResourceAllocWhy(&allocation, sizeof allocation, &received, &bytes)))
+            return false;
+        auto mine = a;
+        mine.CreatorApi = BC250_SR_CREATOR_D3D11;
+        auto match = [&]() { return Bc250SharedResourceWhyOk(Bc250SharedResourceMatchWhy(&received, &mine, bytes)); };
+        if (!match()) return false;
+        mine.DriverUuid[15]++;
+        if (match()) return false;
+        mine = a;
+        mine.DeviceUuid[0]++;
+        if (match()) return false;
+        mine = a;
+        mine.Version = BC250_SHARED_RESOURCE_VERSION;
+        mine.Tiling = BC250_SR_VK_TILING_LINEAR;
+        if (match()) return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
+    if (!optimal_pairs()) {
+        std::fprintf(stderr, "S26R OPTIMAL record pair failed\n");
+        return 1;
+    }
     static_assert(sizeof(BC250_WDDM_ALLOCATION_PRIVATE) == 32 && sizeof(BC250_GDI_PRIVATE) == 48 &&
                   sizeof(BC250_SURFACE_RESOURCE_PRIVATE) == 64 && sizeof(BC250_WDDM_NV12_PRIVATE) == 64,
                   "wire sizes");

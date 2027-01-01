@@ -27,7 +27,7 @@ def function(sig):
 def mutate(text,old,new):
  if text.count(old)!=1:raise SystemExit('Mutation anchor missing or ambiguous: '+old)
  return text.replace(old,new)
-body='\n'.join(function(sig) for sig in ['static void PowerWitnessArm(', 'static ULONG PowerWitnessTake(', 'static BOOLEAN PowerDownStepFailed(', 'static void PowerHoldFirmwarePipe(', 'static NTSTATUS PowerRestoreDisplay(', 'NTSTATUS GpuSetPowerRetained(', 'void PowerFailedThermal(', 'NTSTATUS PowerAdapterDown('])
+body='\n'.join(function(sig) for sig in ['static void PowerWitnessArm(', 'static ULONG PowerWitnessTake(', 'static BOOLEAN PowerDownStepFailed(', 'static void PowerHoldFirmwarePipe(', 'static NTSTATUS PowerRestoreDisplay(', 'static NTSTATUS PowerResumeClock(', 'NTSTATUS GpuSetPowerRetained(', 'void PowerFailedThermal(', 'NTSTATUS PowerAdapterDown('])
 if a.forced_d1:
  body=mutate(body,'BOOLEAN lossExpected=Bc250PowerLossExpected((unsigned)State,(unsigned)Action) ? TRUE : FALSE;','BOOLEAN lossExpected=TRUE;')
 if a.witness_ignored:

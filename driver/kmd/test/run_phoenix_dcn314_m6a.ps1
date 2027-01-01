@@ -50,28 +50,89 @@ $clang = Join-Path $llvmDir.FullName 'bin\clang-cl.exe'
 if (-not (Test-Path $clang)) { throw "clang-cl.exe not found at $clang" }
 
 # Compile the production register transactions with an in-memory register file.
+# Verify TDR display-state preservation and writer-barrier wiring in phoenix_kmd.c and wddm.c.
+$phxKmdText = (Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_kmd.c')).Replace("`r`n", "`n")
+$wddmText = (Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\wddm.c')).Replace("`r`n", "`n")
+$phxResetAt = $phxKmdText.IndexOf('BOOLEAN PhoenixWddmResetFromTimeout(')
+if ($phxResetAt -lt 0) { throw 'PhoenixWddmResetFromTimeout missing from phoenix_kmd.c' }
+$phxResetBody = $phxKmdText.Substring($phxResetAt, $phxKmdText.IndexOf("`n}`n", $phxResetAt) - $phxResetAt)
+$confirmAt = $phxResetBody.IndexOf('if (confirmRc == NAGI_PHX_OK) {')
+$preserveAt = $phxResetBody.IndexOf('WddmTdrPreserveDisplayState(Device);')
+$phxRetTrueAt = $phxResetBody.IndexOf('return TRUE;', $confirmAt)
+if ($confirmAt -lt 0 -or $preserveAt -lt $confirmAt -or $phxRetTrueAt -lt $preserveAt) {
+    throw 'phoenix_kmd.c PhoenixWddmResetFromTimeout must call WddmTdrPreserveDisplayState(Device) on confirmRc == NAGI_PHX_OK before returning TRUE'
+}
+$wddmResetAt = $wddmText.IndexOf('static NTSTATUS Bc250WddmResetFromTimeout(')
+$wddmResetBody = $wddmText.Substring($wddmResetAt, $wddmText.IndexOf("`n}`n", $wddmResetAt) - $wddmResetAt)
+$enterAt = $wddmResetBody.IndexOf('WddmTdrWriterBarrierEnter(device,')
+$phxCallAt = $wddmResetBody.IndexOf('PhoenixWddmResetFromTimeout(device)')
+$relFailAt = $wddmResetBody.IndexOf('WddmTdrWriterBarrierRelease(device)')
+if ($enterAt -lt 0 -or $phxCallAt -lt $enterAt -or $relFailAt -lt $phxCallAt) {
+    throw 'wddm.c Bc250WddmResetFromTimeout must enter TDR writer barrier before reset and release it on failure exit'
+}
+$wddmFinishAt = $wddmText.IndexOf('static void WddmAdapterResetFinish(')
+$wddmFinishBody = $wddmText.Substring($wddmFinishAt, $wddmText.IndexOf("`n}`n", $wddmFinishAt) - $wddmFinishAt)
+if ($wddmFinishBody.IndexOf('WddmTdrPreserveDisplayState(Device);') -lt 0) {
+    throw 'wddm.c WddmAdapterResetFinish must call WddmTdrPreserveDisplayState(Device)'
+}
+$wddmRestartAt = $wddmText.IndexOf('static NTSTATUS Bc250WddmRestartFromTimeout(')
+$wddmRestartBody = $wddmText.Substring($wddmRestartAt, $wddmText.IndexOf("`n}`n", $wddmRestartAt) - $wddmRestartAt)
+if ($wddmRestartBody.IndexOf('WddmTdrWriterBarrierRelease(device);') -lt 0) {
+    throw 'wddm.c Bc250WddmRestartFromTimeout must release TDR writer barrier on Phoenix recovery'
+}
+$wddmAdpRestartAt = $wddmText.IndexOf('static void WddmAdapterRestart(')
+$wddmAdpRestartBody = $wddmText.Substring($wddmAdpRestartAt, $wddmText.IndexOf("`n}`n", $wddmAdpRestartAt) - $wddmAdpRestartAt)
+if ($wddmAdpRestartBody.IndexOf('WddmTdrWriterBarrierRelease(Device);') -lt 0) {
+    throw 'wddm.c WddmAdapterRestart must release TDR writer barrier after adapter restart'
+}
 # Select complete definitions only. Fail if a name is missing or ambiguous.
 $dcnText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314.c')
 $dcnHeader = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314.h')
 $refresh = [regex]::Matches($dcnHeader, '(?ms)^#define PHOENIX_DCN314_MAX_REFRESH_MODES [0-9]+u\s+typedef struct _PHOENIX_DCN314_REFRESH_MODE \{.*?^\} PHOENIX_DCN314_REFRESH_MODE;')
 if ($refresh.Count -ne 1) { throw 'Expected the refresh mode definition and limit' }
 [IO.File]::WriteAllText((Join-Path $Out 'phoenix_dcn314_refresh_actual.inc'), $refresh[0].Value + [Environment]::NewLine)
-$pwmTypes = foreach ($name in 'PHX_DCN_PWM_PROFILE', 'PHX_DCN_PWM_WAKE', 'PHX_DCN_PWM_SOURCE') {
+$pwmTypes = foreach ($name in 'PHX_DCN_PWM_PROFILE', 'PHX_DCN_PWM_WAKE', 'PHX_DCN_PWM_SOURCE', 'PHX_EXT_D0_RETRY_STEP') {
     $defs = [regex]::Matches($dcnHeader, "(?ms)^typedef enum _$name \{.*?^\} $name;")
     if ($defs.Count -ne 1) { throw "Expected one definition of $name" }
     $defs[0].Value
 }
 [IO.File]::WriteAllLines((Join-Path $Out 'phoenix_dcn314_pwm_actual.inc'), [string[]]$pwmTypes)
+$dualHeader = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314_dual.h')
+$extStateDef = [regex]::Matches($dualHeader, '(?ms)^typedef enum _PHX_EXT_STATE \{.*?^\} PHX_EXT_STATE;')
+if ($extStateDef.Count -ne 1) { throw 'Expected one definition of PHX_EXT_STATE' }
+[IO.File]::WriteAllText((Join-Path $Out 'phoenix_dcn314_ext_state_actual.inc'), $extStateDef[0].Value + [Environment]::NewLine)
+$dualKmdText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314_dual_kmd.c')
+$dmubSvcText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\phoenix\svc\nagi_phx_svc_dmub.c')
+$probeActual = @(
+    foreach ($def in [regex]::Matches($dualKmdText, '(?m)^#define (?:PHX_DMUB_CW4_OFFSET_MASK|PHX_PROBE_\w+)\b[^\r\n\\]*(?:\\\r?\n[^\r\n\\]*)*')) {
+        $def.Value
+    }
+    $mcFn = [regex]::Matches($dmubSvcText, '(?ms)^uint64_t nagi_phx_dmub_inbox1_mc_addr\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($mcFn.Count -ne 1) { throw 'Expected one definition of nagi_phx_dmub_inbox1_mc_addr' }
+    $mcFn[0].Value
+    $computeMc = [regex]::Matches($dualKmdText, '(?ms)^static BOOLEAN\r?\nPhxDmubComputeInbox1Mc\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($computeMc.Count -ne 1) { throw 'Expected one definition of PhxDmubComputeInbox1Mc' }
+    $computeMc[0].Value
+    $probeRead = [regex]::Matches($dualKmdText, '(?ms)^static void\r?\nPhxProbeReadOne\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($probeRead.Count -eq 1) { $probeRead[0].Value }
+    $noCable = [regex]::Matches($dualKmdText, '(?ms)^void\r?\nPhoenixDcn314LogNoCableProbe\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($noCable.Count -ne 1) { throw 'Expected one definition of PhoenixDcn314LogNoCableProbe' }
+    $noCable[0].Value
+)
+[IO.File]::WriteAllLines((Join-Path $Out 'phoenix_dcn314_probe_actual.inc'), [string[]]$probeActual)
 $actual = @(
     foreach ($limit in 'LOCK_STALL_MAX_US', 'PASSIVE_LOCK_MAX_US', 'DSCL_PWR_POLL_MAX_US',
-                       'BL_LOCK_POLL_MAX_US', 'DPG_POLL_MAX_US', 'RESTORE_POLL_MAX_US', 'OTG_SAFE_WAIT_MAX_US', 'POLL_STEP_US') {
+                       'BL_LOCK_POLL_MAX_US', 'DPG_POLL_MAX_US', 'RESTORE_POLL_MAX_US', 'D0_RETRY_MAX',
+                       'OTG_SAFE_WAIT_MAX_US', 'POLL_STEP_US', 'SMU_STEP_US', 'SMU_FAST_POLLS',
+                       'SMU_POLL_MAX_STEPS') {
         $name = "PHX_DCN_$limit"
         $defs = [regex]::Matches($dcnText, "(?m)^#define $name\b[^\r\n]*")
         if ($defs.Count -ne 1) { throw "Expected one definition of $name" }
         $defs[0].Value
     }
-    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG', 'PHX_DCN_OTG_VTIMING_CTX',
-                      'PHX_DCN_PWM_SCALE', 'PHX_DCN_PWM_WRITE', 'PHX_DCN_VSYNC_CHANGE') {
+    foreach ($name in 'PHX_DCN_HOTSWAP_SNAPSHOT', 'PHX_DCN_INITIAL_OTG', 'PHX_DCN_OTG_VTIMING_REGS', 'PHX_DCN_OTG_VTIMING_CTX',
+                      'PHX_DCN_PWM_SCALE', 'PHX_DCN_PWM_WRITE', 'PHX_DCN_VSYNC_CHANGE',
+                      'PHX_DCN_SMU_CTX') {
         $snap = [regex]::Matches($dcnText, "(?ms)^typedef struct _$name \{.*?^\} $name;")
         if ($snap.Count -ne 1) { throw "Expected one definition of $name" }
         $snap[0].Value
@@ -84,7 +145,10 @@ $actual = @(
                       'PanelPwmScale', 'ActivePwmDuty', 'LogicalBrightness', 'SelectPanelBrightness',
                       'ReadPanelPwm', 'CheckPanelOn',
                       'PreparePwmWrite', 'CheckInheritedPwm', 'CommitPwmLevel',
-                      'ApplyBacklight', 'SetBacklightLevelHw', 'WakeVisiblePanel', 'MonitorBacklight', 'ProgramDpg', 'SetVisibilityCore',
+                      'ApplyBacklight', 'SetBacklightLevelHw', 'WakeVisiblePanelStatus', 'WakeVisiblePanel',
+                      'MonitorBacklightStatus', 'MonitorBacklight', 'BeginGenericMonitorD0',
+                      'ProgramDpg', 'SetVisibilityCore',
+                      'SetMonitorBlankStatus', 'FinishVisibleMonitorWake',
                       'RestorePwmRegs', 'RestoreGopBacklight', 'ReportPwmError',
                       'ReadFlipControl', 'CheckDisplayReg', 'CheckOtgMasterIdle', 'WaitOtgMaster',
                       'ReadOtgGlobals', 'WriteOtgLockWord', 'RestoreOtgGlobals', 'RestoreOtgLockControls', 'AbortOtgStart',
@@ -102,13 +166,23 @@ $actual = @(
                       'SetBrightnessLocked', 'BrightnessSet', 'SamplePanelLevel',
                       'BrightnessGet', 'BrightnessGetCaps',
                       'BrightnessSetState', 'BrightnessSetOptimization', 'BrightnessGetReduction',
-                      'SaveMonitorVsync', 'VsyncEnableSynchronized', 'DisableVsyncDirect', 'ChangeVsync',
+                      'Otg0Active', 'Target0CloneRunning', 'SourceVisible',
+                      'VsyncOtgDpmsOff', 'VsyncWantOtg', 'VsyncResolveTarget', 'VsyncProgramOne',
+                      'VsyncPublishArmed', 'VsyncHandleError',
+                      'VsyncPrepareSynchronized', 'VsyncEnableSynchronized',
+                      'DisableVsyncDirect', 'ChangeVsync',
                       'ConfirmPlane', 'PlaneReady', 'PlaneFailed',
-                      'SetMonitorBlank', 'SuspendMonitor', 'RestoreMonitorVsync', 'ResumeMonitor',
+                      'MonitorD0RetryReady', 'AttemptMonitorD0Once', 'PanelRetryMonitorD0',
+                      'ExternalD0WantUnblank', 'ExternalD0RetryReady', 'PanelRetryExternalD0',
+                      'RequeuePendingD0',
+                      'SuspendMonitor', 'RestoreMonitorVsync', 'CanImmediateMonitorD0',
+                      'RunImmediateMonitorD0', 'ResumeMonitor',
                       'ReadPrimaryMc', 'ReadEarliestInuseMc', 'ResumeHubpIfBlanked',
                       'WaitGopScanout', 'CheckGopPrimary', 'RestoreGopSurface', 'FirstError',
-                      'RestoreGopTiming', 'RestoreCore') {
-        $defs = [regex]::Matches($dcnText, "(?ms)^static (?:NTSTATUS|void|UCHAR|ULONG|BOOLEAN)\r?\nPhxDcn$name\([^;{}]*\)\r?\n\{.*?^\}")
+                      'RestoreGopTiming', 'RestoreCore', 'SetExternalPowerState',
+                      'SmuIoRead', 'SmuIoWrite', 'SmuIoStall', 'InitSmuIo',
+                      'MapSmuTxStatus', 'SendSmuClock') {
+        $defs = [regex]::Matches($dcnText, "(?ms)^static (?:NTSTATUS|void|UCHAR|ULONG|BOOLEAN|int)\r?\nPhxDcn$name\([^;{}]*\)\r?\n\{.*?^\}")
         if ($defs.Count -ne 1) { throw "Expected one definition of PhxDcn$name" }
         $defs[0].Value
     }
@@ -117,18 +191,38 @@ $actual = @(
     $query[0].Value
     foreach ($entry in 'PhoenixDcn314PlaneBlanked', 'PhoenixDcn314HubpDrained',
                        'PhoenixDcn314OtgRunning', 'PhoenixDcn314FaultBlank',
-                       'PhoenixDcn314VsyncEnable', 'PhoenixDcn314SetPowerState', 'PhoenixDcn314SetSourceVisibility',
+                       'PhoenixDcn314VsyncEnable', 'PhoenixDcn314VsyncReconcile',
+                       'PhoenixDcn314SetPowerState', 'PhoenixDcn314SetSourceVisibility',
+                       'PhoenixDcn314NotifySourceVisible',
                        'PhoenixDcn314SetVisibility', 'PhoenixDcn314CommitBlankLift', 'PhoenixDcn314PanelWake',
                        'PhoenixDcn314RestorePostDisplaySerialized', 'PhoenixDcn314Stop',
-                       'PhoenixDcn314MarkAccessLost', 'PhoenixDcn314IsActive', 'PhoenixDcn314CommitRefreshMode') {
+                       'PhoenixDcn314MarkAccessLost', 'PhoenixDcn314IsActive', 'PhoenixDcn314CommitRefreshMode',
+                       'PhoenixDcn314SmuSetDispclkKhz', 'PhoenixDcn314SmuSetDppclkKhz',
+                       'PhoenixDcn314SmuSetHardMinDcfclkKhz') {
         $body = [regex]::Matches($dcnText, "(?ms)^(?:NTSTATUS|BOOLEAN|void|int)\r?\n$entry\([^;{}]*\)\r?\n\{.*?^\}")
         if ($body.Count -ne 1) { throw "Expected one definition of $entry" }
         $body[0].Value
     }
+    $resetExt = [regex]::Matches($dualKmdText, '(?ms)^static void\r?\nPhxDualKmdResetExternalD0Retry\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($resetExt.Count -ne 1) { throw 'Expected one definition of PhxDualKmdResetExternalD0Retry' }
+    $resetExt[0].Value
+    $applyExt = [regex]::Matches($dualKmdText, '(?ms)^NTSTATUS\r?\nPhoenixDcn314ApplyExternalPowerState\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($applyExt.Count -ne 1) { throw 'Expected one definition of PhoenixDcn314ApplyExternalPowerState' }
+    $applyExt[0].Value
+    $stepExt = [regex]::Matches($dualKmdText, '(?ms)^PHX_EXT_D0_RETRY_STEP\r?\nPhoenixDcn314ExternalD0RetryStep\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($stepExt.Count -ne 1) { throw 'Expected one definition of PhoenixDcn314ExternalD0RetryStep' }
+    $stepExt[0].Value
+    $wantPipe1 = [regex]::Matches($dualKmdText, '(?ms)^static BOOLEAN\r?\nPhxDualKmdWantPipe1Blank\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($wantPipe1.Count -ne 1) { throw 'Expected one definition of PhxDualKmdWantPipe1Blank' }
+    $wantPipe1[0].Value
+    $visForSrc = [regex]::Matches($dualKmdText, '(?ms)^NTSTATUS\r?\nPhoenixDcn314SetSourceVisibilityForSource\([^;{}]*\)\r?\n\{.*?^\}')
+    if ($visForSrc.Count -ne 1) { throw 'Expected one definition of PhoenixDcn314SetSourceVisibilityForSource' }
+    $visForSrc[0].Value
     $displayText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\display.c')
     foreach ($entry in 'IsPostFormatSupported', 'DisplayUnmapFramebuffer',
-                       'Bc250SystemDisplayEnable', 'Bc250SystemDisplayWrite') {
-        $body = [regex]::Matches($displayText, "(?ms)^(?:static BOOLEAN|NTSTATUS|void) $entry\([^;{}]*\)\r?\n\{.*?^\}")
+                       'DisplaySetVisibilityPhoenix', 'DisplayUpdateSourceVisible',
+                       'SystemDisplayRestorePost', 'Bc250SystemDisplayEnable', 'Bc250SystemDisplayWrite') {
+        $body = [regex]::Matches($displayText, "(?ms)^(?:static BOOLEAN|static NTSTATUS|static void|NTSTATUS|void) $entry\([^;{}]*\)\r?\n\{.*?^\}")
         if ($body.Count -ne 1) { throw "Expected one definition of $entry" }
         $body[0].Value
     }

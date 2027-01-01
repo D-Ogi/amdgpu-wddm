@@ -45,7 +45,7 @@ static int OverlayAxis(const BC250_DCN_CAPS* Caps, int Nv12, unsigned Limit,
 // The inputs of one preparation, by reference. The planner runs on a kernel thread at PASSIVE level: no copy of the
 // timing, the planes or the plan goes on the stack (each is several hundred bytes to several KiB).
 typedef struct OVERLAY_ARGS {
-    unsigned Count, SourceId, PostCompositionChanged;
+    unsigned Count, SourceId, PostCompositionChanged, SourceCount;
     const BC250_DCN_CAPS* Caps;
     const BC250_DML201_INPUT* Timing;
     const BC250_OVERLAY_INPUT* Plane; // [2]
@@ -58,6 +58,13 @@ static int Overlaps(const void* A, size_t ABytes, const void* B, size_t BBytes)
     // size_t holds an address on every target of this file (x64 KMD, x64 host test); the KMD has no stdint.h.
     size_t a = (size_t)A, b = (size_t)B;
     return a < b + BBytes && b < a + ABytes;
+}
+
+static int OverlaySourceAdmitted(unsigned SourceId, unsigned SourceCount, const BC250_DCN_CAPS* Caps)
+{
+    unsigned limit = SourceCount ? SourceCount : 1u;
+    if (limit > Caps->TimingGenerators) limit = Caps->TimingGenerators;
+    return SourceId < limit;
 }
 
 static unsigned OverlayPrepare(const OVERLAY_ARGS* Args,
@@ -83,7 +90,7 @@ static unsigned OverlayPrepare(const OVERLAY_ARGS* Args,
     result = BC250_OVERLAY_TOPOLOGY;
     // This planner owns exactly two pipes: the primary and one slave plane.
     if (caps->Pipes < 2u || caps->MaxSlavePlanes < 1u) goto refused;
-    if (in.Count != 2 || in.SourceId || in.PostCompositionChanged) goto refused;
+    if (in.Count != 2 || !OverlaySourceAdmitted(in.SourceId, in.SourceCount, caps) || in.PostCompositionChanged) goto refused;
     for (unsigned i = 0; i < 2; ++i) {
         const BC250_OVERLAY_INPUT* p = &in.Plane[i];
         BC250_SCALER_REQUEST scaler = {0};
@@ -169,7 +176,8 @@ unsigned Bc250OverlayPrepare(const BC250_OVERLAY_REQUEST* Request,
     }
     // The scalar fields are copied here; OverlayPrepare refuses a plan over the planes or the timing.
     args.Count = Request->Count; args.SourceId = Request->SourceId;
-    args.PostCompositionChanged = Request->PostCompositionChanged; args.Caps = Request->Caps;
+    args.PostCompositionChanged = Request->PostCompositionChanged; args.SourceCount = Request->SourceCount;
+    args.Caps = Request->Caps;
     args.Timing = &Request->Timing; args.Plane = Request->Plane;
     args.McBase = Request->McBase; args.VramPhysical = Request->VramPhysical; args.VramLength = Request->VramLength;
     return OverlayPrepare(&args,Workspace,WorkspaceBytes,Plan,1);
@@ -186,6 +194,7 @@ unsigned Bc250OverlayDescribe(const BC250_OVERLAY_DESCRIPTION* Description,
     }
     args.Count = Description->Count; args.SourceId = Description->SourceId;
     args.PostCompositionChanged = Description->PostCompositionChanged;
+    args.SourceCount = Description->SourceCount;
     args.Caps = Caps; args.Timing = Timing; args.Plane = Description->Plane;
     return OverlayPrepare(&args,Workspace,WorkspaceBytes,Plan,0);
 }

@@ -23,7 +23,7 @@ enum BC250_VRR_PROTOCOL {
 #define BC250_VRR_MIN_RANGE_UHZ     10000000ULL
 #define BC250_VRR_OPTC2_MAX_VTOTAL  32768u
 #define BC250_VRR_MAX_HW_VTOTAL     65536u
-#define BC250_VRR_DURATION_MAX      0xFFFFFFFFu
+#define BC250_VRR_DURATION_MAX      0xFFFFFFFFu // DXGK_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3_DURATION_MAX
 
 typedef struct BC250_VRR_RANGE {
     unsigned Protocol;             // enum BC250_VRR_PROTOCOL
@@ -264,6 +264,19 @@ static __inline int Bc250VrrComputeRange(const BC250_SINK* Sink,
     Out->MinDuration100Ns = (uint32_t)minDur;
     Out->MaxDuration100Ns = (uint32_t)maxDur;
     return 1;
+}
+
+// The frame time of one flip. Immediate: the flip has FlipImmediate or FlipImmediateNoTearing.
+// DEVIATION from the DDI: there, a Duration of 0 is the rate of the mode for every flip
+// (DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3, WDK 10.0.26100). Here, an immediate flip with Duration 0 opens
+// the whole variable range. Reason: Windows can give the immediate flips of a full-screen program Duration 0 (fact
+// M985), and the rule of the DDI gives such a program no variable refresh. Another program gets BC250_VRR_DURATION_MAX
+// from Windows (fact M988), which is the whole range here too. A flip on the next vertical blank with Duration 0 keeps
+// the rate of the mode: the desktop and a program that counts blanks stay at a fixed rate. ADR 0024 compares the rules.
+static __inline uint32_t Bc250VrrFlipFrameTime(uint32_t Duration100Ns, int Immediate)
+{
+    if (Duration100Ns != 0u) return Duration100Ns;
+    return Immediate ? BC250_VRR_DURATION_MAX : 0u;
 }
 
 // Maps WDDM MPO3 Duration (100 ns units) to OPTC (VTotalMin, VTotalMax) and VRR state.

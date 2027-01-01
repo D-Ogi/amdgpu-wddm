@@ -52,7 +52,10 @@ typedef struct TEST_VIDPN_INTERFACE {
     NTSTATUS (*pfnAcquireSourceModeSet)(void*,ULONG,void**,const DXGK_VIDPNSOURCEMODESET_INTERFACE**);
     NTSTATUS (*pfnAcquireTargetModeSet)(void*,ULONG,void**,const DXGK_VIDPNTARGETMODESET_INTERFACE**);
 } DXGK_VIDPN_INTERFACE;
-typedef struct {void* hFunctionalVidPn;ULONG AffectedVidPnSourceId;
+#define D3DKMDT_MCC_IGNORE 1
+#define D3DKMDT_MCC_ENFORCE 2
+#define STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY (-32L)
+typedef struct {void* hFunctionalVidPn;ULONG AffectedVidPnSourceId,MonitorConnectivityChecks;
     struct {unsigned PathPowerTransition,PathPoweredOff;} Flags;} DXGKARG_COMMITVIDPN;
 #define DXGK_VIDPN_INTERFACE_VERSION_V1 1
 #define StageFirstCommitVidPn 1

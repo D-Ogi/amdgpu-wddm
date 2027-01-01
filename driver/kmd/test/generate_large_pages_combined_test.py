@@ -98,8 +98,10 @@ parts += [function(header, 'static FORCEINLINE LONG64 ' + name + '(', 'bc250kmd.
           for name in ['VidMmBumpPteGen', 'VidMmReadPteGen']]
 parts += [function(vidmm, name, 'vidmm.c') for name in vidmm_functions]
 parts += [function(vram, name, 'vram.c') for name in ['BOOLEAN VramFramebufferOffset(', 'BOOLEAN VramFramebufferExtent(']]
+# WddmCreateAdmit asks WddmSharedResidency for the residency rule of the start, so that reader comes out as well.
 parts += [function(wddm, name, 'wddm.c') for name in ['static BOOLEAN WddmMemoryLayout(',
-                                                       'static void WddmSettleLargePageLayout(']]
+                                                       'static void WddmSettleLargePageLayout(',
+                                                       'static int WddmSharedResidency(']]
 
 # WddmCreateAdmit, a UMD allocation: from the segment of its heap to the end of the 64 KiB sizes, one text, so that
 # the order of the 2 MiB placement and the 64 KiB sizes is the order of wddm.c.

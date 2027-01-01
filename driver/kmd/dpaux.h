@@ -55,9 +55,14 @@ typedef struct _BC250_AUX_SESSION {
     int Open;
     int PadModeSet;                         // AUX_PAD1_MODE was 0 and this session set it (Linux does the same)
     int ControlChanged;                     // detection enabled a previously disabled AUX engine
+    unsigned long Generation;               // never restore old register values after power loss
+    int ReleasePending;                     // request may have been posted, release not confirmed
+    long ReleaseStatus;                     // first release error, even if the bounded retry succeeded
+    long FirstCleanupStatus;                // retained across repeated Close attempts
     long CleanupStatus;                     // failure to restore is distinct from a sink's NACK
     unsigned long DdcMaskBefore, AuxCtrl5Before, AuxControl;    // the pad and engine state found at open
     unsigned long Transactions, Attempts, Defers, Timeouts, Invalid, Nacks, Busy;
+    // A failed EDID payload keeps its result across the final I2C STOP.
     unsigned long LastStatus, LastReply, LastResult;
 } BC250_AUX_SESSION;
 

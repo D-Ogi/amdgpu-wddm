@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <vector>
 #include "mb_layout.h"
+#include "compute_schedule.h"
 
 namespace bc250h264 {
 
@@ -129,39 +130,8 @@ DeblockMode DeblockModeFromEnvironment();
 // then default to Rows again; the host gate holds the two together.
 inline constexpr bool kDeblockRowsPublishesOnTimeout = true;
 
-// One dispatch of the Waves schedule: the macroblock rows [first, last] that have a macroblock on the
-// anti-diagonal t, and whether t has any at all. The shader takes mbx = t - 2 * mby, so a row belongs
-// to t when that mbx is inside the picture: mby <= t / 2 for mbx >= 0, and 2 * mby >= t + 1 - widthMb
-// for mbx <= widthMb - 1. Every macroblock therefore appears in exactly one dispatch, the one of its
-// own t, and each of the three neighbours the filter writes into - (mbx-1, mby), (mbx, mby-1) and
-// (mbx+1, mby-1) - has a smaller t, so it was filtered in an earlier dispatch. That is the whole
-// dependency argument, and DeblockWaveCount says how many dispatches it takes.
-struct DeblockWave {
-    uint32_t first = 0;
-    uint32_t last = 0;
-    bool any = false;
-};
-inline uint32_t DeblockWaveCount(uint32_t widthMb, uint32_t heightMb)
-{
-    return (widthMb == 0 || heightMb == 0) ? 0u : widthMb + 2u * heightMb - 2u;
-}
-inline DeblockWave DeblockWaveRows(uint32_t t, uint32_t widthMb, uint32_t heightMb)
-{
-    DeblockWave out;
-    if (widthMb == 0 || heightMb == 0) {
-        return out;
-    }
-    const uint32_t deficit = (t + 1u > widthMb) ? (t + 1u - widthMb) : 0u;
-    const uint32_t first = (deficit + 1u) / 2u;
-    const uint32_t last = (t / 2u < heightMb - 1u) ? (t / 2u) : (heightMb - 1u);
-    if (first > last) {
-        return out;
-    }
-    out.first = first;
-    out.last = last;
-    out.any = true;
-    return out;
-}
+// DeblockWave, DeblockWaveCount and DeblockWaveRows are in h264/compute_schedule.h, because the compute
+// decoder dispatches its macroblock and deblocking passes on the same anti-diagonal schedule.
 
 // The stages of one picture's GPU work, in the order the command stream holds them. GpuStageMode is
 // the macroblock pass: on an I picture the anti-diagonal sweep of cs_mb's intra entry point, one

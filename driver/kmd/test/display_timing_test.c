@@ -49,6 +49,7 @@ static void GuardLog(const char* fmt,...)
 #define PASSIVE_LEVEL 0
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 #define RtlZeroMemory(p,n) memset(p,0,n)
+#define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define D3DKMDT_FREQUENCY_NOTSPECIFIED 0xFFFFFFFEu
 #define D3DKMDT_VSS_OTHER 255u
 #define D3DDDI_VSSLO_PROGRESSIVE 1u
@@ -172,6 +173,22 @@ static void DcnCursorRefresh(BC250_DEVICE* d){cursorRefreshes++;cursorRefreshRot
 #include "../cross_adapter.h"
 #include "describe_timing_actual.inc"
 #include "inherited_vidpn_fixture.h"
+static BOOLEAN TestOpsNoopOfferTargetModes(const BC250_DEVICE* d, void* hSet, const void* set, NTSTATUS* outStatus)
+{ (void)d; (void)hSet; (void)set; *outStatus = STATUS_SUCCESS; return FALSE; }
+static BOOLEAN TestOpsNoopMatchRefreshSignal(const BC250_DEVICE* d, const D3DKMDT_VIDEO_SIGNAL_INFO* target)
+{ (void)d; (void)target; return FALSE; }
+static BOOLEAN TestOpsNoopUpdateExternalPath(const BC250_DEVICE* d, const D3DKMDT_VIDPN_PRESENT_PATH* path,
+    NTSTATUS* outStatus)
+{ (void)d; (void)path; *outStatus = STATUS_SUCCESS; return FALSE; }
+typedef struct {
+    BOOLEAN (*OfferTargetModes)(const BC250_DEVICE*, void*, const void*, NTSTATUS*);
+    BOOLEAN (*MatchRefreshSignal)(const BC250_DEVICE*, const D3DKMDT_VIDEO_SIGNAL_INFO*);
+    BOOLEAN (*UpdateExternalPath)(const BC250_DEVICE*, const D3DKMDT_VIDPN_PRESENT_PATH*, NTSTATUS*);
+} BC250_DISPLAY_OPS;
+static const BC250_DISPLAY_OPS g_test_display_ops = {
+    TestOpsNoopOfferTargetModes, TestOpsNoopMatchRefreshSignal, TestOpsNoopUpdateExternalPath
+};
+static const BC250_DISPLAY_OPS* Bc250DisplayOpsOf(const BC250_DEVICE* d) { (void)d; return &g_test_display_ops; }
 #include "inherited_vidpn_actual.inc"
 static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* Device,
     const D3DKMDT_VIDPN_SOURCE_MODE* Mode, const D3DKMDT_VIDPN_PRESENT_PATH* Path,
@@ -180,23 +197,13 @@ static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* Device,
     return DisplayInheritedModeRefusal(Device, Mode, Path, Target) == NULL;
 }
 #include "inherited_negotiation_fixture.h"
+static NTSTATUS ConnectorMonitorStatus(BC250_DEVICE* d,ULONG* generation)
+{(void)d;if(generation)*generation=1;return testSinkConnected?STATUS_SUCCESS:STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;}
 #include "inherited_negotiation_actual.inc"
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-// Enable the refresh step of the inherited commit only. Inject its result below the path owner.
-#define AMDGPU_WDDM_PHOENIX_KMD 1
-static unsigned refreshCalls;
-static NTSTATUS refreshStatus;
-static BOOLEAN PhoenixDcn314IsActive(const BC250_DEVICE* d)
-{return d->DisplayBackend==BC250_DISPLAY_BACKEND_DCN_3_1_4;}
-static ULONG PhoenixDcn314RefreshModeCount(const BC250_DEVICE* d)
-{return PhoenixDcn314IsActive(d)?2u:0u;}
-static NTSTATUS PhoenixDcn314CommitRefreshMode(BC250_DEVICE* d,const D3DKMDT_VIDEO_SIGNAL_INFO* signal)
-{(void)d;(void)signal;refreshCalls++;return refreshStatus;}
-#endif
+// The Phoenix KMD route of this header, the refresh step of a commit included, belongs to the DCN 3.1.4
+// multi-path model of phoenix_dual_kmd_test.c, which drives the same inherited commit over the real pipes.
+// This suite models the single route alone, so it never defines AMDGPU_WDDM_PHOENIX_KMD.
 #include "display_inherited_vidpn.h"
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-#undef AMDGPU_WDDM_PHOENIX_KMD
-#endif
 #include "inherited_ddi_actual.inc"
 #include "inherited_vidpn_commit_actual.inc"
 static NTSTATUS TestFillSignalInfo(BC250_DEVICE* d,D3DKMDT_VIDEO_SIGNAL_INFO* s)
@@ -260,7 +267,9 @@ static void Mode(BC250_DEVICE* d,ULONG w,ULONG h,ULONG ht,ULONG vt,ULONG pixel)
     qpc=0;polls=0;period=200000;frameBase=0;
     stopped=unstable=routeTear=modeTear=skipEdge=frozenQpc=0;stallExtra=0;
     memset(routes,0,sizeof(routes));d->InheritedTmds=FALSE;
-    d->Mmio=d;d->FullWddm=1;d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Post.Width=w;d->Post.Height=h;
+    /* pnp.c pairs the backend with the display IP row of the identity, so DCN 2.01 never runs with a NULL row. */
+    d->Mmio=d;d->FullWddm=1;d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->DcnCaps=&Bc250DcnCaps201;
+    d->Post.Width=w;d->Post.Height=h;
     d->Post.Pitch=w*4;PipeFixture(w,h,w,h);
     values[TimingControl]=OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK;
     values[TimingPixelControl]=OTG0_PIXEL_RATE_CNTL__DP_DTO0_ENABLE_MASK;
@@ -292,32 +301,6 @@ static unsigned long PipeSupport(const BC250_INHERITED_PIPE* p,unsigned long w,u
 #include "inherited_negotiation_cases.h"
 #include "inherited_bd169_cases.h"
 #include "display_commit_cases.h"
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-static void InheritedRefreshResultCases(void)
-{
-    BC250_DEVICE d;
-    BC250_PATH_INPUT input={0};
-    BC250_PATH_RESULT r;
-    DXGKARG_ENUMVIDPNCOFUNCMODALITY cofunc={&d,D3DKMDT_EPT_NOPIVOT,{0,BC250_CHILD_UID}};
-    NegotiationReset(&d,1024,768,4096);
-    CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==STATUS_SUCCESS && sourceCount && targetCount);
-    commitSource=offeredSources[0];commitTarget=offeredTarget.VideoSignalInfo;
-    sourceIsPinned=targetIsPinned=TRUE;
-    commitPath.ContentTransformation.Scaling=D3DKMDT_VPPS_CUSTOM;
-    commitPath.ContentTransformation.Rotation=D3DKMDT_VPPR_IDENTITY;
-    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
-    input.TargetId=BC250_CHILD_UID;input.Flags=BC250_PATH_ACTIVE|BC250_PATH_PRESERVE_INHERITED;
-    refreshCalls=0;refreshStatus=STATUS_DEVICE_BUSY;
-    CHECK(DisplayPathCommit(&d,&d,&input,1,&r)==STATUS_DEVICE_BUSY && r.Status==STATUS_DEVICE_BUSY);
-    CHECK(refreshCalls==1 && !d.ModeActive && r.Owner==BC250_PATH_OWNER_STATIC);
-    CHECK(r.Outcome==BC250_PATH_INCOMPLETE && r.Picture==BC250_PATH_PICTURE_UNKNOWN && !r.PrimaryPipes);
-    refreshStatus=STATUS_SUCCESS;
-    CHECK(DisplayPathCommit(&d,&d,&input,1,&r)==STATUS_SUCCESS && r.Status==STATUS_SUCCESS);
-    CHECK(refreshCalls==2 && d.ModeActive && r.Outcome==BC250_PATH_INHERITED);
-    CHECK(r.Picture==BC250_PATH_PICTURE_KEPT && r.PrimaryPipes==1);
-    CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs);
-}
-#endif
 int main(int argc,char** argv)
 {
     BC250_DEVICE d={0};D3DKMDT_VIDEO_SIGNAL_INFO s;unsigned before;
@@ -347,9 +330,6 @@ int main(int argc,char** argv)
     Bd169Cases();refusedLogs=0;
     DisplayCommitCases();
     DisplayPathEntryCases();
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    InheritedRefreshResultCases();
-#endif
     Mode(&d,1920,1200,2080,1235,154000000);
     CHECK(TestFillSignalInfo(&d,&s)==STATUS_SUCCESS && reads==2*TimingCount && refusedLogs==0);
     CHECK(s.TotalSize.cx==2080 && s.TotalSize.cy==1235 && s.ActiveSize.cx==1920 && s.ActiveSize.cy==1200);
@@ -641,23 +621,31 @@ int main(int argc,char** argv)
             wire.OutputColorSpace=BC250_WIRE_CS_SDR;
             CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
         }
-        /* An identity that no row matches admits nothing above 8 bpc SDR, and the plain tuple still commits. */
+        /* An identity that no row matches leaves no display backend at all: pnp.c asks the production selector for
+         * the pair, and that selector answers NONE for a NULL row. So such a board carries no path, above 8 bpc
+         * SDR or not, and the commit refuses before the wire decode. */
         d.PciId=0;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
+        d.DisplayBackend=Bc250DisplayBackendSelect(1u,d.DcnCaps);
+        CHECK(d.DisplayBackend==BC250_DISPLAY_BACKEND_NONE && d.DcnCaps==NULL);
         wire.WireFormat=BC250_WIRE_FMT_RGB10;wire.OutputColorSpace=BC250_WIRE_CS_HDR10;
         testConnectorCommits=0;
-        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
-        CHECK(!testConnectorCommits);
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_NOT_SUPPORTED);
         wire.WireFormat=BC250_WIRE_FMT_DEFAULT;wire.OutputColorSpace=BC250_WIRE_CS_SDR;
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_NOT_SUPPORTED);
+        CHECK(!testConnectorCommits);
+        /* Back on the board's own row: the plain tuple commits, and the target and the count are refused before the
+         * wire decode reaches the connector. */
+        d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
+        d.DisplayBackend=Bc250DisplayBackendSelect(1u,d.DcnCaps);
+        CHECK(d.DisplayBackend==BC250_DISPLAY_BACKEND_DCN_2_01);
         testConnectorCommitFlags=0xFFFFFFFFul;
         CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_SUCCESS && testConnectorCommits==1);
         CHECK(!(testConnectorCommitFlags & (BC250_PATH_WIRE_10BPC|BC250_PATH_WIRE_HDR10)));
-        /* The target and the count are refused before the wire decode reaches the connector. */
         wire.TargetId=BC250_CHILD_UID+1u;testConnectorCommits=0;
         CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
         wire.TargetId=BC250_CHILD_UID;
         CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,0,&wireResult)==STATUS_INVALID_PARAMETER);
         CHECK(!testConnectorCommits);
-        d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
         testConnectorEnabled=FALSE;testSinkConnected=FALSE;testConnectorCommitStatus=STATUS_SUCCESS;
     }
     {

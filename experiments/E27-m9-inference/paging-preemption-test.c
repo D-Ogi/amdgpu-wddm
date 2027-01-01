@@ -41,9 +41,15 @@ static int KeInsertQueueDpc(KDPC** d,void* a,void* b) {(void)d;(void)a;(void)b;r
 // NotifyDpcInReport gate is open. reportFails makes the refusal path testable: the pending flag must come back and
 // no fence may advance. PairInThisPass is counted so a pass cannot quietly stop pairing.
 static int reportFails,pairedReports,notifyCalls;
-static BOOLEAN WddmReport(BC250_DEVICE* d,DXGKARGCB_NOTIFY_INTERRUPT_DATA* data,BOOLEAN PairInThisPass)
+// The per-source flip state gave the report an optional scan-out source. Every call of the report pass that
+// this harness reaches passes none, so the stub takes the parameter and refuses a source rather than ignoring
+// it: a pass that begins to report one needs a harness that models it.
+typedef struct BC250_SOURCE_SCANOUT BC250_SOURCE_SCANOUT;
+static BOOLEAN WddmReport(BC250_DEVICE* d,DXGKARGCB_NOTIFY_INTERRUPT_DATA* data,BC250_SOURCE_SCANOUT* Source,
+                          BOOLEAN PairInThisPass)
 {
  check(!lockHeld,"scheduler notification outside queue lock");
+ check(Source==NULL,"report pass names a scan-out source the harness does not model");
  if(PairInThisPass) pairedReports++;
  if(reportFails) {reportFails--;return FALSE;}
  events[eventCount++]=*data;

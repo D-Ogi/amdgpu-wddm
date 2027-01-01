@@ -126,6 +126,9 @@ inline void ddi_chain_failure(const char* site,HRESULT code,unsigned operation=0
 //     acceleration structure and state object slots refuse opacity micromaps, SERIALIZE and DESERIALIZE
 //     (adapter-caps.cpp, device-engine.cpp, engine-ddi set_raytracing_tier12_reporting and
 //     set_raytracing_tier12_commands). Lab: a release shell always reports the tier that the engine has.
+//   linear-algebra-tier1: allows an ABI 1.17 engine's Linear Algebra Tier 1.0 capability to be reported to
+//     applications (adapter-caps.cpp, engine-ddi set_linear_algebra_reporting). Lab: a release shell always
+//     keeps Linear Algebra at Tier 0 until mandatory conformance passes.
 //   engine-layout-buffers-off: a committed buffer on a GPU-only heap gets no ENGINE LAYOUT record and no BC2A blob
 //     (heap-import.cpp, shared-buffer-record.h; BD-373 step 5), the answer of earlier builds: a D3D12 open of a
 //     shared D3D12 buffer is then refused at the record length. The record is the default because the lab probe
@@ -136,6 +139,8 @@ inline void ddi_chain_failure(const char* site,HRESULT code,unsigned operation=0
 //     (BD-217), disabling the 64-bit EnvelopeCreate::Probe default.
 //   private-slab-off: disables PrivateCommittedSlabPool in engine-ddi (Wave 9B), forcing every eligible private
 //     GPU-only committed resource <= 2 MiB back to a dedicated kernel allocation.
+//   shadow-primary-off: disables 64-bit OPTIMAL shadow backing for eligible linear render-target primaries,
+//     rendering directly into the linear primary surface instead of copying on Flip/redirected-Flip present.
 //
 // Three names are still opt-in:
 //   present-cached: the swap-chain surface is placed in the Cached aperture (heap-import.cpp). dxgkrnl
@@ -199,6 +204,7 @@ inline constexpr SwitchRow kD3D12Switches[]={
     {"private-tiled",SwitchClass::Feature},
     {"private-tiled-off",SwitchClass::Feature},
     {"private-slab-off",SwitchClass::Feature},
+    {"shadow-primary-off",SwitchClass::Feature},
     {"replay-log",SwitchClass::Feature},
     {"release-two-phase-off",SwitchClass::Lab},
     {"import-progress-gate-off",SwitchClass::Lab},
@@ -206,8 +212,10 @@ inline constexpr SwitchRow kD3D12Switches[]={
     {"import-residency-release-on",SwitchClass::Lab},
     {"fence-wait-accept-off",SwitchClass::Lab},
     {"shared-create-retry-off",SwitchClass::Lab},
+    {"linear-algebra-tier1",SwitchClass::Lab},
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
     {"null-draw-ceiling",SwitchClass::Lab},
+    {"shadow-primary",SwitchClass::Lab},
 #endif
     {"engine-layout-buffers-off",SwitchClass::Feature},
     {"feature-level-12-2-off",SwitchClass::Feature},

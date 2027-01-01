@@ -48,14 +48,9 @@ struct Adapter {
     ScanoutSource scanout;
 };
 Adapter *adapter(D3D10DDI_HADAPTER handle) {return static_cast<Adapter *>(handle.pDrvPrivate);}
-// The settings this shell applies; RenderOnCpu is the router's (driver/umd/router), and LinearAlgebraEmulation and
-// ShaderModelLimit are D3D12 only, so a set value of those shows here as not applied.
-constexpr unsigned kAppliedSettings=amdgpu_wddm::app_settings::kAll &
-    ~amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::RenderOnCpu) &
-    ~amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::LinearAlgebraEmulation) &
-    ~amdgpu_wddm::app_settings::bit(amdgpu_wddm::app_settings::Setting::ShaderModelLimit);
 void log_app_settings(const amdgpu_wddm::app_settings::Settings &settings) noexcept {
-    amdgpu_wddm::app_settings::log_once(settings,"d3d11",kAppliedSettings,[](const char *line) {
+    namespace as=amdgpu_wddm::app_settings;
+    as::log_once(settings,"d3d11",as::kD3d11Applied,[](const char *line) {
         char text[1100];
         std::snprintf(text,sizeof(text),"%s\n",line);
         OutputDebugStringA(text);

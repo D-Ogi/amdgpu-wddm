@@ -710,6 +710,12 @@
         "host"
       ]
     },
+    "nagi-telemetry": {
+      "inputs": [
+        "host",
+        "clang-host"
+      ]
+    },
     "record-pairs": {
       "inputs": [
         "host"
@@ -834,6 +840,21 @@
       ]
     },
     "perf-data-controls": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "telemetry-escape": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "display-lifecycle": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "display-lifecycle-mutations": {
       "inputs": [
         "host"
       ]
@@ -2441,6 +2462,15 @@
       ]
     },
     "phoenix-e2e-integration": {
+      "timeout": 900
+    },
+    "phoenix-dmub-smu": {
+      "timeout": 900
+    },
+    "phoenix-dual-real-wiring": {
+      "timeout": 900
+    },
+    "phoenix-dual-kmd": {
       "timeout": 900
     },
     "wddm29-iommu-wiring": {

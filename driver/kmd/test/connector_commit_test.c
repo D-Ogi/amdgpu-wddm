@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <stddef.h>
+#include "display_lifecycle.h"
 typedef unsigned long ULONG;
 typedef long LONG;
 typedef unsigned int UINT;
@@ -91,7 +92,11 @@ typedef struct {
 typedef struct { D3DKMDT_VIDEO_SIGNAL_INFO VideoSignalInfo; } D3DKMDT_VIDPN_TARGET_MODE;
 typedef struct { D3DKMDT_HVIDPN hConstrainingVidPn; UINT EnumPivotType;
     struct { ULONG VidPnSourceId,VidPnTargetId; } EnumPivot; } DXGKARG_ENUMVIDPNCOFUNCMODALITY;
-typedef struct { D3DKMDT_HVIDPN hFunctionalVidPn; ULONG AffectedVidPnSourceId;
+#define D3DKMDT_MCC_IGNORE 1
+#define D3DKMDT_MCC_ENFORCE 2
+#define STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY (-32L)
+#define STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET ((NTSTATUS)0x401E0302L)
+typedef struct { D3DKMDT_HVIDPN hFunctionalVidPn; ULONG AffectedVidPnSourceId,MonitorConnectivityChecks;
     struct { unsigned PathPowerTransition,PathPoweredOff; } Flags; } DXGKARG_COMMITVIDPN;
 typedef struct {
     NTSTATUS (*pfnAcquirePinnedModeInfo)(void*,const D3DKMDT_VIDPN_SOURCE_MODE**);
@@ -104,6 +109,7 @@ typedef struct {
 typedef struct {
     NTSTATUS (*pfnGetNumPaths)(void*,SIZE_T*);
     NTSTATUS (*pfnAcquireFirstPathInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH**);
+    NTSTATUS (*pfnAcquireNextPathInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH*,const D3DKMDT_VIDPN_PRESENT_PATH**);
     NTSTATUS (*pfnReleasePathInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH*);
     NTSTATUS (*pfnUpdatePathSupportInfo)(void*,const D3DKMDT_VIDPN_PRESENT_PATH*);
 } DXGK_VIDPNTOPOLOGY_INTERFACE;
@@ -145,10 +151,6 @@ typedef struct {
     struct { ULONG Kind,TargetCount; BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
         unsigned char TargetPlans[BC250_EDID_MAX_MODES]; } Sink;
 } BC250_CONNECTOR_SNAPSHOT;
-#define BC250_VRR_OPTC2_MAX_VTOTAL 32768u
-typedef struct { unsigned Protocol; } BC250_VRR_RANGE;
-static int Bc250VrrComputeRange(const void* s, const BC250_TARGET_TIMING* t, unsigned cap, BC250_VRR_RANGE* out)
-{ (void)s; (void)t; (void)cap; if (out) out->Protocol = 0u; return 0; }
 
 static unsigned checks,failures,unexpected;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL CHECK line %u: %s\n",__LINE__,#x); } } while (0)
@@ -173,18 +175,23 @@ static int primaryDepth;
 static unsigned primaryBegins,primaryEnds;
 static BOOLEAN primaryBeginFail,primaryLastInvalidate;
 static NTSTATUS primaryEndStatus;
-static BOOLEAN WddmPrimaryExclusiveBegin(BC250_DEVICE* dv,ULONG kind,ULONG* gen)
+#ifndef BC250_SCANOUT_SOURCE_UNBOUND
+#define BC250_SCANOUT_SOURCE_UNBOUND 0u
+#endif
+static BOOLEAN WddmPrimaryExclusiveBeginClaim(BC250_DEVICE* dv,ULONG sourceId,ULONG kind,BC250_WRITER_CLAIM* claim,BOOLEAN* untouched)
 {
     (void)dv;
-    CHECK(kind==BC250_WRITER_MODESET_COMMIT && !primaryDepth);
+    if(untouched)*untouched=FALSE;
+    CHECK(claim!=NULL && sourceId==BC250_SCANOUT_SOURCE_UNBOUND && kind==BC250_WRITER_MODESET_COMMIT && !primaryDepth);
+    memset(claim,0,sizeof(*claim));
     primaryBegins++;
-    if(primaryBeginFail)return FALSE;
-    primaryDepth++;*gen=41u;return TRUE;
+    if(primaryBeginFail){if(untouched)*untouched=TRUE;return FALSE;}
+    primaryDepth++;claim->SourceId=sourceId;claim->Generation=41u;claim->Epoch=1ul;return TRUE;
 }
-static NTSTATUS WddmPrimaryExclusiveEnd(BC250_DEVICE* dv,ULONG gen,BOOLEAN invalidate)
+static NTSTATUS WddmPrimaryExclusiveEndClaim(BC250_DEVICE* dv,const BC250_WRITER_CLAIM* claim,BOOLEAN invalidate)
 {
     (void)dv;
-    CHECK(primaryDepth==1 && gen==41u);
+    CHECK(claim!=NULL && claim->SourceId==BC250_SCANOUT_SOURCE_UNBOUND && primaryDepth==1 && claim->Generation==41u && claim->Epoch==1ul);
     primaryEnds++;primaryLastInvalidate=invalidate;primaryDepth--;
     return primaryEndStatus;
 }
@@ -195,8 +202,8 @@ static NTSTATUS DcnSetVisibility(BC250_DEVICE* dv,BOOLEAN visible)
 static int healthDepth,linkHealthDepth,queryHealthDepth;
 static unsigned healthDisplays,audioCalls;
 static BOOLEAN healthOpen,audioOn;
-static void StartHealthEnter(BC250_DEVICE* dv){(void)dv;healthDepth++;}
-static void StartHealthLeave(BC250_DEVICE* dv){(void)dv;healthDepth--;}
+
+
 static void StartHealthDisplayLocked(BC250_DEVICE* dv,BOOLEAN visible,BOOLEAN open)
 {(void)dv;(void)visible;healthDisplays++;healthOpen=open;}
 static void DpAudioPathPower(BC250_DEVICE* dv,BOOLEAN on){(void)dv;audioCalls++;audioOn=on;}
@@ -204,7 +211,23 @@ static void DpAudioPathPower(BC250_DEVICE* dv,BOOLEAN on){(void)dv;audioCalls++;
 /* The connector: its snapshot, its generation, and the state of the link for the power rule. */
 static BC250_CONNECTOR_SNAPSHOT sink;
 static BOOLEAN connectorEnabled,haveSnapshot,generationCurrent,linkActive,sinkConnected;
+static unsigned changeOnEnter,changeOnLeave;
+static void StartHealthEnter(BC250_DEVICE* dv)
+{
+    (void)dv;
+    healthDepth++;
+    if(changeOnEnter) {
+        sink.Generation++;
+        if(changeOnEnter!=3) {
+            sinkConnected=linkActive=FALSE;
+            sink.Sink.Kind=BC250_SINK_NONE;
+            haveSnapshot=(BOOLEAN)(changeOnEnter==1);
+        }
+    }
+}
 static int snapshotRefs;
+static void StartHealthLeave(BC250_DEVICE* dv)
+{(void)dv;healthDepth--;if(changeOnLeave)sink.Generation++;}
 static unsigned snapshotAcquires,generationAsks;
 static ULONG generationAsked;
 static BOOLEAN ConnectorIsEnabled(BC250_DEVICE* dv){(void)dv;return connectorEnabled;}
@@ -214,9 +237,16 @@ static BC250_CONNECTOR_SNAPSHOT* ConnectorSnapshotAcquire(BC250_DEVICE* dv)
 {(void)dv;snapshotAcquires++;if(!haveSnapshot)return NULL;snapshotRefs++;return &sink;}
 static void ConnectorSnapshotRelease(BC250_CONNECTOR_SNAPSHOT* s){if(s)snapshotRefs--;}
 static BOOLEAN ConnectorGenerationCurrent(BC250_DEVICE* dv,ULONG generation)
-{(void)dv;generationAsks++;generationAsked=generation;return generationCurrent;}
+{(void)dv;generationAsks++;generationAsked=generation;return (BOOLEAN)(generationCurrent && generation==sink.Generation);}
 
 /* The link commit: its arguments, its answer, and two effects that the link has (connector_link.c). */
+static NTSTATUS ConnectorMonitorStatus(BC250_DEVICE* dv,ULONG* generation)
+{
+    (void)dv;
+    if(!haveSnapshot || !generationCurrent)return STATUS_DEVICE_BUSY;
+    if(generation)*generation=sink.Generation;
+    return sinkConnected?STATUS_SUCCESS:STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+}
 static unsigned linkCalls;
 static const BC250_CONNECTOR_SNAPSHOT* linkSnapshot;
 static const BC250_TARGET_TIMING* linkTiming;
@@ -309,9 +339,11 @@ static NTSTATUS VpNumPaths(void* h,SIZE_T* count){(void)h;*count=vpPaths;return 
 static NTSTATUS VpFirstPath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH** p)
 {(void)h;*p=NULL;if(vpFail==4)return STATUS_ACCESS_DENIED;if(vpNoPath)return 0;
     vpBorrowed=vpPath;*p=&vpBorrowed;vpPathRefs++;return 0;}
+static NTSTATUS VpNextPath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* cur,const D3DKMDT_VIDPN_PRESENT_PATH** next)
+{(void)h;(void)cur;*next=NULL;return STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET;}
 static NTSTATUS VpReleasePath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* p){(void)h;(void)p;vpPathRefs--;return 0;}
 static NTSTATUS VpUpdatePath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* p){(void)h;(void)p;unexpected++;return 0;}
-static const DXGK_VIDPNTOPOLOGY_INTERFACE vpTopology={VpNumPaths,VpFirstPath,VpReleasePath,VpUpdatePath};
+static const DXGK_VIDPNTOPOLOGY_INTERFACE vpTopology={VpNumPaths,VpFirstPath,VpNextPath,VpReleasePath,VpUpdatePath};
 static NTSTATUS VpPinnedSource(void* h,const D3DKMDT_VIDPN_SOURCE_MODE** m)
 {(void)h;*m=vpSourcePinned?&vpSource:NULL;if(*m)vpSourceInfoRefs++;return vpSourcePinned?0:STATUS_GRAPHICS_MODE_NOT_PINNED;}
 static NTSTATUS VpReleaseSourceInfo(void* h,const D3DKMDT_VIDPN_SOURCE_MODE* m){(void)h;(void)m;vpSourceInfoRefs--;return 0;}
@@ -365,7 +397,7 @@ static void Reset(void)
     d.DcnCaps=&Bc250DcnCaps201;
     d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     call.hFunctionalVidPn=&vidpnHandle;
-    sink.Generation=7;sink.Sink.Kind=1;sink.Sink.TargetCount=2;
+    changeOnEnter=changeOnLeave=0;sink.Generation=7;sink.Sink.Kind=1;sink.Sink.TargetCount=2;
     t[0].PixelClockKhz=148500;t[0].HActive=1920;t[0].HBlank=280;t[0].VActive=1080;t[0].VBlank=45;
     t[1].PixelClockKhz=74250;t[1].HActive=1280;t[1].HBlank=370;t[1].VActive=720;t[1].VBlank=30;
     sink.Sink.TargetPlans[0]=sink.Sink.TargetPlans[1]=BC250_SOURCE_PLAN_32;
@@ -420,11 +452,86 @@ static BOOLEAN Committed(ULONG width,ULONG height,ULONG format,unsigned links)
         d.CommittedSourceFormat==format && linkCalls==links);
 }
 
+static void ConnectionPolicy(void)
+{
+    unsigned all,check;
+    for(all=0;all<2;++all)for(check=0;check<2;++check) {
+        const ULONG source=all?D3DDDI_ID_ALL:0;
+        const ULONG policy=check?D3DKMDT_MCC_ENFORCE:D3DKMDT_MCC_IGNORE;
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        CHECK(Commit()==STATUS_SUCCESS && linkCalls==1 && linkPathFlags==BC250_PATH_ACTIVE);
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        sink.Sink.Kind=BC250_SINK_NONE;sinkConnected=FALSE;d.ModeActive=TRUE;
+        CHECK(Commit()==(check?STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED));
+        CHECK(Committed(640,480,21,0) && d.ModeActive && !audioCalls);
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        sink.Sink.Kind=BC250_SINK_NONE;sinkConnected=FALSE;vpPaths=0;
+        CHECK(Commit()==STATUS_SUCCESS && linkCalls==1 && !linkTiming);
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        vpPaths=2;d.ModeActive=TRUE;
+        CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        d.ModeActive=TRUE;haveSnapshot=FALSE;
+        CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls && d.ModeActive);
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        d.ModeActive=TRUE;generationCurrent=FALSE;
+        CHECK(Commit()==STATUS_DEVICE_BUSY && Committed(640,480,21,0));
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        call.Flags.PathPowerTransition=1;d.ModeActive=TRUE;sinkConnected=FALSE;sink.Sink.Kind=BC250_SINK_NONE;
+        CHECK(Commit()==(check?STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY:STATUS_SUCCESS));
+        CHECK(!linkCalls && d.ModeActive && audioCalls==(check?0u:1u));
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        call.Flags.PathPowerTransition=1;vpPaths=0;sinkConnected=FALSE;sink.Sink.Kind=BC250_SINK_NONE;
+        CHECK(Commit()==STATUS_SUCCESS && !linkCalls);
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        vpPaths=0;generationCurrent=FALSE;
+        CHECK(Commit()==STATUS_DEVICE_BUSY && !linkCalls);
+        Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+        call.Flags.PathPowerTransition=1;haveSnapshot=FALSE;
+        CHECK(Commit()==(check?STATUS_DEVICE_BUSY:STATUS_SUCCESS) && !linkCalls);
+        /* A power shortcut must not report success for a second or foreign target,
+         * or turn the audio endpoint on for an empty topology. */
+        {
+            unsigned off,bad;
+            for(off=0;off<2;++off)for(bad=0;bad<13;++bad) {
+                NTSTATUS status;
+                Reset();call.AffectedVidPnSourceId=source;call.MonitorConnectivityChecks=policy;
+                d.ModeActive=TRUE;
+                call.Flags.PathPowerTransition=1;call.Flags.PathPoweredOff=off;
+                switch(bad) {
+                case 0: break;
+                case 1: vpPaths=2;break;
+                case 2: vpPath.VidPnTargetId++;break;
+                case 3: vpPath.VidPnSourceId++;break;
+                case 4: vpNoPath=TRUE;break;
+                case 5: vpFail=3;break;
+                case 6: vpFail=4;break;
+                case 7: vpPaths=0;break;
+                case 8: call.hFunctionalVidPn=NULL;break;
+                case 9: case 10: case 11: changeOnEnter=bad-8;break;
+                default: changeOnLeave=1;break;
+                }
+                status=Commit();
+                CHECK(Committed(640,480,21,0) && d.ModeActive);
+                if(!bad || (bad>8 && !check)) {
+                    CHECK(status==STATUS_SUCCESS && audioCalls==1 && audioOn==!off);
+                } else {
+                    CHECK(!audioCalls);
+                    if(bad<5)CHECK(status==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+                    else if(bad<7)CHECK(status==STATUS_ACCESS_DENIED);
+                    else if(bad>8)CHECK(status==STATUS_DEVICE_BUSY);
+                    else CHECK(status==STATUS_SUCCESS);
+                }
+            }
+        }
+    }
+}
 int main(void)
 {
     const BC250_TARGET_TIMING* t=&sink.Sink.Targets[0];
     unsigned k;
 
+    ConnectionPolicy();
     /* A full commit of a pinned source and a pinned target: one link commit, in the start-health section,
      * with the timing of the snapshot, the size of the source and the identity. The route then has the
      * committed source mode, and the mode is active. */
@@ -433,7 +540,7 @@ int main(void)
     CHECK(linkSnapshot==&sink && linkTiming==&t[0] && linkWidth==1920 && linkHeight==1080);
     CHECK(linkScaling==D3DKMDT_VPPS_IDENTITY && linkHealthDepth==1 && queryHealthDepth==1);
     CHECK(vpQueries==1 && snapshotAcquires==1 && vpSourceAsked==0 && vpTargetAsked==BC250_CHILD_UID);
-    CHECK(generationAsks==1 && generationAsked==7 && linkLines==1 && healthDisplays==1 && healthOpen && !audioCalls);
+    CHECK(generationAsks==2 && generationAsked==7 && linkLines==1 && healthDisplays==1 && healthOpen && !audioCalls);
     /* The same commit a second time does the same work: the route has no "same mode" exit of its own. */
     CHECK(Commit()==STATUS_SUCCESS && Committed(1920,1080,21,2) && d.ModeActive);
 
@@ -475,7 +582,7 @@ int main(void)
     Reset();vpPaths=0;d.ModeActive=TRUE;linkModeActive=0;
     CHECK(Commit()==STATUS_SUCCESS && Committed(640,480,21,1) && !d.ModeActive);
     CHECK(linkSnapshot==&sink && !linkTiming && !linkWidth && !linkHeight && linkScaling==D3DKMDT_VPPS_IDENTITY);
-    CHECK(!vpSourceSets && !vpTargetSets && generationAsks==1 && !healthOpen);
+    CHECK(!vpSourceSets && !vpTargetSets && generationAsks==2 && !healthOpen);
     Reset();vpPaths=0;d.ModeActive=TRUE;
     CHECK(Commit()==STATUS_SUCCESS && linkCalls==1 && d.ModeActive);
     /* The detach of a sink that is gone, and a detach that the link refuses. */
@@ -491,6 +598,13 @@ int main(void)
     CHECK(snapshotAcquires==1 && !vpQueries && !generationAsks);
     Reset();sink.Sink.TargetCount=BC250_EDID_MAX_MODES+1;
     CHECK(Commit()==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED && !linkCalls && !vpQueries && generationAsks==1);
+
+    /* With no query callback, the driver cannot read a nonempty VidPN.
+     * Keep the active picture and release the snapshot without a link commit. */
+    Reset();d.Dxgk.DxgkCbQueryVidPnInterface=NULL;d.ModeActive=TRUE;
+    CHECK(connectorEnabled && call.hFunctionalVidPn!=NULL);
+    CHECK(Commit()==STATUS_NOT_SUPPORTED && Committed(640,480,21,0) && d.ModeActive);
+    CHECK(snapshotAcquires==1 && !vpQueries && !vpSourceSets && !vpTargetSets && !audioCalls);
 
     /* A failed read gives its status. The route does no link commit, and it leaves the committed source
      * mode and the mode-active flag. */
@@ -819,7 +933,7 @@ int main(void)
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;d.VidPnFlipEnabled=0;d.Modeset.InheritedFixed=1;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_SUCCESS);
         CHECK(!visCalls && !d.CommitBlankPending && !primaryBegins && r.Outcome==BC250_PATH_UNCHANGED);
-        /* Static route when WddmPrimaryExclusiveBegin fails or End fails after blanking. */
+        /* Static route when WddmPrimaryExclusiveBeginClaim fails or End fails after blanking. */
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.DcnWriteEnabled=1;primaryBeginFail=TRUE;
         staticModesetOutcome=BC250_PATH_PLANE_PLAN;staticModesetPicture=BC250_PATH_PICTURE_DRIVER;
         CHECK(PathCommit(BC250_PATH_ACTIVE|BC250_PATH_BLANK_UNTIL_PLANE,&r)==STATUS_DEVICE_BUSY);

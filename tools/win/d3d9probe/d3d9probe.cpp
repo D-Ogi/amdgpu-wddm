@@ -12,10 +12,11 @@
 // a clear and one pre-transformed triangle, read back with GetRenderTargetData. The check is exact on sample pixels
 // away from the triangle's edge and on the count of triangle pixels (the top-left fill rule gives 32 896 for this
 // triangle). Then --frames frames of --draws triangle draws each, closed by an event query, give draws per second.
-// No window is shown: the device runs on a hidden window. Exit code 0 = rendered correctly, 3 = wrong pixels,
-// 2 = no device, 1 = usage.
+// The default test uses a hidden window. Exit code 0 = rendered correctly, 3 = wrong pixels, 2 = no device,
+// 1 = usage. --va instead runs the x86 windowed VA workload in va-pressure.h.
 #include <windows.h>
 #include <d3d9.h>
+#include <d3d12.h>
 #include <initguid.h>  // defines IID_IDirect3DDevice9On12 here, there is no import library for it
 #include <d3d9on12.h>
 #include <psapi.h>
@@ -24,6 +25,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <chrono>
+#include "va-pressure.h"
 
 namespace {
 
@@ -72,17 +74,20 @@ void Modules() {
     }
 }
 
-HWND HiddenWindow() {
+HWND ProbeWindow(bool va) {
     WNDCLASSW wc = {};
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"d3d9probe";
     RegisterClassW(&wc);
+    if (va)
+        return CreateWindowExW(0, wc.lpszClassName, L"d3d9probe VA", WS_POPUP | WS_VISIBLE, 0, 0, kVaWidth,
+                               kVaHeight, nullptr, nullptr, wc.hInstance, nullptr);
     return CreateWindowExW(0, wc.lpszClassName, L"d3d9probe", WS_OVERLAPPEDWINDOW, 0, 0, kSize, kSize, nullptr,
                            nullptr, wc.hInstance, nullptr);
 }
 
-int Run(bool on12, int frames, int draws) {
+int Run(bool on12, int frames, int draws, bool va) {
     HMODULE d3d9 = LoadLibraryW(L"d3d9.dll");
     if (!d3d9) {
         Say("d3d9.dll: not loaded (%lu)\n", GetLastError());
@@ -130,14 +135,20 @@ int Run(bool on12, int frames, int draws) {
             caps.MaxTextureWidth, caps.MaxTextureHeight, caps.NumSimultaneousRTs);
     }
 
-    HWND hwnd = HiddenWindow();
+    HWND hwnd = ProbeWindow(va);
+    if (va && !hwnd) {
+        Say("VA window creation failed (%lu)\n", GetLastError());
+        d3d->Release();
+        return 2;
+    }
     D3DPRESENT_PARAMETERS pp = {};
     pp.Windowed = TRUE;
     pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-    pp.BackBufferFormat = D3DFMT_UNKNOWN;
-    pp.BackBufferWidth = kSize;
-    pp.BackBufferHeight = kSize;
+    pp.BackBufferFormat = va ? D3DFMT_X8R8G8B8 : D3DFMT_UNKNOWN;
+    pp.BackBufferWidth = va ? kVaWidth : kSize;
+    pp.BackBufferHeight = va ? kVaHeight : kSize;
     pp.hDeviceWindow = hwnd;
+    const D3DPRESENT_PARAMETERS initial = pp;
     IDirect3DDevice9Ex *dev = nullptr;
     const DWORD vpModes[2] = {D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCREATE_SOFTWARE_VERTEXPROCESSING};
     for (DWORD vp : vpModes) {
@@ -152,9 +163,18 @@ int Run(bool on12, int frames, int draws) {
         d3d->Release();
         return 2;
     }
-    IUnknown *on12dev = nullptr;
+    IDirect3DDevice9On12 *on12dev = nullptr;
     HRESULT qi = dev->QueryInterface(IID_IDirect3DDevice9On12, (void **)&on12dev);
     Say("device on the 9On12 layer: %s (QueryInterface 0x%08lX)\n", SUCCEEDED(qi) ? "yes" : "no", (unsigned long)qi);
+    if (va) {
+        Modules();
+        const int rc = VaPressure(d3d, dev, on12dev, initial);
+        if (on12dev) on12dev->Release();
+        dev->Release();
+        d3d->Release();
+        DestroyWindow(hwnd);
+        return rc;
+    }
     if (on12dev) on12dev->Release();
 
     IDirect3DSurface9 *rt = nullptr, *sys = nullptr;
@@ -246,13 +266,16 @@ int Run(bool on12, int frames, int draws) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    bool on12 = false;
+    bool on12 = false, va = false;
     int frames = 200, draws = 100;
     const char *out = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--help")) {
-            printf("d3d9probe [--mode default|on12] [--frames N] [--draws N] [--out file]\n");
+            printf("d3d9probe [--mode default|on12] [--va | --frames N --draws N] [--out file]\n"
+                   "  --va   measure x86 process VA during windowed D3D9On12 presents (no pixel verdict)\n");
             return 0;
+        } else if (!strcmp(argv[i], "--va")) {
+            va = true;
         } else if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
             const char *m = argv[++i];
             if (!strcmp(m, "on12")) on12 = true;
@@ -271,11 +294,17 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+#if !defined(_M_IX86)
+    if (va) {
+        fprintf(stderr, "--va needs the x86 build\n");
+        return 4;
+    }
+#endif
     if (out) {
         if (fopen_s(&g_out, out, "w") != 0 || !g_out) g_out = stdout;
     }
     Say("d3d9probe mode %s pid %lu\n", on12 ? "on12" : "default", GetCurrentProcessId());
-    int rc = Run(on12, frames, draws);
+    int rc = Run(on12, frames, draws, va);
     if (g_out != stdout) fclose(g_out);
     return rc;
 }

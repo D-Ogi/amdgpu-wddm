@@ -18,8 +18,13 @@ function ExtractBlock([string]$src,[string]$start,[string]$end,[string]$label){
 
 $retry = [regex]::Matches($text, '(?m)^#define BC250_WDDM_REPORT_RETRY_MAX [^\r\n]+')
 if ($retry.Count -ne 1) { throw "BC250_WDDM_REPORT_RETRY_MAX: $($retry.Count) definitions in wddm.c, 1 expected" }
-$inc = $retry[0].Value + "`r`n" +
-       (ExtractBlock $text 'static BOOLEAN WddmReport(' '// The pairing counters, under Lock.' 'WddmReport') + "`r`n" +
+# The report path asks WddmNodeRingPendingLocked, which the Phoenix branch of wddm.c defines as a function over
+# the node's ring and the other branch as a macro over the pending query of one ring. Both branches come out, so
+# the host build takes the branch of its own flavour instead of a restated one.
+$nodeRing = [regex]::Match($text, '(?s)#if defined\(AMDGPU_WDDM_LAB_FLAVOUR\) && defined\(AMDGPU_WDDM_PHOENIX_KMD\)\r?\nstatic BOOLEAN WddmNodeRingPendingLocked\(.*?#endif\r?\n')
+if(-not $nodeRing.Success){throw 'wddm.c: the WddmNodeRingPendingLocked block is not there any more'}
+$inc = $retry[0].Value + "`r`n" + $nodeRing.Value +
+       (ExtractBlock $text 'static BOOLEAN WddmReportCore(' 'static BOOLEAN WddmReportOtgVsync(' 'WddmReport') + "`r`n" +
        (ExtractBlock $text 'static void WddmPairingReport(' '// The one place that calls DxgkCbNotifyDpc' 'WddmPairingReport') + "`r`n" +
        (ExtractBlock $text 'static void WddmNotifyDpcNow(' '// Caller holds Lock. TRUE when any node has a pending' 'WddmNotifyDpcNow') + "`r`n" +
        (ExtractBlock $text 'static BOOLEAN WddmHasPendingReportLocked(' 'static void WddmRecordCompletionLocked(' 'WddmHasPendingReportLocked') + "`r`n" +

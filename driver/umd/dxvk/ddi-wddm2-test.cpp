@@ -24,6 +24,7 @@
 #include "log-lines-test.h"
 #include "memory-budget.h"
 #include "scanout-primary.h"
+#include "../../kmd/scanout_admit.h"
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -236,6 +237,13 @@ void direct_flip_rule() {
     CHECK(has_rule(BC250_DIRECT_FLIP_COMPOSITOR_SCANNABLE,[](RuntimeSurface &,RuntimeSurface &b) { b.scanout=false; }));
     CHECK(has_rule(BC250_DIRECT_FLIP_CLIENT_SCANNABLE,[](RuntimeSurface &a,RuntimeSurface &b) { a.scanout=false; b.scanout=false; }));
     CHECK(has_rule(BC250_DIRECT_FLIP_VIDPN_SOURCE,[](RuntimeSurface &,RuntimeSurface &b) { b.vidpn_source=1; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_OK,[](RuntimeSurface &a,RuntimeSurface &b) { a.vidpn_source=1; b.vidpn_source=1; }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_VIDPN_SOURCE,[](RuntimeSurface &a,RuntimeSurface &b) {
+        a.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED; b.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+    }));
+    CHECK(has_rule(BC250_DIRECT_FLIP_VIDPN_SOURCE,[](RuntimeSurface &,RuntimeSurface &b) {
+        b.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+    }));
     CHECK(has_rule(BC250_DIRECT_FLIP_GEOMETRY,[](RuntimeSurface &,RuntimeSurface &b) { b.desc.Width=1280; }));
     CHECK(has_rule(BC250_DIRECT_FLIP_GEOMETRY,[](RuntimeSurface &,RuntimeSurface &b) { b.desc.Height=1080; }));
     CHECK(has_rule(BC250_DIRECT_FLIP_PITCH,[](RuntimeSurface &,RuntimeSurface &b) { b.pitch=5120; }));
@@ -602,6 +610,37 @@ void adapter_policy() {
         without_fl12(fl12_1_caps()),BC250_HOST_POLICY_SPARSE)==E_INVALIDARG && !handle.owner && !failed.owner);
 }
 }
+// Pass the actual shared primary to the kernel rules. A compositor
+// primary must reach the plane even when rotation closes client DirectFlip.
+static void check_primary_flip(const RuntimeSurfaceRequest &request,UINT width,UINT height,int expected) {
+    constexpr unsigned long local=1,aperture=2; // The segment IDs of the display driver.
+    const auto &record=request.texture;
+    const auto &surface=request.surface;
+    CHECK(request.primary && request.shared);
+    BC250_GDI_ALLOCATION_POLICY policy{};
+    CHECK(WddmGdiRecordPolicy(&record,sizeof(record),&policy));
+    BC250_SCANOUT_CANDIDATE c{};
+    c.ScanoutRequested=Bc250SurfaceResourceScanout(&record,sizeof(record));
+    c.Scannable=WddmGdiScannable(&policy);
+    c.Segment=policy.Aperture ? aperture : local;
+    c.Width=surface.Width; c.Height=surface.Height; c.Pitch=surface.Pitch;
+    c.Format=surface.Format; c.Size=surface.Size;
+    c.Address=BC250_SCANOUT_ADDRESS_ALIGNMENT;
+    unsigned long pitch=1;
+    unsigned long long bytes=1;
+    CHECK(Bc250ScanoutAdmit(&c,width,height,local,&pitch,&bytes)==expected);
+    if (expected==BC250_SCANOUT_ADMIT_OK) {
+        CHECK(c.ScanoutRequested && c.Scannable && c.Segment==local);
+        CHECK(pitch==surface.Pitch && bytes==static_cast<unsigned long long>(pitch)*height);
+        // Keep the record and change only residency. The plane must refuse it.
+        c.Segment=aperture;
+        CHECK(Bc250ScanoutAdmit(&c,width,height,local,&pitch,&bytes)==BC250_SCANOUT_SEGMENT);
+    } else {
+        CHECK(!c.ScanoutRequested && !c.Scannable && c.Segment==aperture);
+        CHECK(pitch==1 && bytes==1);
+    }
+}
+
 // M15.14 increment 3: the D3D11 shell's scan-out primary (scanout-primary.h). The switch and the router's
 // DwmForceCpu reading, then a fullscreen primary through convert_runtime_resource against the trailer of
 // each create, one stand-down per clause, and the record the compositor's side must take.
@@ -743,12 +782,33 @@ void scanout_primary() {
     CHECK(scanout_primary_decide(&byDefault,true,0,87,1920,1200,7680).admitted);
     queries=adapterQueries;
     CHECK(scanout_primary_decide(&off,true,0,87,1920,1200,7680).reason==R::Off);
-    // A buffer without a primary descriptor (a windowed flip-model chain, M746) and a foreign video present
-    // source stand down before the query too.
+    // A buffer without a primary descriptor (a windowed flip-model chain, M746) and an uninitialized video
+    // present source stand down before the query; source_count range bounds and single_active_source apply.
     CHECK(scanout_primary_decide(&on,false,0,87,1920,1200,7680).reason==R::NotPrimary);
+    // Legacy v1 trailer (source_count == 0 -> 1u) rejects source 1 as out-of-range.
     primary.VidPnSourceId=1;
-    CHECK(composed(&on) && request.vidpn_source==1 && adapterQueries==queries);
+    CHECK(composed(&on) && request.vidpn_source==1 && adapterQueries==queries+1);
     CHECK(scanout_primary_decide(&on,true,1,87,1920,1200,7680).reason==R::VidPnSource);
+    // SourceCount = 4, active_sources = 1, single_active_source = 1 admits source 1 and refuses 0 and 4.
+    {
+        const UINT savedTrailerFlags=trailerFlags;
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,1u,1u);
+        queries=adapterQueries;
+        CHECK(convert(&on)==S_OK && request.scanout && request.vidpn_source==1 && adapterQueries==queries+1);
+        CHECK(scanout_primary_decide(&on,true,1,87,1920,1200,7680).admitted);
+        CHECK(scanout_primary_decide(&on,true,0,87,1920,1200,7680).reason==R::VidPnSource);
+        CHECK(scanout_primary_decide(&on,true,4,87,1920,1200,7680).reason==R::VidPnSource);
+        // Active_sources = 2 (MULTI_SOURCE): app primary stands down; compositor primary admitted for < 4, refused for 4.
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,2u,0u);
+        CHECK(scanout_primary_decide(&on,true,1,87,1920,1200,7680).reason==R::VidPnSource);
+        CHECK(scanout_primary_decide(&on,true,1,87,1920,1200,7680,0,0,false,true).admitted);
+        CHECK(scanout_primary_decide(&on,true,4,87,1920,1200,7680,0,0,false,true).reason==R::VidPnSource);
+        trailerFlags=savedTrailerFlags;
+    }
+    queries=adapterQueries;
+    primary.VidPnSourceId=D3DDDI_ID_UNINITIALIZED;
+    CHECK(composed(&on) && request.vidpn_source==D3DDDI_ID_UNINITIALIZED && adapterQueries==queries);
+    CHECK(scanout_primary_decide(&on,true,D3DDDI_ID_UNINITIALIZED,87,1920,1200,7680).reason==R::VidPnSource);
     primary.VidPnSourceId=0;
     auto window=desc; window.pPrimaryDesc=nullptr;
     window.MiscFlags=D3D10_DDI_RESOURCE_MISC_SHARED|D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE;
@@ -805,6 +865,7 @@ void scanout_primary() {
     CHECK(scanout_primary_decide(&off,true,0,87,1920,1080,7680,1920,1080).reason==R::Off);
     CHECK(scanout_primary_decide(&on,false,0,87,1920,1080,7680,1920,1080).reason==R::NotPrimary);
     CHECK(scanout_primary_decide(&on,true,1,87,1920,1080,7680,1920,1080).reason==R::VidPnSource);
+    CHECK(scanout_primary_decide(&on,true,D3DDDI_ID_UNINITIALIZED,87,1920,1080,7680,1920,1080).reason==R::VidPnSource);
     CHECK(scanout_primary_decide(&on,true,0,UINT(DXGI_FORMAT_R10G10B10A2_UNORM),1920,1080,7680,1920,1080).reason==
           R::Format);
     CHECK(scanout_primary_decide(&on,true,0,87,1920,1080,7936,1920,1080).reason==R::Pitch);
@@ -877,6 +938,7 @@ void scanout_primary() {
     CHECK(composed(&off) && scanout_primary_decide(&off,true,0,87,1920,1080,7680).reason==R::Off);
     CHECK(scanout_primary_decide(&on,false,0,87,1920,1080,7680).reason==R::NotPrimary);
     CHECK(scanout_primary_decide(&on,true,1,87,1920,1080,7680).reason==R::VidPnSource);
+    CHECK(scanout_primary_decide(&on,true,D3DDDI_ID_UNINITIALIZED,87,1920,1080,7680).reason==R::VidPnSource);
     CHECK(convert_runtime_resource(window,&runtimeResource,request,texture,&on)==S_OK && !request.scanout &&
           !request.primary && request.displayable && !request.texture.Access);
     // BD-223 step R3: with DISPLAYABLE next to DIRECT_FLIP and MPO the window buffer asks too. Its record says
@@ -931,6 +993,20 @@ void scanout_primary() {
             const ScanoutPrimaryDecision closed=shownAs(&on,87,1920,1200,7680);
             CHECK(closed.reason==R::NotPrimary && !closed.displayable && !scanout_primary_record_access(closed));
         }
+        // Multi-source topology stands down non-primary displayable surfaces symmetrically with primaries;
+        // single active source 1 still admits.
+        trailerFlags=open|bc250_scanout_pack_source_topology(4u,2u,0u);
+        {
+            const ScanoutPrimaryDecision multi=shownAs(&on,87,1920,1200,7680);
+            CHECK(multi.reason==R::NotPrimary && !multi.admitted && !multi.displayable &&
+                  !scanout_primary_record_access(multi));
+        }
+        trailerFlags=open|bc250_scanout_pack_source_topology(4u,1u,1u);
+        {
+            const ScanoutPrimaryDecision single1=shownAs(&on,87,1920,1200,7680);
+            CHECK(single1.reason==R::Admitted && single1.admitted && single1.displayable &&
+                  scanout_primary_record_access(single1)==shown);
+        }
         trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO;
     }
     // The MPO flag alone is no trailer, and without it the same chain stays composed.
@@ -981,16 +1057,23 @@ void scanout_primary() {
         const UINT savedFlags=trailerFlags;
         const UINT savedW=trailerWidth,savedH=trailerHeight;
         const UINT savedMipW=mip.TexelWidth,savedMipH=mip.TexelHeight;
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
+        ScanoutSource dwm=on; dwm.compositor=true;
+        trailerFlags=BC250_SCANOUT_CAPS_DESKTOP_GPU|BC250_SCANOUT_CAPS_DIRECT_FLIP;
+        trailerWidth=mip.TexelWidth=1920; trailerHeight=mip.TexelHeight=1200;
+        CHECK(convert(&dwm)==S_OK);
+        check_primary_flip(request,1920,1200,BC250_SCANOUT_ADMIT_OK);
         trailerWidth=1600; trailerHeight=2560;
         mip.TexelWidth=1600; mip.TexelHeight=2560;
         trailerFlags=BC250_SCANOUT_CAPS_DESKTOP_GPU; // DIRECT_FLIP == 0
-        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
-        ScanoutSource dwm=on; dwm.compositor=true;
         // (a) Non-compositor primary with DIRECT_FLIP == 0 -> CapsClosed (BD-247 untouched).
         CHECK(composed(&on) && !WddmGdiRecordScannable(&request.texture,sizeof(request.texture)));
+        check_primary_flip(request,1600,2560,BC250_SCANOUT_SEGMENT);
         CHECK(scanout_primary_decide(&on,true,0,87,1600,2560,6400).reason==R::CapsClosed);
         // (b) Compositor primary with DIRECT_FLIP == 0, valid trailer, desktop_gpu -> Admitted (PRIMARY | SCANOUT).
-        CHECK(convert(&dwm)==S_OK && request.scanout && request.primary && request.vidpn_source==0 &&
+        CHECK(convert(&dwm)==S_OK);
+        check_primary_flip(request,1600,2560,BC250_SCANOUT_ADMIT_OK);
+        CHECK(request.scanout && request.primary && request.vidpn_source==0 &&
               request.texture.Access==(BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT) &&
               request.surface.Pitch==6400 && WddmGdiRecordScannable(&request.texture,sizeof(request.texture)));
         CHECK(scanout_primary_decide(&dwm,true,0,87,1600,2560,6400).reason==R::Admitted);
@@ -1148,6 +1231,69 @@ void compositor_direct_flip_and_mpo() {
             BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
         const bc250_direct_flip_resource bpr=direct_flip_resource_of(badPitch);
         CHECK(bc250_direct_flip_reason(&caps,&bpr,&dr,0)==BC250_DIRECT_FLIP_PITCH);
+        // Asymmetric compositor VidPnSourceId truth table (P019.6 Pre 6c):
+        // - MULTI_SOURCE set (active_sources == 0 or >= 2): refuse ALL pairs (implicit or explicit).
+        // - SourceCount = 4, active_sources = 1, single_active_source = 0 or 1: admit matching active_src,
+        //   reject other sources and any source >= source_count.
+        {
+            bc250_scanout_caps multiCaps=caps;
+            multiCaps.flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,2u,0u);
+            bc250_scanout_caps zeroCaps=caps;
+            zeroCaps.flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,0u,0u);
+            bc250_scanout_caps src4Act0=caps;
+            src4Act0.flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,1u,0u);
+            bc250_scanout_caps src4Act1=caps;
+            src4Act1.flags=BC250_SCANOUT_CAPS_DIRECT_FLIP|bc250_scanout_pack_source_topology(4u,1u,1u);
+            RuntimeSurface cl,cp;
+            init_client(cl,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,
+                BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT);
+            init_compositor(cp,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0,BC250_SURFACE_RESOURCE_PRIMARY);
+            cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED; cp.vidpn_source=0;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_OK);
+            CHECK(direct_flip_reason(src4Act0,&cl,&cp,0)==BC250_DIRECT_FLIP_OK);
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(zeroCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            // Single-source active 0 rejects explicit non-zero sources (1, 2, 4) in normal and IMMEDIATE modes.
+            cp.vidpn_source=1;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(src4Act0,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(caps,&cl,&cp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=1;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(caps,&cl,&cp,D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cp.vidpn_source=4; cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+            CHECK(direct_flip_reason(src4Act0,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            // SourceCount = 4, active_sources = 1, single_active_source = 1 admits source 1 and refuses 0 / 4.
+            cp.vidpn_source=1; cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+            CHECK(direct_flip_reason(src4Act1,&cl,&cp,0)==BC250_DIRECT_FLIP_OK);
+            cl.vidpn_source=1;
+            CHECK(direct_flip_reason(src4Act1,&cl,&cp,0)==BC250_DIRECT_FLIP_OK);
+            cl.vidpn_source=0;
+            CHECK(direct_flip_reason(src4Act1,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=4;
+            CHECK(direct_flip_reason(src4Act1,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED; cp.vidpn_source=0;
+            CHECK(direct_flip_reason(src4Act1,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            // MULTI_SOURCE stands down ALL explicit pairs too.
+            cp.vidpn_source=1; cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=1;
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            cl.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED; cp.vidpn_source=BC250_VIDPN_SOURCE_UNINITIALIZED;
+            CHECK(direct_flip_reason(caps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(multiCaps,&cl,&cp,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            // App-side created primaries also respect source_count and active_src when evaluated with caps.
+            RuntimeSurface appA,appB;
+            init_compositor(appA,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0,BC250_SURFACE_RESOURCE_PRIMARY);
+            init_compositor(appB,DXGI_FORMAT_B8G8R8A8_UNORM,1920,1200,7680,0,BC250_SURFACE_RESOURCE_PRIMARY);
+            appA.scanout=true; appB.scanout=true;
+            appA.vidpn_source=1; appB.vidpn_source=1;
+            CHECK(direct_flip_reason(src4Act1,&appA,&appB,0)==BC250_DIRECT_FLIP_OK);
+            CHECK(direct_flip_reason(src4Act0,&appA,&appB,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            CHECK(direct_flip_reason(multiCaps,&appA,&appB,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+            appA.vidpn_source=4; appB.vidpn_source=4;
+            CHECK(direct_flip_reason(src4Act1,&appA,&appB,0)==BC250_DIRECT_FLIP_VIDPN_SOURCE);
+        }
     }
     // Cross-format RGBA8 client + BGRA8 compositor: admitted with PLANE_FORMATS when flags==0,
     // refused by K4 with D3D11_1DDI_CHECK_DIRECT_FLIP_IMMEDIATE.
@@ -1253,13 +1399,40 @@ void compositor_direct_flip_and_mpo() {
         CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
         cs.Format=DXGI_FORMAT_B8G8R8A8_UNORM; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; cs.Supported=TRUE;
         CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
-        // Foreign VidPn source -> safe defaults / unsupported.
+        // Legacy single-source (source_count == 1) refuses VidPnSourceId == 1 and UNINITIALIZED;
+        // 4-source trailer admits VidPnSourceId == 1 (< 4) and refuses VidPnSourceId == 4 (>= 4).
         mpoCaps.VidPnSourceId=1; mpoCaps.MultiplaneOverlayCaps={};
         CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
               mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
               mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==0);
-        cs.VidPnSourceId=1; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; cs.Supported=TRUE;
+        cs.VidPnSourceId=1; cs.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709; cs.Supported=TRUE;
         CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO|
+            bc250_scanout_pack_source_topology(4u,1u,1u);
+        mpoCaps.VidPnSourceId=1; mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==1);
+        mpoCaps.VidPnSourceId=4; mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==0);
+        trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO;
+        mpoCaps.VidPnSourceId=D3DDDI_ID_UNINITIALIZED; mpoCaps.MultiplaneOverlayCaps={};
+        CHECK(dxgi.pfnGetMultiplaneOverlayCaps(&mpoCaps)==S_OK &&
+              mpoCaps.MultiplaneOverlayCaps.MaxPlanes==1 &&
+              mpoCaps.MultiplaneOverlayCaps.NumCapabilityGroups==0);
+        cs.VidPnSourceId=D3DDDI_ID_UNINITIALIZED; cs.ColorSpace=D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        cs.Supported=TRUE;
+        CHECK(dxgi.pfnCheckMultiplaneOverlayColorSpaceSupport(&cs)==S_OK && cs.Supported==FALSE);
+        // VBlankPacer source selection: explicit preferred source wins over fallback; UNINITIALIZED uses fallback.
+        static_assert(VBlankPacer::select_source(1u,0u)==1u);
+        static_assert(VBlankPacer::select_source(0u,1u)==0u);
+        static_assert(VBlankPacer::select_source(BC250_VIDPN_SOURCE_UNINITIALIZED,2u)==2u);
+        CHECK(VBlankPacer::select_source(1u,0u)==1u &&
+              VBlankPacer::select_source(0u,1u)==0u &&
+              VBlankPacer::select_source(BC250_VIDPN_SOURCE_UNINITIALIZED,2u)==2u);
         // With MPO_PLANE1 + PLANE_FORMATS + SOURCE_MODE_10BIT: 2 planes, RGBA8 and RGB10A2 admitted, FP16 refused.
         trailerFlags=BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_MPO|BC250_SCANOUT_CAPS_MPO_PLANE1|
             BC250_SCANOUT_CAPS_PLANE_FORMATS|BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
@@ -1853,6 +2026,24 @@ void map_default_texture_ddi() {
         HRESULT STDMETHODCALLTYPE FinishCommandList(BOOL,ID3D11CommandList **) override { return E_NOTIMPL; }
     } stubCtx;
 
+    // DXVA buffers have no engine object. The map still checks the DDI arguments.
+    {
+        unsigned char bytes[32]{};
+        DdiResource input{};
+        input.decoder_bytes=bytes;
+        input.decoder_bytes_size=sizeof(bytes);
+        D3D10DDI_MAPPED_SUBRESOURCE view{};
+        CHECK(dispatch_resource_map(stubCtx,input,0,D3D10_DDI_MAP_WRITE,D3D10_DDI_MAP_FLAG_DONOTWAIT,&view)==S_OK);
+        CHECK(view.pData==bytes && view.RowPitch==sizeof(bytes) && view.DepthPitch==sizeof(bytes));
+        dispatch_resource_unmap(stubCtx,input,0);
+        CHECK(dispatch_resource_map(stubCtx,input,1,D3D10_DDI_MAP_WRITE,0,&view)==D3DDDIERR_DEVICEREMOVED);
+        CHECK(!view.pData && !view.RowPitch && !view.DepthPitch);
+        CHECK(dispatch_resource_map(stubCtx,input,0,D3D10_DDI_MAP_WRITE,0,nullptr)==D3DDDIERR_DEVICEREMOVED);
+        CHECK(dispatch_resource_map(stubCtx,input,0,D3D10_DDI_MAP_WRITE,0x80000000u,&view)==D3DDDIERR_DEVICEREMOVED);
+        input.decoder_bytes_size=0;
+        CHECK(dispatch_resource_map(stubCtx,input,0,D3D10_DDI_MAP_READ,0,&view)==D3DDDIERR_DEVICEREMOVED);
+        CHECK(stubCtx.mapCalls==0 && stubCtx.unmapCalls==0);
+    }
     tex2d.object=reinterpret_cast<ID3D11Resource *>(1);
     // NULL output (D3D11.3 DEFAULT + UNDEFINED) forwards nullptr to engine and succeeds.
     CHECK(dispatch_resource_map(stubCtx,tex2d,2,D3D10_DDI_MAP_READ,0,nullptr)==S_OK);

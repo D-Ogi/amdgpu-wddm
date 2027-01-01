@@ -9,6 +9,8 @@
 #include "ivsrcid/gfx/irqsrcs_gfx_11_0_0.h"
 #include "ivsrcid/vcn/irqsrcs_vcn_4_0.h"
 
+_Static_assert(NAGI_PHX_IH_CLIENTID_DCN == SOC21_IH_CLIENTID_DCN,
+               "Public IH DCN client ID must match Linux v7.3 SOC21_IH_CLIENTID_DCN");
 _Static_assert(NAGI_PHX_IH_CLIENTID_GFX == SOC21_IH_CLIENTID_GFX,
                "Public IH GFX client ID must match Linux v7.3 SOC21_IH_CLIENTID_GFX");
 _Static_assert(NAGI_PHX_IH_CLIENTID_VCN == SOC15_IH_CLIENTID_VCN,
@@ -383,6 +385,9 @@ int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
         return -ENOMEM;
     }
     outer = ring->count_dw == 0;
+#if defined(NAGI_PHX_RELEASE_NO_VCN)
+    vcn = false;
+#else
     vcn = ring->funcs && ring->funcs->type == AMDGPU_RING_TYPE_VCN_ENC;
     if (outer && vcn) {
         /* Finish a concurrent idle transition before the RPTR read. A fresh
@@ -392,6 +397,7 @@ int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
             return rc;
         }
     }
+#endif
     if (!restarted && ring->funcs && ring->funcs->get_rptr && ring_dw > 0ULL) {
         NagiPhxAdapter *a = ring->adev ? nagi_phx_from_adev(ring->adev) : NULL;
         uint64_t hw_rptr = ring->funcs->get_rptr(ring);
@@ -2930,6 +2936,22 @@ int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
                 (void)src->funcs->process(&adapter->adev, src, &entry);
             } else {
                 nagi_phx_log(adapter, 3u, "IH6 DPC: DF fault (unregistered)");
+            }
+        } else if (entry.client_id == SOC21_IH_CLIENTID_DCN) {
+            if (entry.src_id == NAGI_PHX_IRQSRC_DCN_HPD) {
+                uint32_t ctx_id = entry.src_data[0] & 0xFFu;
+                if (ctx_id <= 4u) {
+                    st.dcn_hpd_long_mask |= (1u << ctx_id);
+                } else if (ctx_id >= 6u && ctx_id <= 10u) {
+                    st.dcn_hpd_rx_mask |= (1u << (ctx_id - 6u));
+                } else {
+                    st.unhandled_count++;
+                }
+            } else if (entry.src_id >= NAGI_PHX_IRQSRC_DCN_VUPDATE_FIRST &&
+                       entry.src_id <= NAGI_PHX_IRQSRC_DCN_VUPDATE_LAST) {
+                /* Single-owner DIRQL VSync interrupt: acknowledged in DIRQL, ignored in DPC. */
+            } else {
+                st.unhandled_count++;
             }
         } else {
             st.unhandled_count++;

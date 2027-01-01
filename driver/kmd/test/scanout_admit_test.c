@@ -480,6 +480,19 @@ int main(void)
                           BC250_SCANOUT_CAPS_DESKTOP_GPU;
             CHECK(bc250_scanout_displayable_open(&shown));
             CHECK(bc250_scanout_caps_desktop_gpu(&shown));
+            {
+                struct bc250_scanout_caps topo = shown;
+                topo.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_DISPLAYABLE |
+                             bc250_scanout_pack_source_topology(4u, 2u, 0u);
+                CHECK(!bc250_scanout_displayable_open(&topo));
+                topo.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_DISPLAYABLE |
+                             bc250_scanout_pack_source_topology(4u, 1u, 1u);
+                CHECK(bc250_scanout_displayable_open(&topo));
+                topo.flags = BC250_SCANOUT_CAPS_DIRECT_FLIP | BC250_SCANOUT_CAPS_MPO | BC250_SCANOUT_CAPS_DISPLAYABLE |
+                             (1u << BC250_SCANOUT_CAPS_SOURCE_COUNT_SHIFT) |
+                             (2u << BC250_SCANOUT_CAPS_SINGLE_ACTIVE_SOURCE_SHIFT);
+                CHECK(!bc250_scanout_displayable_open(&topo));
+            }
             shown.magic ^= 1u;
             CHECK(!bc250_scanout_displayable_open(&shown) && !bc250_scanout_caps_desktop_gpu(&shown));
             shown.magic ^= 1u; shown.version += 1u;

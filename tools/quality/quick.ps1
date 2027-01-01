@@ -259,7 +259,7 @@ Check 'dev-swap' { $env:BC250_TEST_TMP=(New-Item -ItemType Directory -Force "$Ou
  Check 'tool-python-suites' {
   $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\tool-python-suites").FullName; $env:TEMP=$env:BC250_TEST_OUT; $env:TMP=$env:TEMP
   foreach($suite in 'compute\hip\tools','tools\fwinfo','tools\nagi-usb-creator\tests','tools\packagecheck','tools\runcompare','tools\spi-smu',
-      'tools\win\bc250mon','tools\win\d3d11bench','tools\win\d3d12caps','tools\win\d3d12queue','tools\win\perf-tensor') {
+      'tools\win\bc250mon','tools\win\d3d11bench','tools\win\d3d12caps','tools\win\d3d9probe','tools\win\d3d12queue','tools\win\perf-tensor') {
    & python -B -m unittest discover -s "$repo\$suite"; if($LASTEXITCODE -ne 0){throw "$suite failed"}
   }
  }
@@ -356,8 +356,12 @@ Check 'wddm-contract-tests' { & python -B "$repo\tools\wddm_contract_check\test_
  # the tester.39 package run of 2026-11-24 09:15Z, beside other work on the development PC, the suite stopped it at 180 s (180.75 s).
  # 600 s is 3.3 times the old limit.
  Check 'third-party-doc' { & python -B "$repo\tools\release\third_party_doc.py" --repo $repo --workspace $Workspace; if($LASTEXITCODE -eq 0){ $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\third-party-doc").FullName; & python -B -m unittest discover -s "$repo\tools\release" -p 'test_third_party_doc.py' } }
+ # The job queue that compiles the Direct3D 12 module: order, limits and the first failure, with stand-in commands.
+ Check 'd3d12-build-queue' { & pwsh -NoProfile -File "$repo\tools\build\test-d3d12-build.ps1" -OutputDir "$Out\d3d12-build-queue" }
  Check 'sdk-compiler-arguments' { & pwsh -NoProfile -File "$repo\tools\build\test-sdk-compiler.ps1" }
 # One image from two trees and two output directories with the reproducible flags of umd-compiler.ps1 (BD-268).
+# The debug path maps of the Vulkan headers in a RADV build: a missing or different map makes the link hang.
+Check 'radv-header-maps' { & pwsh -NoProfile -File "$repo\tools\build\test-radv-header-maps.ps1" -Out "$Out\radv-header-maps" }
 Check 'pdb-repro' { & pwsh -NoProfile -File "$repo\tools\build\test-pdb-repro.ps1" -Out (New-Item -ItemType Directory -Force "$Out\pdb-repro").FullName }
  Check 'release-flavour' { & python -m unittest discover -s "$repo\tools\release" -p 'test_release_flavour.py' }
  # BD-167: the source lookup of the flavour byte check (tools/release/flavour_bytes.py) on a throwaway repository. A
@@ -382,7 +386,7 @@ Check 'pdb-repro' { & pwsh -NoProfile -File "$repo\tools\build\test-pdb-repro.ps
  Check 'version-stamp-records' { & python -m unittest discover -s "$repo\tools\build" -p 'test_versionstamp_records.py' }
  # The driver package's own AddReg against the release defaults table (BD-091): every setting the INF writes is the
  # released value and carries NOCLOBBER, so no install outside our installer closes a gate while another stays open.
- Check 'inf-gates' { & python "$repo\tools\quality\inf_gates.py" --inf "$repo\driver\kmd\bc250kmd.inf" --defaults "$repo\tools\release\installer\registry-defaults.json" --out "$Out\inf-gates" }
+ Check 'inf-gates' { & python "$repo\tools\quality\inf_gates.py" --defaults "$repo\tools\release\installer\registry-defaults.json" --out "$Out\inf-gates" }
 Check 'family-manifest' { & python -B "$repo\tools\quality\family_manifest_check.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_family_manifest_check.py' }; if($LASTEXITCODE -eq 0){ & powershell -NoProfile -NonInteractive -File "$repo\tools\release\test-families.ps1" } }
  # BD-190: every setting the KMD reads is a catalog entry with the same code default. A name outside the catalog
  # reads as 0 at run time, which turned the boot logo and the lab diagnostics off without a log line.
@@ -428,7 +432,13 @@ Check 'bd167probe' { & pwsh -NoProfile -File "$repo\tools\win\bd167probe\test-ho
  Check 'driver-state-infverif' {
   $infverif=Join-Path $Kits 'microsoft.windows.wdk.x64\c\tools\10.0.26100.0\x64\infverif.exe'
   if(-not (Test-Path -LiteralPath $infverif)){throw "InfVerif is required: $infverif"}
-  & $infverif /h /v "$repo\driver\kmd\bc250kmd.inf"
+  $famDoc = Get-Content -LiteralPath "$repo\driver\families.json" -Raw | ConvertFrom-Json
+  $relInfs = @($famDoc.families | Where-Object { $_.status -eq 'release' } | ForEach-Object { $_.inf } | Select-Object -Unique)
+  if ($relInfs.Count -eq 0) { throw 'driver/families.json declares no release INFs' }
+  foreach ($relInf in $relInfs) {
+   & $infverif /h /v (Join-Path $repo $relInf)
+   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
  }
  # Upgrade defaults and explicit clock choices must survive the same registry writes as an installation.
  Check 'registry-defaults' { & powershell -NoProfile -File "$repo\tools\release\test-registry-defaults.ps1" }
@@ -1045,6 +1055,12 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='connector-link-open-cleanup';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitOpenCleanup','-ExpectFailure')}
   @{n='connector-link-cold-recovery';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitColdRecovery','-ExpectFailure')}
   @{n='connector-link-prepare-cleanup';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitPrepareCleanup','-ExpectFailure')}
+  @{n='connector-link-adopted-vrr';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-AdoptWithoutVrr','-ExpectFailure')}
+  @{n='connector-link-adopted-sound';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-AdoptWithoutSound','-ExpectFailure')}
+  @{n='connector-link-offer-fallback';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OfferWithoutFallback','-ExpectFailure')}
+  @{n='connector-link-offer-end';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OfferWithoutEnd','-ExpectFailure')}
+  @{n='connector-link-aux-open-leave';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-AuxOpenLeave','-ExpectFailure')}
+  @{n='connector-link-offer-retains-failure';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OfferRetainsFailure','-ExpectFailure')}
   @{n='connector-link-first-failure';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitFirstFailure','-ExpectFailure')}
   @{n='connector-link-nested-hdmi';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-NestedHdmiStop','-ExpectFailure')}
   @{n='connector-link-diagnostic-replay';s='driver\kmd\test\run_connector_link.ps1';a=@('-Kits',$Kits,'-OmitDiagnosticReplay','-ExpectFailure')}
@@ -1255,6 +1271,10 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='large-pages-combined-sizes-drop-2mib';s='driver\kmd\test\run_large_pages_combined.ps1';a=@('-Root',$Workspace,'-Mutation','sizes-drop-2mib');Fails=$true}
   @{n='log-keep';s='driver\kmd\test\run_log_keep.ps1';a=@('-Root',$Workspace)}
   @{n='log-keep-no-lock';s='driver\kmd\test\run_log_keep.ps1';a=@('-Root',$Workspace,'-NoLock');Fails=$true}
+  @{n='log-summary';s='driver\kmd\test\run_log_summary.ps1';a=@('-Root',$Workspace)}
+  @{n='log-summary-old-order';s='driver\kmd\test\run_log_summary.ps1';a=@('-Root',$Workspace,'-Mutation','old-order');Fails=$true}
+  @{n='log-summary-zero-dropped';s='driver\kmd\test\run_log_summary.ps1';a=@('-Root',$Workspace,'-Mutation','zero-dropped');Fails=$true}
+  @{n='log-summary-no-ex-tail';s='driver\kmd\test\run_log_summary.ps1';a=@('-Root',$Workspace,'-Mutation','no-ex-tail');Fails=$true}
   @{n='guard-start';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace)}
   # BD-122: the start record, and the four pre-fix behaviours as its controls, one per requirement.
   @{n='start-record';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace)}
@@ -1530,6 +1550,17 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-dcn314-scanout-ignore-pitch-mask';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-IgnorePitchMaskBeforeZero');Fails=$true}
   @{n='phoenix-dcn314-scanout-skip-dcc-bounds';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-SkipDccMetaBounds');Fails=$true}
   @{n='phoenix-dcn314-m6a';s='driver\kmd\test\run_phoenix_dcn314_m6a.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-dmub-smu';s='driver\kmd\test\run_phoenix_dmub_smu.ps1';a=@('-Root',$Workspace,'-Mutations')}
+  @{n='phoenix-dcn314-ext';s='driver\kmd\test\run_phoenix_dcn314_ext.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-dcn314-ext-mutations';s='driver\kmd\test\run_phoenix_dcn314_ext.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
+  @{n='synthetic-adapter';s='driver\kmd\test\run_synthetic_adapter.ps1';a=@('-Root',$Workspace)}
+  @{n='synthetic-adapter-mutations';s='driver\kmd\test\run_synthetic_adapter.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
+  @{n='sensor-snapshot';s='driver\kmd\test\run_sensor_snapshot.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-dcn314-dp';s='driver\kmd\test\run_phoenix_dcn314_dp.ps1';a=@('-Root',$Workspace,'-Mutations')}
+  @{n='phoenix-route-alloc';s='driver\kmd\test\run_phoenix_route_alloc.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
+  @{n='phoenix-dual-pipe';s='driver\kmd\test\run_phoenix_dual_pipe.ps1';a=@('-Root',$Workspace,'-Mutations')}
+  @{n='phoenix-dual-real-wiring';s='driver\kmd\test\run_phoenix_dual_real_wiring.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-dual-kmd';s='driver\kmd\test\run_phoenix_dual_kmd.ps1';a=@('-Root',$Workspace)}
   @{n='phoenix-e2e-integration';s='driver\kmd\test\run_phoenix_e2e_integration.ps1';a=@('-Root',$Workspace)}
   @{n='wddm29-iommu-wiring';s='driver\kmd\test\run_wddm29_iommu_wiring.ps1';a=@('-Root',$Workspace)}
   @{n='phoenix-preempt-atomicity';s='driver\kmd\test\run_phoenix_preempt_atomicity.ps1';a=@('-Root',$Workspace)}
@@ -1561,6 +1592,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='retained-power-drain-none';s='driver\kmd\test\run_retained_power.ps1';a=@('-Root',$Workspace,'-DrainNone');Fails=$true}
   @{n='retained-power-drain-watchdog';s='driver\kmd\test\run_retained_power.ps1';a=@('-Root',$Workspace,'-DrainWatchdog');Fails=$true}
   @{n='retained-power-drain-step-count';s='driver\kmd\test\run_retained_power.ps1';a=@('-Root',$Workspace,'-DrainStepCount');Fails=$true}
+  @{n='retained-power-retire-source0-only';s='driver\kmd\test\run_retained_power.ps1';a=@('-Root',$Workspace,'-RetireSource0Only');Fails=$true}
   @{n='submit-watchdog-CountUnchangedAsActivity';s='driver\kmd\test\run_submit_watchdog.ps1';a=@('-Root',$Workspace,'-CountUnchangedAsActivity');Fails=$true}
   @{n='submit-watchdog-CountPrimeAsActivity';s='driver\kmd\test\run_submit_watchdog.ps1';a=@('-Root',$Workspace,'-CountPrimeAsActivity');Fails=$true}
   @{n='submit-watchdog-CountGapAsActivity';s='driver\kmd\test\run_submit_watchdog.ps1';a=@('-Root',$Workspace,'-CountGapAsActivity');Fails=$true}
@@ -1717,7 +1749,11 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
 @{n='hwmon-store-unread';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-unread');Fails=$true}
 @{n='hwmon-store-undone-always';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-undone-always');Fails=$true}
   @{n='smu-metrics';s='driver\shim\test\run_smu_metrics.ps1';a=@('-Kits',$Kits)}
+  @{n='telemetry-escape';s='driver\kmd\test\run_telemetry_escape.ps1';a=@('-Root',$Workspace)}
+  @{n='display-lifecycle';s='driver\kmd\test\run_display_lifecycle.ps1';a=@('-Root',$Workspace)}
+  @{n='display-lifecycle-mutations';s='driver\kmd\test\run_display_lifecycle.ps1';a=@('-Root',$Workspace,'-Mutation','all')}
   @{n='contract-caps';s='driver\contract\test\run.ps1';a=@('-Kits',$Kits,'-Mesa',"$Workspace\ref\mesa")}
+  @{n='nagi-telemetry';s='driver\contract\test\run_nagi_telemetry.ps1';a=@('-Root',$Workspace,'-Kits',$Kits)}
   # Volume identity (GPT and MBR): pure parser, record bytes and Windows volume round trip.
   @{n='volume-identity';s='driver\common\test\run.ps1';a=@('-Mingw',"$Workspace\toolchain\llvm-mingw-20261020-ucrt-x86_64\bin")}
   # The record pair test: every producer of a shared-surface record against every consumer, both architectures.

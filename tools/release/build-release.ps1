@@ -599,20 +599,54 @@ foreach ($d in Get-ChildItem -LiteralPath $pkg -File -Filter '*.md') {
 }
 '  documents: {0} name no package version but this one ({1})' -f @(Get-ChildItem -LiteralPath $pkg -File -Filter '*.md' | Where-Object { $_.Name -notlike 'RELEASE-NOTES*' }).Count, ((Get-ChildItem -LiteralPath $pkg -File -Filter '*.md' | Where-Object { $_.Name -notlike 'RELEASE-NOTES*' } | ForEach-Object { $_.Name }) -join ', ')
 
-# The AMD firmware is not part of the package: manifest.json carries the pinned list (tools/firmware) and the
-# installer downloads the files at install time.
-$pin = Get-Content -LiteralPath (Join-Path $repo ($sources.firmware.pinned_list -replace '/', '\')) -Raw | ConvertFrom-Json
-if ($pin.commit -ne $sources.firmware.commit -or $sources.firmware.commit -notmatch '^[0-9a-f]{40}$') { throw "firmware commit: pinned list $($pin.commit), release-sources.json $($sources.firmware.commit)" }
+# The AMD firmware is not part of the package: manifest.json carries the pinned per-family lists (tools/firmware)
+# and the installer downloads only the matched family's files at install time (or all families for offline prep).
+. (Join-Path $PSScriptRoot 'installer\families.ps1')
+. (Join-Path $PSScriptRoot 'installer\firmware-package.ps1')
+$releaseFamiliesManifest = Get-DriverFamiliesManifest -ManifestPath (Join-Path $repo 'driver\families.json')
+$releaseFamilies = @($releaseFamiliesManifest.release_families)
+if ($releaseFamilies.Count -eq 0) { throw 'driver/families.json declares no release families' }
+foreach ($rf in $releaseFamilies) {
+    $destInf = Join-Path $pkg ("payload\kmd\$($rf.inf_name)")
+    if (-not (Test-Path -LiteralPath $destInf -PathType Leaf)) {
+        Copy-Item -LiteralPath (Join-Path $repo ($rf.inf -replace '/', '\')) -Destination $destInf -Force
+    }
+}
+if ($sources.firmware.commit -notmatch '^[0-9a-f]{40}$') { throw "firmware commit invalid: $($sources.firmware.commit)" }
 $fwLicence = (Get-FileHash -LiteralPath (Join-Path $lic $sources.firmware.licence.name)).Hash
 if ($fwLicence -ne $sources.firmware.licence.sha256) { throw "licenses\LICENSE.amdgpu is $fwLicence, release-sources.json firmware.licence says $($sources.firmware.licence.sha256)" }
-$fwFiles = @(foreach ($f in $pin.files) { [ordered]@{ name = $f.name; path = "amdgpu/$($f.name)"; sha256 = $f.sha256.ToUpperInvariant(); size = $f.size } })
-$fwFiles += [ordered]@{ name = $sources.firmware.licence.name; path = $sources.firmware.licence.path; sha256 = $sources.firmware.licence.sha256; size = $sources.firmware.licence.size }
-$firmware = [ordered]@{ delivery = 'driver-store-v1'; commit = $sources.firmware.commit; repository = $sources.firmware.repository; url_templates = @($sources.firmware.url_templates); install_dir = '%13%'; files = $fwFiles }
-. (Join-Path $PSScriptRoot 'installer\firmware-package.ps1')
+$fwLicenceRow = [ordered]@{ name = $sources.firmware.licence.name; path = $sources.firmware.licence.path; sha256 = $sources.firmware.licence.sha256; size = $sources.firmware.licence.size }
+$pinnedListsMap = @{}
+if ($sources.firmware.PSObject.Properties['pinned_lists'] -and $sources.firmware.pinned_lists) {
+    foreach ($p in $sources.firmware.pinned_lists.PSObject.Properties) { $pinnedListsMap[[string]$p.Name] = [string]$p.Value }
+} else {
+    $pinnedListsMap['cyan-skillfish'] = [string]$sources.firmware.pinned_list
+    $pinnedListsMap['phoenix'] = 'tools/firmware/phoenix.json'
+}
+$fwFamilies = [ordered]@{}
+$fwFiles = @()
+$fwSeen = @{}
+foreach ($rf in $releaseFamilies) {
+    $fid = [string]$rf.id
+    if (-not $pinnedListsMap.ContainsKey($fid)) { throw "release-sources.json firmware.pinned_lists is missing family '$fid'" }
+    $pin = Get-Content -LiteralPath (Join-Path $repo ($pinnedListsMap[$fid] -replace '/', '\')) -Raw | ConvertFrom-Json
+    if ($pin.commit -ne $sources.firmware.commit) { throw "firmware commit ($fid): pinned list $($pin.commit), release-sources.json $($sources.firmware.commit)" }
+    $famFiles = @(foreach ($f in $pin.files) {
+        [ordered]@{ name = $f.name; path = "amdgpu/$($f.name)"; sha256 = $f.sha256.ToUpperInvariant(); size = $f.size }
+    })
+    foreach ($row in $famFiles) {
+        if (-not $fwSeen.ContainsKey($row.name)) { $fwSeen[$row.name] = $true; $fwFiles += $row }
+    }
+    $famFiles += $fwLicenceRow
+    $fwFamilies[$fid] = [ordered]@{ inf = [string]$rf.inf_name; cat = [string]$rf.cat_name; files = $famFiles }
+}
+$fwFiles += $fwLicenceRow
+$firmware = [ordered]@{ delivery = 'driver-store-v1'; commit = $sources.firmware.commit; repository = $sources.firmware.repository; url_templates = @($sources.firmware.url_templates); install_dir = '%13%'; files = $fwFiles; families = $fwFamilies }
+if (-not (Test-DriverStoreFirmware $firmware)) { throw 'assembled multi-family firmware contract failed validation' }
 if (-not $FirmwareDir) { $FirmwareDir = Join-Path $Root 'ref\linux-firmware__WARN-AMD-blobs-never-commit\amdgpu' }
-Copy-DriverStoreFirmware -Firmware $firmware -FromDir $FirmwareDir -Destination (Join-Path $pkg 'payload\kmd')
 # DriverStore staging is before Inf2Cat. Keep the input pins unchanged; the
-# mapping records the destination of each source slot and the two ICD JSON edits.
+# mapping records the destination of each source slot and the two ICD JSON edits,
+# and renders every release INF in payload/kmd/ against the shared UMD set.
 $driverPackageReport = Join-Path $pkg 'installer\driver-package.json'
 $r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $PSScriptRoot 'driver_package.py'), '--package', $pkg,
     '--sources', $sourcesPath, '--flavour', $Flavour, '--report', $driverPackageReport) -TimeoutSeconds 180
@@ -623,7 +657,7 @@ foreach ($member in $driverPackage.members) { $driverMembersBySource[[string]$me
 $installText = Get-Content -LiteralPath (Join-Path $pkg 'INSTALL.md') -Raw
 foreach ($f in $fwFiles) { if ($installText -notmatch [regex]::Escape($f.sha256.ToLowerInvariant())) { throw "INSTALL.md (GPU firmware) does not list $($f.name) with SHA256 $($f.sha256)" } }
 if ($installText -notmatch $firmware.commit) { throw "INSTALL.md (GPU firmware) does not name linux-firmware $($firmware.commit)" }
-'  firmware: {0} files at linux-firmware {1}, downloaded by the installer' -f $fwFiles.Count, $firmware.commit
+'  firmware: {0} unique files across {1} family sets at linux-firmware {2}, downloaded by the installer' -f $fwFiles.Count, $releaseFamilies.Count, $firmware.commit
 # tester.1-6 shipped a cgit "Not found" page as LICENSE.amdgpu: no licence text may be a web page.
 foreach ($f in Get-ChildItem -LiteralPath $lic -File) {
     if ((Get-Content -LiteralPath $f.FullName -TotalCount 3) -match '(?i)<!DOCTYPE|<html') { throw "licenses\$($f.Name) is a web page, not a licence text" }
@@ -696,16 +730,21 @@ $DriverVer = $mappedQuad
 # tie: tester.29 and 29v2 both said 10/12/2026,0.7.216.100, and the 29v2 install left the tester.29 KMD on the GPU. The
 # date is pinned in the sources, not taken from the clock, so a rebuild gives the same INF.
 $rx = [regex]'(?m)^(DriverVer\s*=\s*)(\d\d/\d\d/\d{4}),(\d+\.\d+\.\d+\.\d+)(\s*)$'
-if ($rx.Matches($infText).Count -ne 1) { throw 'bc250kmd.inf: expected exactly one DriverVer line' }
 function ConvertFrom-InfDate([string]$Text, [string]$What) {
     $d = [DateTime]::MinValue
     if (-not [DateTime]::TryParseExact($Text, 'MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)) { throw "${What}: '$Text' is not an INF date (MM/dd/yyyy)" }
     return $d
 }
-$kmdDate = ConvertFrom-InfDate $rx.Match($infText).Groups[2].Value 'the KMD INF DriverVer date'
 if (-not $sources.driver_date) { throw 'release-sources.json: no driver_date (the DriverVer date of this release, MM/dd/yyyy)' }
 $driverDate = ConvertFrom-InfDate ([string]$sources.driver_date) 'release-sources.json driver_date'
-if ($driverDate -lt $kmdDate) { throw "driver_date $($sources.driver_date) is older than the KMD INF date $($kmdDate.ToString('MM/dd/yyyy'))" }
+foreach ($rf in $releaseFamilies) {
+    $rfCheckPath = Join-Path $pkg ("payload\kmd\$($rf.inf_name)")
+    $rfCheckText = [IO.File]::ReadAllText($rfCheckPath)
+    if (Test-InfHasReboot ($rfCheckText -split "`r?`n")) { throw "$($rf.inf_name): display INF must not contain Reboot (BD-152)" }
+    if ($rx.Matches($rfCheckText).Count -ne 1) { throw "$($rf.inf_name): expected exactly one DriverVer line" }
+    $rfDate = ConvertFrom-InfDate $rx.Match($rfCheckText).Groups[2].Value "$($rf.inf_name) DriverVer date"
+    if ($driverDate -lt $rfDate) { throw "driver_date $($sources.driver_date) is older than $($rf.inf_name) date $($rfDate.ToString('MM/dd/yyyy'))" }
+}
 # Inf2Cat refuses a DriverVer date after the build computer's local date (22.9.7, postdated DriverVer), so a date
 # that is tomorrow in local time fails at the catalog step after every other gate has run. Refuse it here.
 if ($driverDate -gt [DateTime]::Now.Date) { throw "driver_date $($sources.driver_date) is after today ($([DateTime]::Now.ToString('MM/dd/yyyy'))): Inf2Cat refuses a postdated DriverVer" }
@@ -720,13 +759,19 @@ if (-not (($driverDate -gt $oldDate) -or (($driverDate -eq $oldDate) -and ([vers
            'Windows would keep that package. Set a later driver_date, or a higher product package version on the same date.')
 }
 $driverDateText = $driverDate.ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
-$infText = $rx.Replace($infText, { param($m) $m.Groups[1].Value + $driverDateText + ',' + $DriverVer + $m.Groups[4].Value })
 $productRx = [regex]'(?m)^(PackageProductVersion\s*=\s*")[0-9.]+("\r?)$'
-if ($productRx.Matches($infText).Count -ne 1) { throw 'INF must define PackageProductVersion once' }
-$infText = $productRx.Replace($infText, { param($m) $m.Groups[1].Value + $productQuad + $m.Groups[2].Value })
-[IO.File]::WriteAllText($infPath, $infText)
-if ($infText -notmatch ('(?m)^DriverVer\s*=\s*' + [regex]::Escape("$driverDateText,$DriverVer") + '\s*$')) { throw 'DriverVer rewrite failed' }
-'  DriverVer {0},{1} (above {2}, {3})' -f $driverDateText, $DriverVer, $sources.supersedes.release, $sources.supersedes.driver_ver
+foreach ($rf in $releaseFamilies) {
+    $rfInfPath = Join-Path $pkg ("payload\kmd\$($rf.inf_name)")
+    $rfInfText = [IO.File]::ReadAllText($rfInfPath)
+    if (Test-InfHasReboot ($rfInfText -split "`r?`n")) { throw "$($rf.inf_name): display INF must not contain Reboot (BD-152)" }
+    if ($rx.Matches($rfInfText).Count -ne 1) { throw "$($rf.inf_name): expected exactly one DriverVer line" }
+    $rfInfText = $rx.Replace($rfInfText, { param($m) $m.Groups[1].Value + $driverDateText + ',' + $DriverVer + $m.Groups[4].Value })
+    if ($productRx.Matches($rfInfText).Count -ne 1) { throw "$($rf.inf_name): INF must define PackageProductVersion once" }
+    $rfInfText = $productRx.Replace($rfInfText, { param($m) $m.Groups[1].Value + $productQuad + $m.Groups[2].Value })
+    [IO.File]::WriteAllText($rfInfPath, $rfInfText)
+    if ($rfInfText -notmatch ('(?m)^DriverVer\s*=\s*' + [regex]::Escape("$driverDateText,$DriverVer") + '\s*$')) { throw "$($rf.inf_name): DriverVer rewrite failed" }
+}
+'  DriverVer {0},{1} (above {2}, {3}) across {4} release INF(s)' -f $driverDateText, $DriverVer, $sources.supersedes.release, $sources.supersedes.driver_ver, $releaseFamilies.Count
 
 Write-Host 'sign'
 $kmd = Join-Path $pkg 'payload\kmd'
@@ -746,32 +791,55 @@ function Invoke-UserModeSign([string]$Path) {
     Test-UserModeSignature -Signer $userSigner -Path $Path
 }
 Invoke-Sign (Join-Path $kmd 'bc250kmd.sys')
-# BD-150: Windows names a driver package by its INF, so two packages with different bc250kmd.sys files must never share
-# one INF: pnputil answers "Already exists in the system" for the second and keeps the first one's KMD. One comment line
-# under DriverVer names the release and every payload hash, including user-mode
-# files. A UMD-only update must get a distinct package identity too.
+# Option A (2-INF + per-family firmware): each release family gets an isolated staging directory ($famStage) holding
+# ONLY its own INF, the shared bc250kmd.sys, amdgpu-state.bin, shared UMD subdirectories, and that family's pinned
+# firmware blobs. InfVerif, Inf2Cat, Partner Center CAB generation, catalog verification, and packagecheck run on
+# each $famStage, then only the signed .cat + stamped .inf + shared files live in payload/kmd/ (zero firmware blobs).
 $kmdSha = (Get-FileHash -LiteralPath (Join-Path $kmd 'bc250kmd.sys') -Algorithm SHA256).Hash
-$infText = [IO.File]::ReadAllText($infPath)
 $dvLine = [regex]'(?m)^DriverVer\s*=.*$'
-if ($dvLine.Matches($infText).Count -ne 1) { throw 'bc250kmd.inf: expected exactly one DriverVer line' }
-$payloadIdentity = @("bc250kmd.sys=$kmdSha")
-$payloadIdentity += @(Get-ChildItem -LiteralPath $kmd -Recurse -File | Where-Object { $_.Extension -notin '.inf','.cat' -and $_.Name -ne 'bc250kmd.sys' } | Sort-Object FullName | ForEach-Object {
-    $_.FullName.Substring($kmd.Length + 1).Replace('\','/') + '=' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
-})
-$hasher = [Security.Cryptography.SHA256]::Create()
-try { $payloadDigest = [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($payloadIdentity -join "`n")))).Replace('-','') }
-finally { $hasher.Dispose() }
-$identity = "; release $Version, bc250kmd.sys SHA256 $kmdSha, submitted driver payload SHA256 $payloadDigest"
-$infText = $dvLine.Replace($infText, { param($m) $cr = $(if ($m.Value.EndsWith("`r")) { "`r" } else { '' }); $m.Value.TrimEnd("`r") + $cr + "`n" + $identity + $cr })
-[IO.File]::WriteAllText($infPath, $infText)
-'  INF identity: {0}' -f $identity
-foreach ($mode in '/w','/h') {
-    $r = Invoke-Headless -File $infverif -Arguments @($mode, $infPath) -TimeoutSeconds 120
-    if ($r.code -ne 0) { throw "InfVerif $mode failed: $($r.text)" }
+function New-FamilyDriverStage([string]$FamilyId, [string]$InfName, [string]$StageDir) {
+    if (Test-Path -LiteralPath $StageDir) { Remove-Item -LiteralPath $StageDir -Recurse -Force }
+    [void][IO.Directory]::CreateDirectory($StageDir)
+    foreach ($sharedLeaf in $InfName, 'bc250kmd.sys', 'amdgpu-state.bin') {
+        Copy-Item -LiteralPath (Join-Path $kmd $sharedLeaf) -Destination (Join-Path $StageDir $sharedLeaf) -Force
+    }
+    foreach ($subDir in @(Get-ChildItem -LiteralPath $kmd -Directory)) {
+        Copy-Item -LiteralPath $subDir.FullName -Destination (Join-Path $StageDir $subDir.Name) -Recurse -Force
+    }
+    Copy-DriverStoreFirmware -Firmware $firmware -FromDir $FirmwareDir -Destination $StageDir -FamilyId $FamilyId
 }
-$r = Invoke-Headless -File $inf2cat -Arguments @("/driver:$kmd", '/os:10_X64', '/uselocaltime') -TimeoutSeconds 300
-if ($r.code -ne 0) { throw "Inf2Cat failed: $($r.text)" }
-Invoke-Sign (Join-Path $kmd 'bc250kmd.cat')
+$familyStages = [ordered]@{}
+foreach ($rf in $releaseFamilies) {
+    $fid = [string]$rf.id
+    $rfInfName = [string]$rf.inf_name
+    $rfCatName = [string]$rf.cat_name
+    $rfInfPath = Join-Path $kmd $rfInfName
+    $famStage = Join-Path $Out ("driver-stage-$fid")
+    New-FamilyDriverStage -FamilyId $fid -InfName $rfInfName -StageDir $famStage
+    $rfInfText = [IO.File]::ReadAllText($rfInfPath)
+    if ($dvLine.Matches($rfInfText).Count -ne 1) { throw "${rfInfName}: expected exactly one DriverVer line" }
+    $payloadIdentity = @("bc250kmd.sys=$kmdSha")
+    $payloadIdentity += @(Get-ChildItem -LiteralPath $famStage -Recurse -File | Where-Object { $_.Extension -notin '.inf','.cat' -and $_.Name -ne 'bc250kmd.sys' } | Sort-Object FullName | ForEach-Object {
+        $_.FullName.Substring($famStage.Length + 1).Replace('\','/') + '=' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    })
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try { $payloadDigest = [BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($payloadIdentity -join "`n")))).Replace('-','') }
+    finally { $hasher.Dispose() }
+    $identity = "; release $Version, bc250kmd.sys SHA256 $kmdSha, submitted driver payload SHA256 $payloadDigest"
+    $rfInfText = $dvLine.Replace($rfInfText, { param($m) $cr = $(if ($m.Value.EndsWith("`r")) { "`r" } else { '' }); $m.Value.TrimEnd("`r") + $cr + "`n" + $identity + $cr })
+    [IO.File]::WriteAllText($rfInfPath, $rfInfText)
+    Copy-Item -LiteralPath $rfInfPath -Destination (Join-Path $famStage $rfInfName) -Force
+    '  INF identity ({0}): {1}' -f $rfInfName, $identity
+    foreach ($mode in '/w','/h') {
+        $r = Invoke-Headless -File $infverif -Arguments @($mode, (Join-Path $famStage $rfInfName)) -TimeoutSeconds 120
+        if ($r.code -ne 0) { throw "InfVerif $mode ($rfInfName) failed: $($r.text)" }
+    }
+    $r = Invoke-Headless -File $inf2cat -Arguments @("/driver:$famStage", '/os:10_X64', '/uselocaltime') -TimeoutSeconds 300
+    if ($r.code -ne 0) { throw "Inf2Cat ($rfInfName) failed: $($r.text)" }
+    Invoke-Sign (Join-Path $famStage $rfCatName)
+    Copy-Item -LiteralPath (Join-Path $famStage $rfCatName) -Destination (Join-Path $kmd $rfCatName) -Force
+    $familyStages[$fid] = [ordered]@{ dir = $famStage; inf = $rfInfName; cat = $rfCatName }
+}
 # Optional Windows TPM 2.0 runtime servicer driver package (payload\tpm\driver\), kept strictly separate
 # from payload\kmd\ so bc250kmd.inf and Partner Center GPU CABs are untouched.
 $tpmDriverDir = Join-Path $pkg 'payload\tpm\driver'
@@ -832,27 +900,34 @@ $runtimeGate = Invoke-Headless -File $pythonExe -Arguments @('-I', (Join-Path $r
 if ($runtimeGate.code -ne 0) { throw "runtime import gate: $($runtimeGate.text)" }
 '  ' + @($runtimeGate.text -split "`r?`n" | Where-Object { $_ -like 'runtime import gate: *' })[-1]
 if ($SubmissionCab) {
-    # The submission contains the original images and exact symbols. The local
-    # test-signing simulation below produces the separately installed package.
+    # The submission contains the original images and exact symbols (1 INF per Partner Center CAB).
+    # The local test-signing simulation below produces the separately installed package.
     if (-not $KmdPdb) {
         $inputSys = Join-Path $Root ([string]($sources.files | Where-Object path -ceq 'payload/kmd/bc250kmd.sys').source)
         $KmdPdb = Join-Path (Split-Path $inputSys) 'bc250kmd.pdb'
         if (-not (Test-Path -LiteralPath $KmdPdb)) { $KmdPdb = Join-Path (Split-Path (Split-Path $inputSys)) 'bc250kmd.pdb' }
     }
     . (Join-Path $PSScriptRoot 'submission-cab.ps1')
-    New-DriverSubmissionCab -DriverDirectory $kmd -Destination $SubmissionCab -KmdPdb $KmdPdb `
-        -PdbReader (Join-Path $Root 'toolchain\llvm-23.1.2-win64\bin\llvm-pdbutil.exe')
-    # BD-160: Partner Center takes a submission CAB only with the EV signature of the account. The store route signs
-    # it here; the test route leaves it unsigned, because a test signature there is refused anyway.
-    if ($userSigner.mode -eq 'store') {
-        Invoke-UserModeSign $SubmissionCab
-        '  submission CAB signed by {0}, time stamp {1}' -f $userSigner.thumbprint, $userSigner.timestamp_url
-    } else { '  submission CAB left unsigned: -UserModeSignerThumbprint with the EV certificate signs it' }
+    $cabDir = Split-Path -Parent $SubmissionCab
+    $cabStem = [IO.Path]::GetFileNameWithoutExtension($SubmissionCab)
+    foreach ($fid in $familyStages.Keys) {
+        $fs = $familyStages[$fid]
+        $famCab = if ($fid -ceq 'cyan-skillfish') { $SubmissionCab } else { Join-Path $cabDir "$cabStem-$fid.cab" }
+        New-DriverSubmissionCab -DriverDirectory $fs.dir -Destination $famCab -KmdPdb $KmdPdb `
+            -PdbReader (Join-Path $Root 'toolchain\llvm-23.1.2-win64\bin\llvm-pdbutil.exe') `
+            -FamilyId $fid -InfName $fs.inf -CatName $fs.cat
+        # BD-160: Partner Center takes a submission CAB only with the EV signature of the account. The store route signs
+        # it here; the test route leaves it unsigned, because a test signature there is refused anyway.
+        if ($userSigner.mode -eq 'store') {
+            Invoke-UserModeSign $famCab
+            '  submission CAB ({0}) signed by {1}, time stamp {2}' -f $fid, $userSigner.thumbprint, $userSigner.timestamp_url
+        } else { "  submission CAB ($fid) left unsigned: -UserModeSignerThumbprint with the EV certificate signs it" }
+    }
 }
 if ($MockAttestation) {
     . (Join-Path $PSScriptRoot 'mock-attestation.ps1')
     Invoke-DriverMockAttestation -DriverDirectory $kmd -ImageIdentityFile (Join-Path $Out 'driver-image-identities.json') `
-        -SignTool $signtool -Inf2Cat $inf2cat -TestCertificate $cer -ExpectedRoot $ExpectedSigningRoot -KmdAlreadySigned `
+        -SignTool $signtool -TestCertificate $cer -ExpectedRoot $ExpectedSigningRoot -KmdAlreadySigned -SkipCatalog `
         -SignFile { param([string]$Path) Invoke-Sign $Path }
     # Signing changes whole-file hashes; the v3 D3D11 code identity stays fixed.
     foreach ($member in $driverPackage.members) {
@@ -861,6 +936,17 @@ if ($MockAttestation) {
         $member.size = (Get-Item -LiteralPath $memberPath).Length
     }
     [IO.File]::WriteAllText($driverPackageReport, ($driverPackage | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    # Rebuild and sign each family's catalog from its isolated stage with the signed UMD binaries.
+    foreach ($fid in $familyStages.Keys) {
+        $fs = $familyStages[$fid]
+        New-FamilyDriverStage -FamilyId $fid -InfName $fs.inf -StageDir $fs.dir
+        $r = Invoke-Headless -File $inf2cat -Arguments @("/driver:$($fs.dir)", '/os:10_X64', '/uselocaltime') -TimeoutSeconds 300
+        if ($r.code -ne 0) { throw "mock-attestation Inf2Cat ($($fs.inf)) failed: $($r.text)" }
+        $famCatPath = Join-Path $fs.dir $fs.cat
+        Invoke-Sign $famCatPath
+        Test-DriverFileSignature -Path $famCatPath -SignTool $signtool -ExpectedRoot $ExpectedSigningRoot -TestCertificate $cer
+        Copy-Item -LiteralPath $famCatPath -Destination (Join-Path $kmd $fs.cat) -Force
+    }
 }
 # BD-182: every PE file of the release is signed, which is what the version gate below reads back and what a
 # tester's Windows looks for in the control app and the tools, not only in the driver. The driver, its catalog
@@ -889,7 +975,7 @@ $editedPaths = @($driverPackage.members | Where-Object { [string]$_.path -notmat
     $m = $_; $row = $srcByDriverPath[(([string]$m.source) -replace '/', '\')]
     $row -and ([string]$m.sha256).ToUpperInvariant() -ne ([string]$row.sha256).ToUpperInvariant()
 } | ForEach-Object { [string]$_.path })
-$editedInf = @($driverPackage.members | Where-Object { [string]$_.path -match 'bc250kmd\.inf$' } | ForEach-Object { [string]$_.path })
+$editedInf = @($releaseFamilies | ForEach-Object { "payload/kmd/$($_.inf_name)" })
 if ($hasTpmDriver) { $editedInf += 'payload/tpm/driver/tpmserv.inf' }
 
 '  packaging edits declared to the identity gate: {0}' -f $(if (@($editedPaths + $editedInf).Count) { (@($editedPaths + $editedInf) -join ', ') } else { 'none' })
@@ -899,18 +985,25 @@ Test-PackageIdentity -PackageRoot $pkg -Sources @($sources.files) -SignerThumbpr
 # ships, and the installer verifies the package against it.
 $setupHash = (Get-FileHash -LiteralPath $setupPkg -Algorithm SHA256).Hash
 # The password stays until the single-file setup at the end is signed with the same route.
-foreach ($f in 'bc250kmd.sys', 'bc250kmd.cat') {
+$signedKmdFiles = @('bc250kmd.sys') + @($releaseFamilies | ForEach-Object { [string]$_.cat_name })
+foreach ($f in $signedKmdFiles) {
     $s = Get-AuthenticodeSignature -LiteralPath (Join-Path $kmd $f)
     if (-not $s.SignerCertificate -or $s.SignerCertificate.Thumbprint -ne $release.Thumbprint) { throw "$f is not signed by the release certificate $($release.Thumbprint)" }
     '  {0} signed by {1}' -f $f, $release.Thumbprint
 }
-# The catalog was built from a complete package. Check its actual members before
-# excluding the eight inputs from the public ZIP; hydration must reproduce them.
+# Each family catalog was built from its isolated stage. Verify catalog membership and packagecheck on every
+# family stage before removing the temporary stage directories (payload/kmd/ never carries firmware blobs).
 $ps51 = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$r = Invoke-Headless -File $ps51 -Arguments @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'test-firmware-catalog.ps1'), '-Directory', $kmd) -TimeoutSeconds 60
-if ($r.code -ne 0) { throw "firmware catalog membership: $($r.text)" }
-Test-DriverCatalogMembers -Directory $kmd -Names @($driverPackage.members | ForEach-Object { [string]$_.member })
-foreach ($fwBlobName in Get-DriverStoreFirmwareNames) { Remove-Item -LiteralPath (Join-Path $kmd $fwBlobName) -Force }
+foreach ($fid in $familyStages.Keys) {
+    $fs = $familyStages[$fid]
+    $r = Invoke-Headless -File $ps51 -Arguments @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'test-firmware-catalog.ps1'),
+        '-Directory', $fs.dir, '-FamilyId', $fid, '-InfName', $fs.inf, '-CatName', $fs.cat) -TimeoutSeconds 60
+    if ($r.code -ne 0) { throw "firmware catalog membership ($fid): $($r.text)" }
+    Test-DriverCatalogMembers -Directory $fs.dir -Names @($driverPackage.members | ForEach-Object { [string]$_.member }) -CatName $fs.cat
+    $pc = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $repo 'tools\packagecheck\packagecheck.py'), $fs.dir, '--model', 'full', '--kits', (Join-Path $Root 'toolchain\nuget')) -TimeoutSeconds 300
+    if ($pc.code -ne 0) { throw "packagecheck ($fid): $($pc.text)" }
+    Remove-Item -LiteralPath $fs.dir -Recurse -Force
+}
 
 Write-Host 'gates'
 $forbidden = @(Get-ChildItem -LiteralPath $pkgRoot -Recurse -File | Where-Object { $_.Extension -in '.pfx', '.pass', '.pem', '.key', '.p12', '.pvk' })
@@ -978,9 +1071,12 @@ if ($bothLinesFailures.Count) { throw ($bothLinesFailures -join "`n") }
 # DriverVer, our product identity and the image comment above; the packaged file runs on a tester's computer.
 $pythonExe = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $pythonExe) { throw 'python is not on PATH: the inf-gates gate (BD-091) cannot run' }
-$r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $repo 'tools\quality\inf_gates.py'), '--inf', $infPath, '--defaults', (Join-Path $PSScriptRoot 'installer\registry-defaults.json'), '--out', (Join-Path $Out 'inf-gates')) -TimeoutSeconds 120
+$infGateArgs = @((Join-Path $repo 'tools\quality\inf_gates.py'))
+foreach ($rf in $releaseFamilies) { $infGateArgs += @('--inf', (Join-Path $kmd $rf.inf_name)) }
+$infGateArgs += @('--defaults', (Join-Path $PSScriptRoot 'installer\registry-defaults.json'), '--out', (Join-Path $Out 'inf-gates'))
+$r = Invoke-Headless -File $pythonExe -Arguments $infGateArgs -TimeoutSeconds 120
 $r.text
-if ($r.code -ne 0) { throw 'the packaged bc250kmd.inf and installer\registry-defaults.json disagree about a driver setting (see above)' }
+if ($r.code -ne 0) { throw 'a packaged release INF and installer\registry-defaults.json disagree about a driver setting (see above)' }
 # The kernel sources of this repository compile and link with the WDK of this workspace (test-kmd-compile.ps1).
 # quick.ps1 only exports the compile commands, so without this gate a C error in driver\kmd reached the release.
 $r = Invoke-Headless -File $pwshExe -Arguments @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'test-kmd-compile.ps1'), '-Root', $Root, '-Out', (Join-Path $Out 'kmd-compile'), '-KitVersion', $KitVersion) -TimeoutSeconds 900
@@ -1078,8 +1174,16 @@ if ($EfiKitDir) {
     '  efi kit: staged {0} file(s) into payload\efi ({1})' -f $efiCopied.Count, ($efiCopied -join ', ')
 }
 # Where each payload directory lands on the tester PC (install.ps1 does the copying).
+$familyInfByRelPath = @{}
+foreach ($rf in $releaseFamilies) {
+    $familyInfByRelPath["payload/kmd/$($rf.inf_name)"] = [string]$rf.inf_name
+    $familyInfByRelPath["payload/kmd/$($rf.cat_name)"] = [string]$rf.inf_name
+}
 function Get-InstallLocation([string]$PackagePath) {
     $leaf = Split-Path $PackagePath -Leaf
+    if ($familyInfByRelPath.ContainsKey($PackagePath)) {
+        return ('DriverStore (' + $familyInfByRelPath[$PackagePath] + ')\' + $leaf)
+    }
     switch -Regex ($PackagePath) {
         '^payload/kmd/(.+)$' { return ('DriverStore (bc250kmd.inf)\' + $Matches[1].Replace('/', '\')) }
         '^payload/tpm/driver/(.+)$' { return ('<InstallDir>\tpm\driver\' + $Matches[1].Replace('/', '\')) }
@@ -1100,19 +1204,41 @@ function Get-InstallLocation([string]$PackagePath) {
 }
 $components = @()
 $extra = @($taskScripts | ForEach-Object { [pscustomobject]@{ component = 'tool'; path = "payload/tools/$_" } }) + @([pscustomobject]@{ component = 'tool'; path = 'payload/tools/families.json' }, [pscustomobject]@{ component = 'certificate'; path = 'payload/cert/amdgpu-wddm-release.cer' }) + $tuningRows + $wallpaperRows + $nagiUsbRows + $efiKitRows
+$existingSrcPaths = @{}
+foreach ($sf in $sources.files) { $existingSrcPaths[[string]$sf.path] = $true }
+foreach ($rf in $releaseFamilies) {
+    $rfInfRel = "payload/kmd/$($rf.inf_name)"
+    $rfCatRel = "payload/kmd/$($rf.cat_name)"
+    if (-not $existingSrcPaths.ContainsKey($rfInfRel)) { $extra += [pscustomobject]@{ component = 'kmd'; path = $rfInfRel } }
+    if (-not $existingSrcPaths.ContainsKey($rfCatRel)) { $extra += [pscustomobject]@{ component = 'kmd'; path = $rfCatRel } }
+}
 if ($hasTpmDriver) { $extra += [pscustomobject]@{ component = 'tpm-servicer'; path = 'payload/tpm/driver/tpmserv.cat' } }
 foreach ($f in $sources.files + $extra) {
     $packagePath = [string]$f.path
     if ($driverMembersBySource.ContainsKey($packagePath)) { $packagePath = [string]$driverMembersBySource[$packagePath].path }
     $p = Join-Path $pkg ($packagePath -replace '/', '\')
     $ver = (Get-Item -LiteralPath $p).VersionInfo.FileVersion
-    $components += [ordered]@{ role = $f.component; package_path = $packagePath; source_path = [string]$f.path; install_path = (Get-InstallLocation $packagePath); version = $(if ($ver) { $ver.Trim() } else { $null }); sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+    $row = [ordered]@{ role = $f.component; package_path = $packagePath; source_path = [string]$f.path; install_path = (Get-InstallLocation $packagePath); version = $(if ($ver) { $ver.Trim() } else { $null }); sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+    if ($familyInfByRelPath.ContainsKey($packagePath)) { $row['driver_inf'] = $familyInfByRelPath[$packagePath] }
+    $components += $row
 }
 # Downloaded at install time: no package path, the same install path and SHA256 check in the control application.
+$fwOwners = @{}
+foreach ($fid in $fwFamilies.Keys) {
+    $ownerInf = [string]$fwFamilies[$fid].inf
+    foreach ($ff in @($fwFamilies[$fid].files)) {
+        if ($ff.name -ceq 'LICENSE.amdgpu') { continue }
+        if (-not $fwOwners.ContainsKey($ff.name)) { $fwOwners[$ff.name] = @() }
+        if ($fwOwners[$ff.name] -cnotcontains $ownerInf) { $fwOwners[$ff.name] += $ownerInf }
+    }
+}
 foreach ($f in $fwFiles) {
+    $owners = if ($fwOwners.ContainsKey($f.name)) { @($fwOwners[$f.name]) } else { @() }
     $fwInstalled = if ($f.name -ceq 'LICENSE.amdgpu') { '<InstallDir>\licenses\LICENSE.amdgpu' }
-        else { "DriverStore (bc250kmd.inf)\$($f.name)" }
-    $components += [ordered]@{ role = 'firmware'; package_path = $null; install_path = $fwInstalled; version = $null; sha256 = $f.sha256 }
+        else { "DriverStore ($($owners[0]))\$($f.name)" }
+    $fwRow = [ordered]@{ role = 'firmware'; package_path = $null; install_path = $fwInstalled; version = $null; sha256 = $f.sha256 }
+    if ($owners.Count -eq 1) { $fwRow['driver_inf'] = $owners[0] }
+    $components += $fwRow
 }
 # The optional components of this release (installer\components.ps1): our llama.cpp build and our Ollama build are
 # release assets, not package files. tools\release\components.json is the pinned list; this writes it into the package
@@ -1171,7 +1297,7 @@ if (Test-Path -LiteralPath $componentSource -PathType Leaf) {
 $versionIdentity = New-PackageVersionIdentity -Release $Version -DriverDate $driverDateText -KmdBuild ([string]$sources.kmd_version) -KmdAbi ([string]$sources.kmd_abi) -KmdSha256 $kmdSha
 $compat = New-CompatibilityRecord -PackageRoot $pkg -Version $Version -Firmware $firmware -KmdBuild ([string]$sources.kmd_version) -KmdAbi ([string]$sources.kmd_abi) -DriverVer $DriverVer -VersionIdentity $versionIdentity
 if ($compat.no_live_rebind.method -ne 'di-install-as-set' -or $compat.no_live_rebind.reboot_directive) { throw 'compatibility record: deferred driver-set contract missing' }
-[IO.File]::WriteAllText((Join-Path $pkg $script:CompatibilityFile), ($compat | ConvertTo-Json -Depth 6))
+[IO.File]::WriteAllText((Join-Path $pkg $script:CompatibilityFile), ($compat | ConvertTo-Json -Depth 8))
 '  compatibility record: engine {0}, {1}, {2} firmware files, settings table schema {3}' -f $compat.engine.contract, $compat.no_live_rebind.method, @($compat.firmware.files).Count, $compat.settings.table_schema
 # The table "what is in this package": one row for each file, with its role, its version, the licence of the work of
 # this project in it, and the commit it was built from. It comes from release-sources.json and from the records that

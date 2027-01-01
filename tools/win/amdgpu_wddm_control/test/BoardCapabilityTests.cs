@@ -46,6 +46,7 @@ partial class UnitTests
         Equal(1308, layout["ReservedV5"], "capability ABI 5 reserved offset");
         var raw = File.ReadAllBytes(Environment.GetEnvironmentVariable("AMDGPU_WDDM_BOARD_FIXTURE"));
         var valid = BoardCapabilities.Parse(raw);
+        FamilyFunctionTests(raw);
         BoardCapabilities.Replace(null);
         Check(!BoardCapabilities.Current.Allows(BoardCapabilities.Fan), "no implicit legacy board admission");
         Check(Tuner.Points == 0 && DpmSettings.CeilingChoices.Length == 0, "no fallback ranges");

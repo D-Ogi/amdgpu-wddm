@@ -1,0 +1,72 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+;
+; Fragment shader for p0_probe.
+; Authored as SPIR-V assembly because GLSL 450 forbids aliasing smooth and flat
+; inputs at the same Location 0, whereas Vulkan SPIR-V 1.5 explicitly permits it.
+;
+; Interface:
+;   in_smooth : Location 0, Component 0..2, vec3  (smooth - NO Flat decoration)
+;   in_rate   : Location 0, Component 3,    float (Flat decoration -> v_interp_mov_f32 p0)
+;   in_ctrl   : Location 1, Component 0,    uint  (Flat decoration -> pure-flat PARAM1 control)
+;   out_rg    : Location 0,                 uvec2
+;
+; Equivalent logic:
+;   uint live = (dot(in_smooth, vec3(1.0)) >= -1e30) ? 0x80000000u : 0u;
+;   out_rg = uvec2(floatBitsToUint(in_rate), live | (in_ctrl & 0x7fffffffu));
+
+               OpCapability Shader
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %in_smooth %out_rg %in_rate %in_ctrl
+               OpExecutionMode %main OriginUpperLeft
+               OpName %main "main"
+               OpName %in_smooth "in_smooth"
+               OpName %in_rate "in_rate"
+               OpName %in_ctrl "in_ctrl"
+               OpName %out_rg "out_rg"
+               OpDecorate %in_smooth Location 0
+               OpDecorate %in_smooth Component 0
+               OpDecorate %in_rate Flat
+               OpDecorate %in_rate Location 0
+               OpDecorate %in_rate Component 3
+               OpDecorate %in_ctrl Flat
+               OpDecorate %in_ctrl Location 1
+               OpDecorate %in_ctrl Component 0
+               OpDecorate %out_rg Location 0
+       %void = OpTypeVoid
+    %fn_void = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %float = OpTypeFloat 32
+       %bool = OpTypeBool
+    %v3float = OpTypeVector %float 3
+     %v2uint = OpTypeVector %uint 2
+  %ptr_in_v3 = OpTypePointer Input %v3float
+   %ptr_in_f = OpTypePointer Input %float
+   %ptr_in_u = OpTypePointer Input %uint
+ %ptr_out_v2 = OpTypePointer Output %v2uint
+    %float_1 = OpConstant %float 1
+     %vec3_1 = OpConstantComposite %v3float %float_1 %float_1 %float_1
+%float_n1e30 = OpConstant %float -1e30
+  %uint_hi31 = OpConstant %uint 2147483648
+     %uint_0 = OpConstant %uint 0
+  %uint_lo31 = OpConstant %uint 2147483647
+  %in_smooth = OpVariable %ptr_in_v3 Input
+    %in_rate = OpVariable %ptr_in_f Input
+    %in_ctrl = OpVariable %ptr_in_u Input
+     %out_rg = OpVariable %ptr_out_v2 Output
+       %main = OpFunction %void None %fn_void
+      %entry = OpLabel
+     %smooth = OpLoad %v3float %in_smooth
+        %sum = OpDot %float %smooth %vec3_1
+        %cmp = OpFOrdGreaterThanEqual %bool %sum %float_n1e30
+       %live = OpSelect %uint %cmp %uint_hi31 %uint_0
+       %rate = OpLoad %float %in_rate
+  %rate_bits = OpBitcast %uint %rate
+       %ctrl = OpLoad %uint %in_ctrl
+  %ctrl_lo31 = OpBitwiseAnd %uint %ctrl %uint_lo31
+          %g = OpBitwiseOr %uint %live %ctrl_lo31
+         %rg = OpCompositeConstruct %v2uint %rate_bits %g
+               OpStore %out_rg %rg
+               OpReturn
+               OpFunctionEnd

@@ -843,19 +843,14 @@ void forget_serialized_sizes(PipelineLibraryRecord* l) noexcept {
 // library record: a pipeline's destroy finds its library through a pointer that the library's own destroy clears,
 // and a lock inside a record being destroyed cannot guard the thread that is still reading it.
 bool link_pending(PipelineLibraryRecord* l, PipelineRecord* p, UINT index) noexcept {
-    SRWLOCK& lock = p->h.device->pending_stores;
-    AcquireSRWLockExclusive(&lock);
+    native12::SrwExclusive held(p->h.device->pending_stores);
     // The test and insertion are one operation. Two Adds must never put the same intrusive node in
     // a list twice, or overwrite its next pointer while it still belongs to another library (BD-220).
-    if (p->pending_library.load(std::memory_order_relaxed)) {
-        ReleaseSRWLockExclusive(&lock);
-        return false;
-    }
+    if (p->pending_library.load(std::memory_order_relaxed)) return false;
     p->pending_index = index;
     p->pending_next = l->pending_head;
     l->pending_head = p;
     p->pending_library.store(l, std::memory_order_release);
-    ReleaseSRWLockExclusive(&lock);
     return true;
 }
 

@@ -495,6 +495,49 @@ int main() {
                   "ABI 1.16 device lost: VK_ERROR_DEVICE_LOST marks release stuck and keeps memory owned");
         }
 
+        // Fail one in_ddi read: the snapshot (1), the pin (2) or the first poll (3). Zero is the control.
+        // After the failure the stub reports completion. A lost device must still keep the memory.
+        for (unsigned fail_at = 0; fail_at <= 3; ++fail_at) {
+            static unsigned failed_read;
+            failed_read = fail_at;
+            TimelineStub::reads = 0;
+            struct FailOnce {
+                static VkResult VKAPI_CALL get(VkDevice, VkSemaphore, uint64_t* value) {
+                    const unsigned read = ++TimelineStub::reads;
+                    if (read == failed_read) return VK_ERROR_DEVICE_LOST;
+                    *value = read >= 3 || (failed_read && read > failed_read) ? 1 : 0;
+                    return VK_SUCCESS;
+                }
+            };
+            Fixture f;
+            auto& ctx = f.context;
+            ctx.timeline_vk_device = dummy_dev;
+            ctx.timeline_get_value = &FailOnce::get;
+            ctx.timeline_wait = fake_wait_sem;
+            ctx.in_ddi_bound_ms = 500;
+            f.queue.fence = nullptr;
+            f.queue.vk_timeline = dummy_sem;
+            f.submit(); // mark 1
+            auto* n = f.node(true);
+            ctx.release(n);
+            const unsigned held = fail_at ? 1u : 0u;
+            const auto expected = [&] {
+                return ctx.releases.stuck() == held && ctx.releases.pending() == held &&
+                       ctx.pending.load() == held && ctx.live.load() == held && ctx.releases_recorded.load() == held &&
+                       ctx.releases_run.load() == 1u - held && f.shell.freed == 1u - held && !f.shell.errors;
+            };
+            const bool at_return = expected() && TimelineStub::reads == (fail_at ? fail_at : 3u);
+            ctx.process_retired();
+            check(at_return && expected(),
+                  "ABI 1.16 in_ddi: failed read %u (0 = success), reads %u, stuck %zu, pending %u, live %u, freed %u",
+                  fail_at, TimelineStub::reads, ctx.releases.stuck(), ctx.pending.load(), ctx.live.load(), f.shell.freed);
+            // Discard the fixture's only node if it is still linked. No shell allocation backs it.
+            if (ctx.releases.pending()) {
+                ctx.releases = {};
+                delete n;
+            }
+        }
+
         // Multi-chunk race (BLOCKER #1): snapshot while state bit 0 is set records kMarkUnsettled; chunk 1
         // completing (done = 51) MUST NOT retire the release while chunk 2 (52) is still running. Once bit 0
         // clears with final value 52, process_retired resolves kMarkUnsettled -> 52 and frees only when done >= 52.

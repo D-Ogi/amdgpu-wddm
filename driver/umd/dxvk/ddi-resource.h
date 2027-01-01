@@ -2,7 +2,9 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 #include "ddi-entry.h"
+#include "runtime-engine-resource.h"
 #include "umd-etw.h"
+#include <cstdint>
 #include <vector>
 namespace bc250::umd {
 // The plane a D3D11.1 view create argument names: none. That table has no plane field, so the view
@@ -57,6 +59,16 @@ struct DdiResource {
         void *base_data=nullptr;
     };
     std::vector<PlanarMapEntry> *planar_maps=nullptr;
+    // BD-223: a decoder buffer holds its bytes here, in host memory of this shell, and has no engine buffer. The
+    // runtime maps the block for the application, and the slice parsing reads it without a readback. The block
+    // belongs to this resource and is freed with it. Every other resource leaves it null. A raw block, not a
+    // container: the runtime supplies this structure's storage and the shell value-initializes it in place.
+    unsigned char *decoder_bytes=nullptr;
+    UINT decoder_bytes_size=0;
+    // Monotonic non-owning resource identity stamped on every successful create or open and cleared
+    // to 0 on destroy or refusal. Consumers that check whether a view still names the same texture
+    // compare this value instead of taking an extra COM reference on ID3D11Resource.
+    uint64_t identity=0;
 };
 struct ResourceDescription {
     D3D10DDIRESOURCE_TYPE dimension{};
@@ -97,6 +109,20 @@ bool compute_subresource_layout(const DdiResource &resource,UINT subresource,
 void fill_resource_layout(const DdiResource &resource,UINT subresourceCount,D3DKMT_HANDLE *phAllocation,
     D3DWDDM2_0DDI_TEXTURE_LAYOUT *pTextureLayout,UINT *pMipLevelSwizzleTransition,
     D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT *pSubresourceLayout);
+// BD-223: true for a resource whose bytes this shell holds in host memory instead of an engine buffer: a buffer
+// with D3D11_DDI_BIND_DECODER. Those are the DXVA buffers of one decode (the picture parameters, the slice control,
+// the bitstream and the quantization matrices). The runtime writes them on the CPU and the slice parsing reads them
+// on the CPU, so an engine buffer would only add a readback. A decoder texture is an engine image and is not one.
+bool host_decoder_buffer(const D3D11DDIARG_CREATERESOURCE &desc);
+// BD-223: makes the host-memory block of a decoder buffer: `bytes` zeroed bytes, with `initial` copied over them
+// when the runtime sent initial data. S_OK sets *block and *size, and the caller then owns the block and frees it
+// with delete[]. E_INVALIDARG is a buffer of no bytes, E_OUTOFMEMORY a block this shell cannot make. On a failure
+// *block stays null and *size stays 0, so a refused create leaves no partial resource.
+HRESULT make_host_decoder_bytes(UINT bytes,const D3D11_SUBRESOURCE_DATA *initial,unsigned char **block,UINT *size);
+// BD-223: what ResourceMap answers for a decoder buffer, which is host memory of this shell: the block itself,
+// with the size of the block as both pitches. No GPU work can own it, so the answer does not depend on the map
+// type or on DO_NOT_WAIT, and there is nothing for ResourceUnmap to do.
+D3D10DDI_MAPPED_SUBRESOURCE host_decoder_map(const DdiResource &resource);
 // The status that CreateResource reports when it does not complete `desc` after the failure `hr`
 // (ddi_create_resource_status): DXGI_DDI_ERR_UNSUPPORTED only for a primary, never device removal for a refusal.
 HRESULT create_refusal(const D3D11DDIARG_CREATERESOURCE &desc,HRESULT hr);

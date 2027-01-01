@@ -261,6 +261,20 @@ int main(void)
         CHECK(reason == 2);
         CHECK(BoardIdentitySelect(pciImage, 64, firmwareImage, firmwareSize, &selectReason) == 0);
 
+        /* Even a matching BC-250 SMBIOS and subsystem cannot grant a foreign GPU board functions. */
+        for (i = 0; i < sizeof(oberonIds) / sizeof(oberonIds[0]); ++i) {
+            fixture("P3.00", "12/09/2021");
+            pciImage[2] = (unsigned char)(oberonIds[i] & 0xFFu);
+            pciImage[3] = (unsigned char)(oberonIds[i] >> 8);
+            capture_check(&d, 0);
+            CHECK(d.BoardClass == BC250_BOARD_PS5_OBERON);
+        }
+        fixture("P3.00", "12/09/2021");
+        pciImage[2] = 0xBFu; pciImage[3] = 0x15u;
+        pciImage[8] = 4;
+        capture_check(&d, 0);
+        CHECK(d.BoardClass == BC250_BOARD_UNKNOWN);
+
         /* 3. PS5 Oberon PCI (all 5 IDs, header type 0x00 and 0x80, NULL or non-ASRock SMBIOS). */
         for (i = 0; i < sizeof(oberonIds) / sizeof(oberonIds[0]); ++i) {
             unsigned hdr;

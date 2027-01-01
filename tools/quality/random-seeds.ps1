@@ -9,8 +9,9 @@
 # row, because two runs of it do not do the same work.
 #
 # The runner of each test builds the program and does the first run. After that only the program runs, so the time
-# goes into cases and not into the compiler. A failure stops the search. The script then prints the command that
-# repeats the failure: the seed alone is not enough, because the size of a case depends on the number of cases.
+# goes into cases and not into the compiler. Print each seed before its run, even if the run never returns.
+# On failure, copy the last command into PowerShell in the same checkout. Keep the case count, because
+# RapidCheck uses it to choose the size of each case.
 
 param(
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path }),
@@ -23,6 +24,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
+function New-PropertySeed([string]$Program) {
+    # The runners accept a signed 32-bit number.
+    $value = Get-Random -Minimum 1 -Maximum ([int]::MaxValue)
+    Write-Host "run  $Program $Arch seed=$value max_success=$MaxSuccess"
+    return $value
+}
+
+function Quote-Argument([string]$Value) {
+    return "'" + $Value.Replace("'", "''") + "'"
+}
+
 $tests = @(
     @{ runner = 'driver\kmd\test\run_flip_state_property.ps1'; program = 'flip-state-property-test.exe' }
     @{ runner = 'driver\contract\test\run_record_properties.ps1'; program = 'record-property-test.exe' }
@@ -32,8 +44,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
 foreach ($test in $tests) {
     $test.dir = Join-Path $Out ([IO.Path]::GetFileNameWithoutExtension($test.program))
-    # One seed fits every shell: the parameter of the runners is a signed 32-bit number.
-    $test.seed = Get-Random -Minimum 1 -Maximum ([int]::MaxValue)
+    $test.seed = New-PropertySeed $test.program
     $test.runs = 0
     & pwsh -NoProfile -NonInteractive -File (Join-Path $repo $test.runner) -Root $Root -Out $test.dir -Arch $Arch `
         -Seed $test.seed -MaxSuccess $MaxSuccess *> (Join-Path $Out "$($test.program).first.log")
@@ -45,7 +56,7 @@ $saved = $env:RC_PARAMS
 try {
     while (-not ($tests | Where-Object { $_.code -ne 0 }) -and $clock.Elapsed.TotalSeconds -lt $Seconds) {
         foreach ($test in $tests) {
-            $test.seed = Get-Random -Minimum 1 -Maximum ([int]::MaxValue)
+            $test.seed = New-PropertySeed $test.program
             $env:RC_PARAMS = "seed=$($test.seed) max_success=$MaxSuccess"
             & (Join-Path $test.dir "$Arch\$($test.program)") *> (Join-Path $Out "$($test.program).last.log")
             $test.code = $LASTEXITCODE
@@ -62,6 +73,8 @@ foreach ($test in $tests) {
     }
     $log = if ($test.runs) { 'last' } else { 'first' }
     Write-Host "FAIL $($test.program): exit $($test.code), seed $($test.seed), log $(Join-Path $Out "$($test.program).$log.log")"
-    Write-Host "     pwsh $($test.runner) -Arch $Arch -Seed $($test.seed) -MaxSuccess $MaxSuccess -Out <directory>"
+    $runner = Quote-Argument (Join-Path $repo $test.runner)
+    $target = Quote-Argument $test.dir
+    Write-Host "pwsh -NoProfile -File $runner -Root $(Quote-Argument $Root) -Arch $Arch -Seed $($test.seed) -MaxSuccess $MaxSuccess -Out $target"
 }
 exit ([int][bool]($tests | Where-Object { $_.code -ne 0 }))

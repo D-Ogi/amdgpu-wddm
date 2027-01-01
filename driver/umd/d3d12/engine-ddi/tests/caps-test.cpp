@@ -205,6 +205,34 @@ HRESULT APIENTRY stub_query(const BC250_VKD3D_DEVICE_CREATE_INFO* info, UINT32 c
             if (!a.sm610_features_unsupported) answer(q, a.linear_algebra);
             continue;
         }
+        if (q.Feature == native12::sm610::kFeatureLinearAlgebraOperationEnumeration) {
+            if (!a.sm610_features_unsupported &&
+                a.linear_algebra.LinearAlgebraTier >= native12::sm610::kLinearAlgebraTier1_0 &&
+                q.DataSize == sizeof(native12::sm610::LinearAlgebraOperationEnumerationHeader) && q.pData) {
+                auto* h = static_cast<native12::sm610::LinearAlgebraOperationEnumerationHeader*>(q.pData);
+                if (h->OperationType == native12::sm610::kLinearAlgebraOpMatrixConstruction ||
+                    h->OperationType == native12::sm610::kLinearAlgebraOpWaveMatrixMultiply ||
+                    h->OperationType == native12::sm610::kLinearAlgebraOpThreadVectorMatrixMultiply) {
+                    if (h->pEntries && h->NumEntries < 1u) {
+                        h->NumEntries = 1u;
+                        q.Result = E_INVALIDARG;
+                    } else {
+                        if (h->pEntries) {
+                            std::memset(h->pEntries, 0,
+                                        native12::sm610::kLinearAlgebraOperationEntryStrides[h->OperationType]);
+                        }
+                        h->NumEntries = 1u;
+                        q.Result = S_OK;
+                    }
+                } else if (h->OperationType < native12::sm610::kLinearAlgebraOperationTypeCount) {
+                    h->NumEntries = 0u;
+                    q.Result = S_OK;
+                } else {
+                    q.Result = E_INVALIDARG;
+                }
+            }
+            continue;
+        }
         if (q.Feature == native12::sm610::kFeatureUavOfDepthStencil) {
             if (!a.sm610_features_unsupported) answer(q, a.uav_of_depth_stencil);
             continue;
@@ -420,13 +448,13 @@ void test_no_engine_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
               engine_ddi::caps_type_reads_engine(native12::sm610::kCapsDebugBreak) &&
               engine_ddi::caps_type_reads_engine(native12::sm610::kCapsUavOfDepthStencil) &&
               engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraSupport) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraMatrixOperationSupport) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraOperationEnumeration) &&
+              engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraQueryForms) &&
               !engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_EXECUTECOMMANDLISTS_PARALLELISM) &&
               !engine_ddi::caps_type_reads_engine(D3D12DDICAPS_TYPE_TEXTURE_LAYOUT_SETS) &&
-              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraMatrixOperationSupport) &&
-              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraOperationEnumeration) &&
-              !engine_ddi::caps_type_reads_engine(native12::sm610::kCapsLinearAlgebraQueryForms) &&
               !engine_ddi::caps_type_reads_engine(1100),
-          "caps_type_reads_engine: 1074, 1007, 1012, 1071, 1099, 1104/1106/1108/1110 read the engine; 1069, 1003, 1100 and _0115_2+ do not");
+          "caps_type_reads_engine: 1074, 1007, 1012, 1071, 1099, 1104/1106/1108/1110/1111/1114/1115 read the engine; 1069, 1003, 1100 do not");
 }
 
 void test_stub(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
@@ -1796,7 +1824,7 @@ void test_ladder_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         r.pData = nullptr;
         check(engine_ddi::build_caps(caps, 119, &r) == E_INVALIDARG,
               "Agility 721 linear algebra refuses a null payload");
-        for (const UINT type : {1100u, 1102u, 1111u, 1114u, 1115u, 0xffffu}) {
+        for (const UINT type : {1100u, 1102u, 0xffffu}) {
             unsigned char bytes[64]; std::memset(bytes, 0xEE, sizeof(bytes));
             for (const UINT size : {0u, 8u, 16u, 24u, 40u, 48u}) {
                 r = {static_cast<D3D12DDICAPS_TYPE>(type), nullptr, bytes + 8, size};
@@ -2781,9 +2809,10 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     run_e("E6 (unanswered OPTIONS6)", [](Answers& a) { a.unsupported = D3D12_FEATURE_D3D12_OPTIONS6; },
           D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
 
-    // ---- Profile E7: VRS Contract Revision 1 & 2 (Native HW + Software Tier 1 + NOOP_STUB fail-closed) ----
+    // ---- Profile E7: VRS Contract Revision 1 & 2 (Native HW + Software Tier 1/2 + NOOP_STUB fail-closed) ----
     constexpr uint32_t kVrsFlagSoftwareTier1 = 1u << 0;
     constexpr uint32_t kVrsFlagNoopStub = 1u << 1;
+    constexpr uint32_t kVrsFlagSoftwareTier2 = 1u << 2;
     {
         // E7a0: Rev 1 native HW stays backwards-compatible (Tier 2 and FL 12_2).
         Answers a = profile_c1();
@@ -2876,6 +2905,155 @@ void test_dx12_ultimate_profiles(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
                       o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
                       !o.AdditionalShadingRatesSupported && o.ShadingRateImageTileSize == 0,
                   "Profile E7j (Rev 2 SW Tier 1 + vrs-tier-off): reports NOT_SUPPORTED");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    auto make_sw_vrs_tier2 = [&]() {
+        Answers a = profile_c1();
+        a.max_model = D3D_SHADER_MODEL_6_9;
+        a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_2;
+        a.options6.AdditionalShadingRatesSupported = FALSE;
+        a.options6.ShadingRateImageTileSize = 8;
+        a.options6.PerPrimitiveShadingRateSupportedWithViewportIndexing = TRUE;
+        a.options10.VariableRateShadingSumCombinerSupported = TRUE;
+        a.options10.MeshShaderPerPrimitiveShadingRateSupported = FALSE;
+        a.vrs_contract = {2u, 0, 0, 0, 1, 8, 0, kVrsFlagSoftwareTier2};
+        return a;
+    };
+    {
+        // E7k: Rev 2 SW Tier 2 full profile admits Tier 2, tile 8, exact companion flags, and FL 12_2.
+        const Answers a = make_sw_vrs_tier2();
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7k (Rev 2 SW Tier 2 full profile)");
+        if (caps) {
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hr4 == S_OK && hro == S_OK &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                      o.ShadingRateImageTileSize == 8 &&
+                      !o.AdditionalShadingRatesSupported &&
+                      !o.MeshShaderPerPrimitiveShadingRateSupported &&
+                      o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                      o.VariableRateShadingSumCombinerSupported &&
+                      l4 == D3D12DDI_3DPIPELINELEVEL_12_2,
+                  "Profile E7k (Rev 2 SW Tier 2 full profile): VRS Tier 2, tile 8, companion flags exact, 1074=12_2");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    auto apply_sw_vrs_tier2 = [&](Answers& a) { a = make_sw_vrs_tier2(); };
+    // E7l..E7r: Individual degradations of SW Tier 2 -> Tier 1, tile=0, 1074=12_1.
+    run_e("E7l (Rev 2 SW Tier 2 + SM 6.3 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.max_model = D3D_SHADER_MODEL_6_3;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7m (Rev 2 SW Tier 2 + NonTrivialCombinerOps=0 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.vrs_contract.NonTrivialCombinerOps = 0;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7n (Rev 2 SW Tier 2 + tile=0 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.ShadingRateImageTileSize = 0;
+              a.vrs_contract.ShadingRateImageTileSize = 0;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7o (Rev 2 SW Tier 2 + tile=4 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.ShadingRateImageTileSize = 4;
+              a.vrs_contract.ShadingRateImageTileSize = 4;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7p (Rev 2 SW Tier 2 + tile=64 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.ShadingRateImageTileSize = 64;
+              a.vrs_contract.ShadingRateImageTileSize = 64;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7q (Rev 2 SW Tier 2 + tile mismatch 8 vs 16 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.ShadingRateImageTileSize = 8;
+              a.vrs_contract.ShadingRateImageTileSize = 16;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    run_e("E7r (Rev 2 SW Tier 2 + OPTIONS6=TIER_1 -> Tier 1, tile=0, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_1;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_1, 0);
+    // E7s..E7w: Fail-closed cases for SW Tier 2 -> NOT_SUPPORTED, tile=0, 1074=12_1.
+    run_e("E7s (Rev 2 SW Tier 2 + OPTIONS6=NOT_SUPPORTED -> NOT_SUPPORTED, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7t (Rev 2 SW Tier 2 + EmulatedVrs=1 -> NOT_SUPPORTED, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.vrs_contract.EmulatedVrs = 1;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7u (Rev 2 SW Tier 2 + NOOP_STUB -> NOT_SUPPORTED, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.vrs_contract.ProvenanceFlags = kVrsFlagSoftwareTier2 | kVrsFlagNoopStub;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    run_e("E7v (Rev 1 ignores offset-28 SOFTWARE_TIER2 flag -> NOT_SUPPORTED, FL 12_1)",
+          [&](Answers& a) {
+              apply_sw_vrs_tier2(a);
+              a.vrs_contract.Revision = 1u;
+          },
+          D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED, 0);
+    {
+        // E7w: vrs-tier-off disables Rev 2 SW Tier 2 and lowers 1074 to 12_1.
+        const Answers a = make_sw_vrs_tier2();
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7w (Rev 2 SW Tier 2 + vrs-tier-off)");
+        if (caps) {
+            const HRESULT hrs = engine_ddi::set_vrs_reporting(caps, false);
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hrs == S_OK && hr4 == S_OK && hro == S_OK &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED &&
+                      !o.AdditionalShadingRatesSupported && o.ShadingRateImageTileSize == 0 &&
+                      !o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                      !o.VariableRateShadingSumCombinerSupported &&
+                      !o.MeshShaderPerPrimitiveShadingRateSupported &&
+                      l4 == D3D12DDI_3DPIPELINELEVEL_12_1,
+                  "Profile E7w (Rev 2 SW Tier 2 + vrs-tier-off): NOT_SUPPORTED, tile 0, 1074=12_1");
+            engine_ddi::free_adapter_caps(caps);
+        }
+    }
+    {
+        // E7x: feature-level-12-2-off keeps VRS Tier 2 + tile 8 while lowering 1074 to 12_1.
+        const Answers a = make_sw_vrs_tier2();
+        engine_ddi::AdapterCaps* caps = query_stub(a, info, "E7x (Rev 2 SW Tier 2 + feature-level-12-2-off)");
+        if (caps) {
+            const HRESULT hrs = engine_ddi::set_feature_level_12_2_reporting(caps, false);
+            HRESULT hr4 = E_FAIL;
+            const D3D12DDI_3DPIPELINELEVEL l4 = level_1074(caps, D3D12DDI_3DPIPELINELEVEL_12_2, hr4);
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 o{};
+            const HRESULT hro = get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, o);
+            check(hrs == S_OK && hr4 == S_OK && hro == S_OK &&
+                      o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                      o.ShadingRateImageTileSize == 8 &&
+                      !o.AdditionalShadingRatesSupported &&
+                      !o.MeshShaderPerPrimitiveShadingRateSupported &&
+                      o.PerPrimitiveShadingRateSupportedWithViewportIndexing &&
+                      o.VariableRateShadingSumCombinerSupported &&
+                      l4 == D3D12DDI_3DPIPELINELEVEL_12_1,
+                  "Profile E7x (Rev 2 SW Tier 2 + feature-level-12-2-off): keeps VRS Tier 2, tile 8, 1074=12_1");
             engine_ddi::free_adapter_caps(caps);
         }
     }
@@ -3116,21 +3294,51 @@ void test_sm610_agility621(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     }
 
     // 4. Multi-GPU Profile B: GFX11 / GFX12 / GFX13 - SM 6.10 + engine reports LinearAlgebraTier = TIER_1_0 (0x10).
-    // With report_linear_algebra false, its default, 0x456 safely stays NOT_SUPPORTED (0).
-    // After set_linear_algebra_reporting(true), 0x456 reports TIER_1_0 at DDI 0120+ with SM 6.10, and
-    // zeroes back to NOT_SUPPORTED if SM < 6.10 or DDI < 0120.
+    // With an ABI 1.16 engine (missing ABI 1.17 conversion entry points), 0x456 fails closed to NOT_SUPPORTED (0)
+    // even if set_linear_algebra_reporting(true) is called. With ABI 1.17 entry points and valid 0x45a/0x45b caps,
+    // 0x456 stays 0 by default and reports TIER_1_0 at DDI 0120+ with SM 6.10 once reporting is enabled.
     {
         Answers gfx12 = make_profile(kApiSm610, 65536u, 65536u, 28672u, sm::kLinearAlgebraTier1_0);
         gfx12.uav_of_depth_stencil = {TRUE, TRUE};
         gfx12.debug_break = {TRUE, FALSE, FALSE};
-        engine_ddi::AdapterCaps* caps = query_stub(gfx12, info, "SM6.10 GFX11/12/13 profile");
+        engine_ddi::AdapterCaps* caps116 = query_stub(gfx12, info, "SM6.10 GFX11/12/13 ABI 1.16 fail-closed");
+        if (caps116) {
+            check(engine_ddi::set_raytracing_tier12_reporting(caps116, true) == S_OK &&
+                      engine_ddi::set_linear_algebra_reporting(caps116, true) == S_OK,
+                  "GFX11/12/13 ABI 1.16: switches on");
+            sm::LinearAlgebraSupportData la{0xFFu};
+            D3D12DDIARG_GETCAPS r{static_cast<D3D12DDICAPS_TYPE>(sm::kCapsLinearAlgebraSupport), nullptr, &la, sizeof(la)};
+            check(engine_ddi::build_caps(caps116, 122u, &r) == S_OK &&
+                      la.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
+                  "GFX11/12/13 ABI 1.16: 0x456 fails closed to NOT_SUPPORTED without ABI 1.17 conversion entry points");
+            engine_ddi::free_adapter_caps(caps116);
+        }
+
+        engine_ddi::EngineFuncs117 f117{};
+        *engine_ddi::engine_funcs_ptr(&f117) = stub_funcs();
+        engine_ddi::engine_funcs_ptr(&f117)->Size = static_cast<UINT32>(engine_ddi::kEngineFuncsSize117);
+        engine_ddi::engine_funcs_ptr(&f117)->AbiVersion = engine_ddi::kEngineAbi117;
+        struct StubLaFuncs {
+            static HRESULT APIENTRY timeline(void*, VkSemaphore*, UINT64*) { return E_NOTIMPL; }
+            static HRESULT APIENTRY state(void*, UINT64*) { return E_NOTIMPL; }
+            static void APIENTRY dest(void*, void*) {}
+            static HRESULT APIENTRY convert(void*, const void*, UINT32) { return S_OK; }
+        };
+        engine_ddi::engine_funcs_ptr(&f117)->GetQueueSubmissionTimeline = &StubLaFuncs::timeline;
+        engine_ddi::engine_funcs_ptr(&f117)->QueryQueueSubmissionState = &StubLaFuncs::state;
+        f117.GetLinearAlgebraMatrixConversionDestinationInfo = &StubLaFuncs::dest;
+        f117.ConvertLinearAlgebraMatrix = &StubLaFuncs::convert;
+        g_answers = &gfx12;
+        engine_ddi::AdapterCaps* caps = nullptr;
+        const HRESULT qhr = engine_ddi::query_adapter_caps(engine_ddi::engine_funcs_ptr(&f117), &info, &caps);
+        check(qhr == S_OK && caps != nullptr, "SM6.10 GFX11/12/13 ABI 1.17 profile query");
         if (caps) {
             check(engine_ddi::set_raytracing_tier12_reporting(caps, true) == S_OK, "GFX11/12/13: tier 1.2 switch on");
             sm::LinearAlgebraSupportData la{0xFFu};
             D3D12DDIARG_GETCAPS r{static_cast<D3D12DDICAPS_TYPE>(sm::kCapsLinearAlgebraSupport), nullptr, &la, sizeof(la)};
             check(engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
                       la.LinearAlgebraTier == sm::kLinearAlgebraTierNotSupported,
-                  "GFX11/12/13 default: 0x456 stays NOT_SUPPORTED until table 29 is published");
+                  "GFX11/12/13 default: 0x456 stays NOT_SUPPORTED until reporting is enabled");
             check(engine_ddi::set_linear_algebra_reporting(caps, true) == S_OK &&
                       engine_ddi::build_caps(caps, 122u, &r) == S_OK &&
                       la.LinearAlgebraTier == sm::kLinearAlgebraTier1_0,

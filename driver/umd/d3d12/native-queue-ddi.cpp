@@ -14,6 +14,10 @@
 
 namespace native12 {
 namespace {
+bool fence_wait_accept_off() noexcept {
+    static const bool off=ddi_experiment_off("fence-wait-accept");
+    return off;
+}
 QueueEngineSlot* slot_of(D3D12DDI_HCOMMANDQUEUE h) noexcept {
     if (!h.pDrvPrivate || reinterpret_cast<uintptr_t>(h.pDrvPrivate) % alignof(QueueEngineSlot)) return nullptr;
     return static_cast<QueueEngineSlot*>(h.pDrvPrivate);
@@ -139,7 +143,7 @@ void APIENTRY native_signal(D3D12DDI_HCOMMANDQUEUE h, D3D12DDIARG_FENCE_OPERATIO
 void APIENTRY native_wait(D3D12DDI_HCOMMANDQUEUE h, D3D12DDIARG_FENCE_OPERATION* args) {
     if (args) args->PhysicalAdapterMask = 0;
     fence_slot_seen(true);
-    if (ddi_experiment_off("fence-wait-accept")) { queue_failure(h); return; }
+    if (fence_wait_accept_off()) { queue_failure(h); return; }
     auto device = resolve_queue_device(h);
     if (!device || !args || !args->Fence.pDrvPrivate ||
         reinterpret_cast<uintptr_t>(args->Fence.pDrvPrivate) % alignof(FenceState)) {
@@ -199,6 +203,7 @@ void install_native_queue_entries(D3D12DDI_DEVICE_FUNCS_CORE_0088& table) noexce
 }
 HRESULT fill_native_queue_table(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001* output, SIZE_T size) noexcept {
     if (!output || size != sizeof(*output)) return E_INVALIDARG;
+    (void)fence_wait_accept_off();
     D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 candidate{};
     candidate.pfnExecuteCommandLists = native_execute;
     candidate.pfnUpdateTileMappings = native_update_tiles;

@@ -51,6 +51,7 @@
 #include "../../../contract/amdgpu_wddm_surface_format.h"
 #include "../../../contract/bc250_shared_resource_alloc.h"
 #include "../../../contract/bc250_shared_surface.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -98,6 +99,44 @@ void check(bool ok, const char* format, ...) {
 }
 
 constexpr UINT kDescriptor = 8;                 // a fake CPU descriptor is one 64-bit word
+
+// Put the worker to sleep after it has consumed a prefix. A real worker could time out or a drain
+// could wake it and hide a missed wake. Use its sleep word and the actual producer operations here.
+void publish_sleep_interleavings() {
+    Replay replay{};
+    ReplayRing ring{};
+    CommandListRecord list{};
+    replay.rings[0] = &ring;
+    ring.replay = &replay;
+    ring.tag = uint64_t{1} << 56;
+    replay.wake_bytes = 2048;
+    bool first = true, bounded = true, closed = true, in_order = true;
+    for (unsigned trial = 0; trial < 128; ++trial) {
+        const unsigned gap = trial / 2;
+        list.replay_tail.store(0);
+        const auto append = [&](uint64_t bytes) {
+            ring.write += bytes;
+            replay_detail::publish(&ring, &list, ring.write, static_cast<size_t>(bytes));
+            in_order &= ring.published.load() == ring.write && list.replay_tail.load() == (ring.tag | ring.write);
+        };
+        ring.sleeping.store(1);
+        append(64);
+        first &= !ring.sleeping.load();
+        for (unsigned i = 0; i < gap; ++i) append(32);
+        ring.done.store(ring.write);
+        ring.sleeping.store(1);
+        const uint64_t start = ring.write;
+        // Each gap gets both a short burst and a long one. With no gap, land exactly on the bound.
+        if (trial & 1) {
+            while (ring.write - start < replay.wake_bytes) append(gap == 0 ? 32 : 48);
+            bounded &= !ring.sleeping.load();
+        }
+        append(32);
+        wake_for(&replay, list.replay_tail.load());
+        closed &= !ring.sleeping.load();
+    }
+    check(first && bounded && closed && in_order, "sleep between publishes: first entry, byte bound, Close and tail");
+}
 
 uint64_t qpc() {
     LARGE_INTEGER now{};
@@ -1413,6 +1452,7 @@ public:
     uint32_t update_tile_mappings_calls = 0;
     ID3D12Heap* last_tile_heap = nullptr;
     HRESULT signal_failure = E_FAIL;
+    bool delay_signals = false;
     void STDMETHODCALLTYPE UpdateTileMappings(ID3D12Resource*, UINT, const D3D12_TILED_RESOURCE_COORDINATE*,
                                               const D3D12_TILE_REGION_SIZE*, ID3D12Heap* heap, UINT,
                                               const D3D12_TILE_RANGE_FLAGS*, const UINT*, const UINT*,
@@ -1434,9 +1474,10 @@ public:
     void STDMETHODCALLTYPE EndEvent() override {}
     HRESULT STDMETHODCALLTYPE Signal(ID3D12Fence* fence, UINT64 value) override {
         if (++signal_calls == fail_signal_at) return signal_failure;
-        return fence->Signal(value);
+        return delay_signals ? S_OK : fence->Signal(value);
     }
-    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence*, UINT64) override { return S_OK; }
+    uint32_t wait_calls = 0;
+    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence*, UINT64) override { ++wait_calls; return S_OK; }
     HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64* frequency) override {
         *frequency = 1;
         return S_OK;
@@ -2346,6 +2387,37 @@ std::string difference(const std::string& a, const std::string& b) {
 bool starts(const std::string& line, const char* prefix) { return line.rfind(prefix, 0) == 0; }
 unsigned long long ull(uint64_t v) { return static_cast<unsigned long long>(v); }
 
+// Time each burst separately. A faster producer can leave the worker more to do at Close, so also
+// measure through the drain. Compute the total from each pair before taking the percentile.
+void measure_replay_bursts(Fixture& f) {
+    constexpr UINT warmup = 16, rounds = 512, draws = 1024;
+    std::vector<uint64_t> record(rounds), drain(rounds), total(rounds);
+    ListBox& l = f.list();
+    l.engine.quiet = true;
+    l.engine.ordered = true;
+    for (UINT i = 0; i < warmup + rounds; ++i) {
+        f.reset(l);
+        const uint64_t start = qpc();
+        f.draws(l, i * draws + 1, draws);
+        const uint64_t recorded = qpc();
+        f.close(l);
+        const uint64_t finished = qpc();
+        if (i < warmup) continue;
+        record[i - warmup] = recorded - start;
+        drain[i - warmup] = finished - recorded;
+        total[i - warmup] = finished - start;
+    }
+    check(l.engine.calls == (warmup + rounds) * (draws + 2) && !l.engine.disorder && !l.engine.crossed &&
+              !l.engine.unexpected,
+          "cost: replay bursts delivered every Reset, draw and Close in order");
+    auto p99_us = [](std::vector<uint64_t>& ticks) {
+        std::sort(ticks.begin(), ticks.end());
+        return ns_per(ticks[(ticks.size() * 99 - 1) / 100], 1) / 1000.0;
+    };
+    std::printf("measure  p99 over %u bursts of %u DrawInstanced: record %.1f us, Close + drain %.1f us, "
+                "total %.1f us\n", rounds, draws, p99_us(record), p99_us(drain), p99_us(total));
+}
+
 // Tier 1.2 sources: geometry descriptions of the three types, the triangles and linkages of the two OMM_TRIANGLES
 // geometries, an opacity micromap array with its histogram, and two AABB geometries. prepare(n) fills them with bytes
 // that depend on n and then makes valid what the slots validate; garble() overwrites them once the slot has
@@ -2794,10 +2866,48 @@ struct Fp1dSpy {
         fallback_hits.fetch_add(1, std::memory_order_relaxed);
         g_list.pfnBarrier(h, n, b);
     }
+    static D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 make_table() {
+        D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 t = g_list;
+        t.pfnIaSetTopology = fb_topology;
+        t.pfnRsSetScissorRects = fb_scissors;
+        t.pfnOmSetBlendFactor = fb_blend;
+        t.pfnOmSetStencilRef = fb_stencil;
+        t.pfnSetGraphicsRootSignature = fb_grs;
+        t.pfnSetGraphicsRootDescriptorTable = fb_gtable;
+        t.pfnSetGraphicsRoot32BitConstant = fb_gconst;
+        t.pfnSetGraphicsRoot32BitConstants = fb_gconsts;
+        t.pfnSetGraphicsRootConstantBufferView = fb_gcbv;
+        t.pfnSetGraphicsRootShaderResourceView = fb_gsrv;
+        t.pfnSetGraphicsRootUnorderedAccessView = fb_guav;
+        t.pfnIASetIndexBuffer = fb_ib;
+        t.pfnIASetVertexBuffers = fb_vb;
+        t.pfnSetComputeRootSignature = fb_crs;
+        t.pfnSetComputeRootDescriptorTable = fb_ctable;
+        t.pfnSetComputeRoot32BitConstant = fb_cconst;
+        t.pfnSetComputeRoot32BitConstants = fb_cconsts;
+        t.pfnSetComputeRootConstantBufferView = fb_ccbv;
+        t.pfnSetComputeRootShaderResourceView = fb_csrv;
+        t.pfnSetComputeRootUnorderedAccessView = fb_cuav;
+        t.pfnDrawInstanced = fb_draw;
+        t.pfnDrawIndexedInstanced = fb_draw_idx;
+        t.pfnDispatch = fb_dispatch;
+        t.pfnRsSetViewports = fb_viewports;
+        t.pfnSetPipelineState = fb_pso;
+        t.pfnSetDescriptorHeaps = fb_heaps;
+        t.pfnOMSetRenderTargets = fb_rtvs;
+        t.pfnDispatchMesh = fb_mesh;
+        t.pfnClearRenderTargetView = fb_clear_rtv;
+        t.pfnClearDepthStencilView = fb_clear_dsv;
+        t.pfnExecuteIndirect = fb_exec_ind;
+        t.pfnResourceBarrier = fb_res_barrier;
+        t.pfnBarrier = fb_barrier88;
+        return t;
+    }
 };
 
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    publish_sleep_interleavings();
     _dup2(_fileno(stdout), _fileno(stderr));        // engine-ddi's log lines, in order with the results
     SetEnvironmentVariableA("AMDGPU_WDDM_LOG", "stderr"); // the sink is off by default (stdio-log.h)
     // Read by a lab build only, once per process (entry_knobs): before the first call that can read the knobs. Close
@@ -3226,22 +3336,24 @@ int main() {
     }
 
     // Initialization Close, retirement Signal and init-fence Signal failures all stop application submission.
-    // A successful control uses the same fake lists, fences and queue, including the initialization batch.
+    // A successful control uses the same fake lists, fences and private init queue, including the initialization batch.
     for (unsigned mode = 0; mode != 4; ++mode) {
         Fixture f;
         Objects objects(&f.context);
-        FakeQueue queue;
-        FakeFence fence, init_fence;
+        FakeQueue queue, init_q_eng;
+        FakeFence fence, init_retire_fence, init_fence;
         FakeAllocator allocator;
         FakeList init_list;
         init_list.caller = self;
         if (mode == 0) init_list.after_reset_close = E_OUTOFMEMORY;
-        if (mode == 1 || mode == 2) queue.fail_signal_at = mode;
-        queue.signal_failure = mode == 1 ? E_FAIL : E_INVALIDARG;
-        EngineQueue q{};
-        q.context = &f.context; q.queue = &queue; q.fence = &fence;
-        q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        f.context.queues[0] = &q; f.context.queue_mask = 1;
+        if (mode == 1 || mode == 2) init_q_eng.fail_signal_at = mode;
+        init_q_eng.signal_failure = mode == 1 ? E_FAIL : E_INVALIDARG;
+        EngineQueue q{}, iq{};
+        q.context = iq.context = &f.context;
+        q.queue = &queue; q.fence = &fence; q.type = D3D12_COMMAND_LIST_TYPE_DIRECT; q.id = 1; q.slot = 0;
+        iq.queue = &init_q_eng; iq.fence = &init_retire_fence; iq.type = D3D12_COMMAND_LIST_TYPE_DIRECT; iq.id = 2; iq.slot = 1;
+        f.context.queues[0] = &q; f.context.queues[1] = &iq; f.context.queue_mask = 3;
+        f.context.init_queue.store(&iq);
         f.context.init_fence = &init_fence;
         f.context.init_lists.push_back({&allocator, &init_list, 0});
         ListBox& application = f.list();
@@ -3249,33 +3361,140 @@ int main() {
         queue_initialization(&f.context, &objects.texture);
         const HRESULT expected = mode == 0 ? E_OUTOFMEMORY : mode == 1 ? E_FAIL : mode == 2 ? E_INVALIDARG : S_OK;
         const HRESULT hr = execute_command_lists(&q, 1, &application.h);
-        const uint32_t executes = mode == 0 ? 0 : mode == 3 ? 2 : 1;
-        const uint32_t signals = mode == 0 ? 0 : mode == 3 ? 3 : mode;
-        check(hr == expected && queue.execute_calls == executes && queue.signal_calls == signals &&
+        const uint32_t init_execs = mode == 0 ? 0 : 1;
+        const uint32_t init_sigs = mode == 0 ? 0 : mode == 3 ? 2 : mode;
+        const uint32_t app_execs = mode == 3 ? 1 : 0;
+        const uint32_t app_sigs = mode == 3 ? 1 : 0;
+        check(hr == expected && init_q_eng.execute_calls == init_execs && init_q_eng.signal_calls == init_sigs &&
+                  queue.execute_calls == app_execs && queue.signal_calls == app_sigs &&
                   f.context.init_failure == expected &&
                   (mode == 3 || (f.shell.device_error == expected && f.shell.error_thread == self)),
-              "initialization mode %u: HRESULT %08lx, backend executes %u and signals %u, no application work on failure",
-              mode, static_cast<unsigned long>(hr), queue.execute_calls, queue.signal_calls);
+              "initialization mode %u: HRESULT %08lx, init executes %u/signals %u, app executes %u/signals %u",
+              mode, static_cast<unsigned long>(hr), init_q_eng.execute_calls, init_q_eng.signal_calls,
+              queue.execute_calls, queue.signal_calls);
         if (FAILED(expected)) {
-            const uint64_t state = q.state.load(), init_calls = init_list.calls.load();
-            queue.signal_failure = E_UNEXPECTED;
+            const uint64_t state = iq.state.load(), init_calls = init_list.calls.load();
+            init_q_eng.signal_failure = E_UNEXPECTED;
             queue_initialization(&f.context, &objects.texture2);
             const HRESULT later = execute_command_lists(&q, 1, &application.h);
             check(later == expected && f.shell.device_errors == 2 && f.shell.device_error == expected &&
-                      queue.execute_calls == executes && queue.signal_calls == signals &&
-                      init_list.calls == init_calls && q.state == state,
+                      init_q_eng.execute_calls == init_execs && init_q_eng.signal_calls == init_sigs &&
+                      queue.execute_calls == 0 && queue.signal_calls == 0 &&
+                      init_list.calls == init_calls && iq.state == state,
                   "initialization mode %u: later work preserves the first error, retirement state and backend counts", mode);
             cancel_initialization(&f.context, &objects.texture2);
         } else {
             f.reset(application); f.close(application);
-            check(execute_command_lists(&q, 1, &application.h) == S_OK && queue.execute_calls == 3 &&
-                      queue.signal_calls == 4 && !f.shell.device_errors,
+            check(execute_command_lists(&q, 1, &application.h) == S_OK && queue.execute_calls == 2 &&
+                      queue.signal_calls == 2 && queue.wait_calls == 1 && !f.shell.device_errors,
                   "initialization control: a later valid Reset/Close/Execute still succeeds");
         }
         release_initialization(&f.context);
         check(init_list.refs == 0 && allocator.refs == 0 && init_fence.refs == 0,
               "initialization mode %u: fixture-owned internal objects released once", mode);
-        f.context.queues[0] = nullptr; f.context.queue_mask = 0;
+        f.context.init_queue.store(nullptr);
+        f.context.queues[0] = f.context.queues[1] = nullptr; f.context.queue_mask = 0;
+    }
+
+    // Back-to-back initialization batches on the private DIRECT init queue must never reset an allocator whose
+    // previous batch has not completed, and neither application queue borrows the other.
+    {
+        Fixture f;
+        Objects objects(&f.context), more(&f.context);
+        FakeQueue a, b, iq_eng;
+        FakeFence first, second, iq_fence, init;
+        FakeAllocator alloc1, alloc2;
+        FakeList list1, list2;
+        list1.caller = list2.caller = self;
+        EngineQueue q1{}, q2{}, iq{};
+        q1.context = q2.context = iq.context = &f.context;
+        q1.type = q2.type = iq.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        q1.id = 41; q1.queue = &a; q1.fence = &first; q1.slot = 0;
+        q2.id = 42; q2.queue = &b; q2.fence = &second; q2.slot = 1;
+        iq.id = 43; iq.queue = &iq_eng; iq.fence = &iq_fence; iq.slot = 2;
+        f.context.queues[0] = &q1;
+        f.context.queues[1] = &q2;
+        f.context.queues[2] = &iq;
+        f.context.queue_mask = 7;
+        f.context.init_queue.store(&iq);
+        f.context.init_fence = &init;
+        f.context.init_lists.push_back({&alloc1, &list1, 0});
+        f.context.init_lists.push_back({&alloc2, &list2, 0});
+        iq_eng.delay_signals = true;
+        queue_initialization(&f.context, &objects.texture);
+        check(execute_command_lists(&q1, 0, nullptr) == S_OK && init.value == 0 && iq_fence.value == 0 &&
+                  iq_eng.execute_calls == 1 && a.wait_calls == 1 &&
+                  alloc1.calls_at_reset == 0 && alloc2.calls_at_reset == UINT64_MAX,
+              "init-queue alloc reuse: batch 1 runs on private init_queue with pair 1");
+        queue_initialization(&f.context, &objects.texture2);
+        check(execute_command_lists(&q2, 0, nullptr) == S_OK && iq_eng.execute_calls == 2 && b.wait_calls == 1 &&
+                  alloc2.calls_at_reset == 0 && f.context.init_lists.size() == 2,
+              "init-queue alloc reuse: batch 2 takes pair 2 while pair 1 is still in flight");
+        // Retire batch 1 (mark 1) while batch 2 (mark 2) stays in flight -> batch 3 reuses pair 1 without waiting.
+        iq_fence.Signal(1);
+        alloc1.calls_at_reset = alloc2.calls_at_reset = UINT64_MAX;
+        queue_initialization(&f.context, &more.texture);
+        const HRESULT hr = execute_command_lists(&q2, 0, nullptr);
+        check(hr == S_OK && alloc1.calls_at_reset == 0 && alloc2.calls_at_reset == UINT64_MAX &&
+                  iq_eng.execute_calls == 3 && !iq_eng.wait_calls && f.context.init_lists.size() == 2,
+              "init-queue alloc reuse: batch 3 reuses completed pair 1 (pair1 reset %u, pair2 reset %u)",
+              unsigned(alloc1.calls_at_reset != UINT64_MAX), unsigned(alloc2.calls_at_reset != UINT64_MAX));
+        // Retire batch 2 (mark 2) while batch 3 (mark 3 on pair 1) stays in flight -> batch 4 reuses pair 2.
+        iq_fence.Signal(2);
+        init.Signal(2);
+        iq_eng.delay_signals = false;
+        alloc2.calls_at_reset = UINT64_MAX;
+        queue_initialization(&f.context, &more.texture2);
+        check(execute_command_lists(&q1, 0, nullptr) == S_OK && alloc2.calls_at_reset == 0 &&
+                  f.context.init_lists.size() == 2 && !iq_eng.wait_calls,
+              "init-queue alloc reuse: batch 4 reuses completed pair 2");
+        release_initialization(&f.context);
+        check(!alloc1.refs && !alloc2.refs && !list1.refs && !list2.refs && !init.refs,
+              "init-queue alloc reuse: released both pairs and the shared fence");
+        f.context.init_queue.store(nullptr);
+        f.context.queues[0] = f.context.queues[1] = f.context.queues[2] = nullptr;
+        f.context.queue_mask = 0;
+    }
+
+    // A removed device gives no proof that the previous batch has finished.
+    {
+        Fixture f;
+        Objects objects(&f.context);
+        FakeQueue queue, iq_eng;
+        FakeFence fence, iq_fence, init_fence;
+        FakeAllocator allocator;
+        FakeList init_list;
+        init_list.caller = self;
+        EngineQueue q{}, iq{};
+        q.context = iq.context = &f.context;
+        q.queue = &queue; q.fence = &fence; q.type = D3D12_COMMAND_LIST_TYPE_DIRECT; q.id = 1; q.slot = 0;
+        iq.queue = &iq_eng; iq.fence = &iq_fence; iq.type = D3D12_COMMAND_LIST_TYPE_DIRECT; iq.id = 2; iq.slot = 1;
+        f.context.queues[0] = &q; f.context.queues[1] = &iq; f.context.queue_mask = 3;
+        f.context.init_queue.store(&iq);
+        f.context.init_fence = &init_fence;
+        f.context.init_lists.push_back({&allocator, &init_list, 1});
+        f.context.init_value = 1;
+        init_fence.value = kFenceRemoved;
+        ListBox& application = f.list();
+        f.reset(application); f.close(application);
+        queue_initialization(&f.context, &objects.texture);
+        check(f.context.init_pending && f.context.init_head == &objects.texture,
+              "removed device: a resource needs initialization");
+        const HRESULT hr = execute_command_lists(&q, 1, &application.h);
+        check(hr == DXGI_ERROR_DEVICE_REMOVED && f.context.init_failure == hr &&
+                  f.shell.device_errors == 1 && f.shell.device_error == hr && f.shell.error_thread == self,
+              "removed device: report the initialization error once on the calling thread");
+        check(allocator.calls_at_reset == UINT64_MAX && !init_list.calls &&
+                  !iq_eng.execute_calls && !iq_eng.signal_calls && !iq_eng.wait_calls &&
+                  !queue.execute_calls && !queue.signal_calls && !queue.wait_calls,
+              "removed device: leave the allocator, list and queues untouched");
+        check(!f.context.init_pending && !f.context.init_head && objects.texture.init_state == kInitNone,
+              "removed device: remove the resource from the pending batch");
+        release_initialization(&f.context);
+        check(init_list.refs == 0 && allocator.refs == 0 && init_fence.refs == 0,
+              "removed device: release each internal object once");
+        f.context.init_queue.store(nullptr);
+        f.context.queues[0] = f.context.queues[1] = nullptr; f.context.queue_mask = 0;
     }
 
     // 4. Order across threads: a second thread records a list whose calls wait on the first thread's ring, held at
@@ -4370,6 +4589,7 @@ int main() {
         check(!allocations[0] && !allocations[1],
               "cost: no allocation while recording (off %llu, on %llu over %llu calls)", ull(allocations[0]),
               ull(allocations[1]), ull(kCalls));
+        measure_replay_bursts(f);
         check(f.off(), "cost: policy off");
     }
 
@@ -8639,15 +8859,17 @@ int main() {
             objects.texture.kind = ResourceKind::Committed;
             objects.texture.desc.Flags = tc.flags;
             objects.texture.linear_row_pitch = tc.linear_pitch;
-            FakeQueue queue;
-            FakeFence fence, init_fence;
+            FakeQueue queue, iq_eng;
+            FakeFence fence, iq_fence, init_fence;
             FakeAllocator allocator;
             FakeList init_list;
             init_list.caller = self;
-            EngineQueue q{};
-            q.context = &f.context; q.queue = &queue; q.fence = &fence;
-            q.type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-            f.context.queues[0] = &q; f.context.queue_mask = 1;
+            EngineQueue q{}, iq{};
+            q.context = iq.context = &f.context;
+            q.queue = &queue; q.fence = &fence; q.type = D3D12_COMMAND_LIST_TYPE_DIRECT; q.id = 1; q.slot = 0;
+            iq.queue = &iq_eng; iq.fence = &iq_fence; iq.type = D3D12_COMMAND_LIST_TYPE_DIRECT; iq.id = 2; iq.slot = 1;
+            f.context.queues[0] = &q; f.context.queues[1] = &iq; f.context.queue_mask = 3;
+            f.context.init_queue.store(&iq);
             f.context.init_fence = &init_fence;
             f.context.init_lists.push_back({&allocator, &init_list, 0});
             ListBox& application = f.list();
@@ -8668,7 +8890,8 @@ int main() {
                   static_cast<unsigned>(init_list.last_transition.StateBefore),
                   static_cast<unsigned>(init_list.last_transition.StateAfter));
             release_initialization(&f.context);
-            f.context.queues[0] = nullptr; f.context.queue_mask = 0;
+            f.context.init_queue.store(nullptr);
+            f.context.queues[0] = f.context.queues[1] = nullptr; f.context.queue_mask = 0;
         }
         // Pure mapping edge cases.
         {
@@ -9188,8 +9411,13 @@ int main() {
         f.close(l);
         ReplayRing* r0 = f.replay()->rings[0];
         const uint64_t sleep_deadline = qpc() + 2 * qpf();
-        while (!r0->sleeping.load(std::memory_order_acquire) && qpc() < sleep_deadline) Sleep(1);
-        check(r0->sleeping.load(std::memory_order_acquire) != 0 && r0->sleeps.load() >= 1,
+        // The flag alone can still be undone by the worker's last look at published. It counts a sleep only after that
+        // look, so a new count proves that only a wake or the timeout can end this sleep.
+        const uint64_t sleeps_before = r0->sleeps.load();
+        while ((r0->sleeps.load() == sleeps_before || !r0->sleeping.load(std::memory_order_acquire)) &&
+               qpc() < sleep_deadline)
+            YieldProcessor();
+        check(r0->sleeping.load(std::memory_order_acquire) != 0 && r0->sleeps.load() > sleeps_before,
               "Wave 1 replay: worker entered sleep while idle (sleeps=%llu)", ull(r0->sleeps.load()));
 
         // A single small command list (< 2 KiB) must wake the sleeping worker on its FIRST entry, before Close.
@@ -9530,7 +9758,7 @@ int main() {
         // 31c. DirectTable (0092) + adaptive replay: first K calls execute inline directly via record_direct_scoped,
         //      then op K+1..N promote and encode straight into the replay ring!
         {
-            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = g_list;
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = Fp1dSpy::make_table();
             check(install_direct_list(&dt0, kGraphicsListTable), "adaptive replay: install_direct_list(0092)");
             set_direct_entry(&f.context, true);
             ListBox& dl = f.list();
@@ -9626,7 +9854,7 @@ int main() {
               "invalid ExecuteIndirect still refused");
         // DirectTable(0092) direct entries also drop DrawInstanced, DrawIndexedInstanced and Dispatch cleanly.
         {
-            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = g_list;
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = Fp1dSpy::make_table();
             check(install_direct_list(&dt0, kGraphicsListTable), "null-draw-ceiling (lab): DirectTable(0092) reuse");
             set_direct_entry(&f.context, true);
             ListBox& dl = f.list();
@@ -9691,45 +9919,9 @@ int main() {
     //      ordering across inline -> ring promotion at inline_threshold, fall back on traced/lost/invalid inputs,
     //      and zero-call TLS PoolTagScope tags allocating ops.
     {
-        auto make_spy_table = [] {
-            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 t = g_list;
-            t.pfnIaSetTopology = Fp1dSpy::fb_topology;
-            t.pfnRsSetScissorRects = Fp1dSpy::fb_scissors;
-            t.pfnOmSetBlendFactor = Fp1dSpy::fb_blend;
-            t.pfnOmSetStencilRef = Fp1dSpy::fb_stencil;
-            t.pfnSetGraphicsRootSignature = Fp1dSpy::fb_grs;
-            t.pfnSetGraphicsRootDescriptorTable = Fp1dSpy::fb_gtable;
-            t.pfnSetGraphicsRoot32BitConstant = Fp1dSpy::fb_gconst;
-            t.pfnSetGraphicsRoot32BitConstants = Fp1dSpy::fb_gconsts;
-            t.pfnSetGraphicsRootConstantBufferView = Fp1dSpy::fb_gcbv;
-            t.pfnSetGraphicsRootShaderResourceView = Fp1dSpy::fb_gsrv;
-            t.pfnSetGraphicsRootUnorderedAccessView = Fp1dSpy::fb_guav;
-            t.pfnIASetIndexBuffer = Fp1dSpy::fb_ib;
-            t.pfnIASetVertexBuffers = Fp1dSpy::fb_vb;
-            t.pfnSetComputeRootSignature = Fp1dSpy::fb_crs;
-            t.pfnSetComputeRootDescriptorTable = Fp1dSpy::fb_ctable;
-            t.pfnSetComputeRoot32BitConstant = Fp1dSpy::fb_cconst;
-            t.pfnSetComputeRoot32BitConstants = Fp1dSpy::fb_cconsts;
-            t.pfnSetComputeRootConstantBufferView = Fp1dSpy::fb_ccbv;
-            t.pfnSetComputeRootShaderResourceView = Fp1dSpy::fb_csrv;
-            t.pfnSetComputeRootUnorderedAccessView = Fp1dSpy::fb_cuav;
-            t.pfnDrawInstanced = Fp1dSpy::fb_draw;
-            t.pfnDrawIndexedInstanced = Fp1dSpy::fb_draw_idx;
-            t.pfnDispatch = Fp1dSpy::fb_dispatch;
-            t.pfnRsSetViewports = Fp1dSpy::fb_viewports;
-            t.pfnSetPipelineState = Fp1dSpy::fb_pso;
-            t.pfnSetDescriptorHeaps = Fp1dSpy::fb_heaps;
-            t.pfnOMSetRenderTargets = Fp1dSpy::fb_rtvs;
-            t.pfnDispatchMesh = Fp1dSpy::fb_mesh;
-            t.pfnClearRenderTargetView = Fp1dSpy::fb_clear_rtv;
-            t.pfnClearDepthStencilView = Fp1dSpy::fb_clear_dsv;
-            t.pfnExecuteIndirect = Fp1dSpy::fb_exec_ind;
-            t.pfnResourceBarrier = Fp1dSpy::fb_res_barrier;
-            t.pfnBarrier = Fp1dSpy::fb_barrier88;
-            return t;
-        };
+        auto make_spy_table = [] { return Fp1dSpy::make_table(); };
 
-        // 31e-1: deferred-replay-off + install_direct_list_pure(0092): all 20 pure-CPU state setters bypass fallback
+        // 31e-1: deferred-replay-off + install_direct_list(0092): all 20 pure-CPU state setters bypass fallback
         //        and skip PoolTagScope completely; DrawInstanced runs inline via record_direct_scoped (0 fallback,
         //        still tags); RsSetViewports runs inline via record_direct_scoped<false, false> (0 fallback, 0 tags,
         //        still protected by RuntimeDomain::DirectScope MXCSR masking).
@@ -9742,8 +9934,8 @@ int main() {
                   "FP1D: tag query hook installed to verify pure setters skip PoolTagScope");
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
             const auto vp_before = dt_pure.pfnRsSetViewports;
-            check(install_direct_list_pure(&dt_pure, kGraphicsListTable) && dt_pure.pfnRsSetViewports != vp_before,
-                  "FP1D/1G: install_direct_list_pure installs all pure+scoped slots including RsSetViewports");
+            check(install_direct_list(&dt_pure, kGraphicsListTable) && dt_pure.pfnRsSetViewports != vp_before,
+                  "FP1D/1G: install_direct_list installs all pure+scoped slots including RsSetViewports");
             set_direct_entry(&f.context, true);
             ListBox& l = f.list();
             l.engine.caller = self;
@@ -10004,8 +10196,8 @@ int main() {
             set_direct_domain(&f.context, &dom);
             set_direct_entry(&f.context, true);
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
-            check(install_direct_list_pure(&dt_pure, kGraphicsListTable),
-                  "FP1F: install_direct_list_pure(0092) reuse");
+            check(install_direct_list(&dt_pure, kGraphicsListTable),
+                  "FP1F: install_direct_list(0092) reuse");
 
             struct DomainTagProbe {
                 bc250::umd::RuntimeDomain* dom;
@@ -10222,8 +10414,8 @@ int main() {
             set_direct_domain(&f.context, &dom);
             set_direct_entry(&f.context, true);
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
-            check(install_direct_list_pure(&dt_pure, kGraphicsListTable),
-                  "FP1G: install_direct_list_pure(0092) reuse");
+            check(install_direct_list(&dt_pure, kGraphicsListTable),
+                  "FP1G: install_direct_list(0092) reuse");
 
             // 31g-1: Cached list6/list7 via ListBox (qi_cached=false fallback vs qi_cached=true zero-QI direct).
             ListBox& l = f.list();

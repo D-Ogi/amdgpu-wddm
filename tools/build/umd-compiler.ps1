@@ -191,3 +191,124 @@ function Test-Bc250ClangSdk([string]$CompilerExe,[string[]]$Flags,[string]$Out) 
     }
     Write-Host 'PASS: project calling-convention warnings remain fatal'
 }
+
+# Shared standalone SDK build helpers for driver\umd\h264-decode\build.ps1 and driver\umd\mft-h264\build.ps1.
+function Initialize-Bc250H264Build {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string]$Kits,
+        [Parameter(Mandatory)][string]$Out,
+        [Parameter(Mandatory)][string]$KitVersion,
+        [Parameter(Mandatory)][string]$Compiler,
+        [string]$MsvcReason = '',
+        [Parameter(Mandatory)][string]$Repo
+    )
+
+    $sdk = Join-Path $Kits 'microsoft.windows.sdk.cpp\c'
+    $sdkLib = Join-Path $Kits 'microsoft.windows.sdk.cpp.x64\c'
+    $fxc = Join-Path $sdk "bin\$KitVersion\x64\fxc.exe"
+
+    $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+    $msvc = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Directory | Sort-Object Name | Select-Object -Last 1
+    $msvcCl = Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
+    $link = Join-Path $msvc.FullName 'bin\Hostx64\x64\link.exe'
+    $dumpbin = Join-Path $msvc.FullName 'bin\Hostx64\x64\dumpbin.exe'
+
+    New-Item -ItemType Directory -Force $Out | Out-Null
+    $compilerRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $Kits '..\..')).Path }
+    $cl = Resolve-Bc250UmdCompiler -Root $compilerRoot -Compiler $Compiler -MsvcReason $MsvcReason -Out $Out -Arch 'x64' -MsvcPath $msvcCl
+
+    # Nothing of ours lands on drive C:, including the compiler's temporary files.
+    $env:TEMP = Join-Path $Root 'scratch\tmp'
+    $env:TMP = $env:TEMP
+    New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+    $env:INCLUDE = ''
+    $env:LIB = ''
+
+    return [pscustomobject]@{
+        Msvc    = $msvc
+        Cl      = $cl
+        Link    = $link
+        Dumpbin = $dumpbin
+        Sdk     = $sdk
+        SdkLib  = $sdkLib
+        Fxc     = $fxc
+        Repo    = $Repo
+    }
+}
+
+function Invoke-Bc250H264FxcShader {
+    param(
+        [Parameter(Mandatory)][string]$Fxc,
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][string]$Entry,
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$OutHeader,
+        [string]$IncludeDir = '',
+        [switch]$StripListing
+    )
+
+    $fxcArgs = @('/nologo', '/T', $Target, '/E', $Entry, '/O3', '/WX')
+    if ($IncludeDir) { $fxcArgs += "/I$IncludeDir" }
+    $fxcArgs += @('/Fh', $OutHeader, '/Vn', "g_$Entry", $Source)
+
+    $log = & $Fxc @fxcArgs 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $log | ForEach-Object { Write-Host "  $_" }
+        throw "fxc failed for $Entry ($LASTEXITCODE)"
+    }
+    if ($StripListing) {
+        # Keep only the compiled shader. The listing contains local paths and trailing spaces.
+        $header = [IO.File]::ReadAllText($OutHeader)
+        $pos = $header.IndexOf("const BYTE g_${Entry}[]", [StringComparison]::Ordinal)
+        if ($pos -lt 0) { throw "No array in $OutHeader" }
+        $code = ($header.Substring($pos) -replace '\r\n', "`n") -replace '(?m)[ \t]+$', ''
+        $license = "/* Copyright (c) 2026 D-Ogi */`n/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */`n"
+        [IO.File]::WriteAllText($OutHeader, $license + $code.TrimEnd() + "`n", [Text.UTF8Encoding]::new($false))
+    }
+    Write-Host ("  shader {0,-18} {1,8} bytes of header" -f $Entry, (Get-Item $OutHeader).Length)
+}
+
+function Invoke-Bc250H264Tool {
+    param(
+        [Parameter(Mandatory)][string]$Exe,
+        [Parameter(Mandatory)][string]$CompilerExe,
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string[]]$ToolArgs,
+        [Parameter(Mandatory)][string]$What
+    )
+
+    $log = if ($Exe -eq $CompilerExe) {
+        Invoke-Bc250SdkCompiler -Exe $Exe -Arguments $ToolArgs -Roots @($Repo) 2>&1
+    } else {
+        & $Exe @ToolArgs 2>&1
+    }
+    $log | ForEach-Object { "$_" } |
+        Where-Object { $_ -and $_ -notmatch '^Microsoft \(R\)|^Copyright \(C\)|^\s*$|^\S+\.cpp$|^   Creating library' } |
+        ForEach-Object { Write-Host "  $_" }
+    if ($LASTEXITCODE -ne 0) { throw "$What failed ($LASTEXITCODE)" }
+}
+
+function Assert-Bc250NoCrtImport {
+    param(
+        [Parameter(Mandatory)][string]$Dumpbin,
+        [Parameter(Mandatory)][string]$Binary,
+        [int]$NameWidth = 0
+    )
+
+    # dumpbin's own "Dump of file <path>.dll" line also ends in .dll, so it has to go out first.
+    $imports = & $Dumpbin '/nologo' '/imports' $Binary 2>&1 |
+        Where-Object { $_ -match '\.dll$' -and $_ -notmatch '^Dump of file' } |
+        ForEach-Object { $_.Trim() } | Sort-Object -Unique
+    if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports failed for $Binary ($LASTEXITCODE)" }
+    $bad = $imports | Where-Object { $_ -match '(?i)^(vcruntime|msvcp|msvcr|api-ms-win-crt)' }
+    $leaf = [IO.Path]::GetFileName($Binary)
+    if ($bad) {
+        throw "$leaf imports a C runtime DLL: $($bad -join ', ')"
+    }
+    if ($NameWidth -gt 0) {
+        Write-Host ("  imports {0,-$NameWidth} {1}" -f $leaf, ($imports -join ' '))
+    } else {
+        Write-Host ("  imports {0} {1}" -f $leaf, ($imports -join ' '))
+    }
+}

@@ -11,6 +11,9 @@
 #include "state_windows.h"
 #include "windows_migration.h"
 #include "windows_lock.h"
+#ifndef AMDGPU_STATE_ADAPTER_TEST
+#include "service_resolve.h"
+#endif
 #ifdef AMDGPU_STATE_ADAPTER_TEST
 extern unsigned int AmdgpuTestCatalogPath(WCHAR *,DWORD,DWORD *);
 extern DWORD AmdgpuTestSharedRoot(REGSAM,HKEY *);
@@ -95,8 +98,8 @@ static unsigned int PackagePath(WCHAR *path, DWORD capacity, DWORD *error)
     return AmdgpuTestCatalogPath(path,capacity,error);
 #else
     HDEVINFO devices; SP_DEVINFO_DATA device; DWORD index; BOOL found=FALSE; WCHAR *candidate;
-    unsigned int result=AMDGPU_STATE_ABSENT;
-    devices=SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,NULL,NULL,0);
+    unsigned int result=AMDGPU_STATE_ABSENT; int best_rank=-1;
+    devices=SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,NULL,NULL,DIGCF_PRESENT);
     if(devices==INVALID_HANDLE_VALUE) { *error=GetLastError(); return Status(*error); }
     candidate=(WCHAR*)HeapAlloc(GetProcessHeap(),0,32768*sizeof(WCHAR));
     if(!candidate) {
@@ -104,25 +107,55 @@ static unsigned int PackagePath(WCHAR *path, DWORD capacity, DWORD *error)
     }
     ZeroMemory(&device,sizeof(device)); device.cbSize=sizeof(device);
     for(index=0;;index++) {
-        WCHAR service[256]; HKEY key; DWORD type=0,needed=0; LSTATUS status;
+        int rank;
         if(!SetupDiEnumDeviceInfo(devices,index,&device)) {
             *error=GetLastError();
             if(*error!=ERROR_NO_MORE_ITEMS) result=Status(*error);
             break;
         }
-        ZeroMemory(service,sizeof(service));
-        if(!SetupDiGetDeviceRegistryPropertyW(devices,&device,SPDRP_SERVICE,&type,(BYTE*)service,
-                                              sizeof(service),&needed)) continue;
-        if(type!=REG_SZ || needed<2 || needed>sizeof(service) || needed%2 || service[needed/2-1] ||
-           _wcsicmp(service,L"bc250kmd")) continue;
-        key=SetupDiOpenDevRegKey(devices,&device,DICS_FLAG_GLOBAL,0,DIREG_DRV,KEY_QUERY_VALUE);
-        if(key==INVALID_HANDLE_VALUE) { *error=GetLastError(); result=Status(*error); break; }
-        status=String(key,L"AmdgpuStateCatalog",candidate,32768);
-        RegCloseKey(key); *error=status;
-        if(status!=ERROR_SUCCESS) { result=Status(status); break; }
-        if(found && wcscmp(path,candidate)) { result=AMDGPU_STATE_SCHEMA; break; }
-        if(FAILED(StringCchCopyW(path,capacity,candidate))) { result=AMDGPU_STATE_BUFFER; break; }
-        found=TRUE; result=AMDGPU_STATE_OK;
+        rank=AmdgpuStateDeviceServiceRank(devices,&device);
+        if(rank>=0 && (best_rank<0 || rank<best_rank)) best_rank=rank;
+    }
+    if(*error==ERROR_NO_MORE_ITEMS && best_rank<0) {
+        // A disconnected GPU can still have an installed service and an offline software key.
+        // Never mix old devnodes into a live catalog or fall back on enumeration errors.
+        SC_HANDLE manager=OpenSCManagerW(NULL,NULL,SC_MANAGER_CONNECT),service=NULL;
+        DWORD status=manager ? AmdgpuStateOpenInstalledKmdService(manager,SERVICE_QUERY_CONFIG,&service,&best_rank)
+                             : GetLastError();
+        if(service) CloseServiceHandle(service);
+        if(manager) CloseServiceHandle(manager);
+        if(status!=ERROR_SUCCESS) {
+            *error=status;
+            result=status==ERROR_SERVICE_DOES_NOT_EXIST ? AMDGPU_STATE_ABSENT : Status(status);
+        } else {
+            SetupDiDestroyDeviceInfoList(devices);
+            devices=SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,NULL,NULL,0);
+            if(devices==INVALID_HANDLE_VALUE) {
+                *error=GetLastError();
+                HeapFree(GetProcessHeap(),0,candidate);
+                return Status(*error);
+            }
+        }
+    }
+    if(*error==ERROR_NO_MORE_ITEMS && best_rank>=0) {
+        ZeroMemory(&device,sizeof(device)); device.cbSize=sizeof(device);
+        for(index=0;;index++) {
+            HKEY key; LSTATUS status;
+            if(!SetupDiEnumDeviceInfo(devices,index,&device)) {
+                *error=GetLastError();
+                if(*error!=ERROR_NO_MORE_ITEMS) result=Status(*error);
+                break;
+            }
+            if(AmdgpuStateDeviceServiceRank(devices,&device)!=best_rank) continue;
+            key=SetupDiOpenDevRegKey(devices,&device,DICS_FLAG_GLOBAL,0,DIREG_DRV,KEY_QUERY_VALUE);
+            if(key==INVALID_HANDLE_VALUE) { *error=GetLastError(); result=Status(*error); break; }
+            status=String(key,L"AmdgpuStateCatalog",candidate,32768);
+            RegCloseKey(key); *error=status;
+            if(status!=ERROR_SUCCESS) { result=Status(status); break; }
+            if(found && wcscmp(path,candidate)) { result=AMDGPU_STATE_SCHEMA; break; }
+            if(FAILED(StringCchCopyW(path,capacity,candidate))) { result=AMDGPU_STATE_BUFFER; break; }
+            found=TRUE; result=AMDGPU_STATE_OK;
+        }
     }
     SetupDiDestroyDeviceInfoList(devices);
     HeapFree(GetProcessHeap(),0,candidate);
@@ -172,8 +205,8 @@ static DWORD SharedRoot(REGSAM access,HKEY *shared)
     if(!manager) return GetLastError();
     // GetSharedServiceRegistryStateKey requires a configuration-query handle;
     // registry rights remain limited to the caller's requested access mask.
-    service=OpenServiceW(manager,L"bc250kmd",SERVICE_QUERY_CONFIG);
-    if(!service) { error=GetLastError(); CloseServiceHandle(manager); return error; }
+    error=AmdgpuStateOpenKmdService(manager,SERVICE_QUERY_CONFIG,&service);
+    if(!service) { CloseServiceHandle(manager); return error; }
     error=GetSharedServiceRegistryStateKey(service,ServiceSharedRegistryPersistentState,access,shared);
     CloseServiceHandle(service); CloseServiceHandle(manager);
     return error;
