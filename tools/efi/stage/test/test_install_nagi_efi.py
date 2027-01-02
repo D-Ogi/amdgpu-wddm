@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "install-nagi-efi.sh"
+# The terms that go on a disk with the loader: the script compares the bytes, so the test kit gets the real file.
+TERMS = Path(__file__).resolve().parents[4] / "LICENSE-EFI-TPM.md"
 
 
 def find_posix_sh() -> str:
@@ -73,6 +75,12 @@ def main() -> int:
         esp_arg = to_posix(esp)
         src_arg = to_posix(src)
 
+        # 0. A kit without the additional terms of the loader is refused, and nothing is written.
+        r = run_installer(sh, "install", "--esp", esp_arg, "--source", src_arg)
+        check(r.returncode != 0 and "LICENSE-EFI-TPM.md not found" in r.stderr, "a kit without the terms is refused")
+        check(not (esp / "EFI" / "BC250" / "bc250-stage.efi").exists(), "a refused kit left the ESP untouched")
+        shutil.copyfile(TERMS, src / TERMS.name)
+
         # 1. Dry-run writes nothing to ESP.
         r = run_installer(sh, "install", "--esp", esp_arg, "--source", src_arg, "--dry-run")
         check(r.returncode == 0, f"dry-run install exited {r.returncode}: {r.stderr}")
@@ -89,6 +97,7 @@ def main() -> int:
         r = run_installer(sh, "install", "--esp", esp_arg, "--source", src_arg)
         check(r.returncode == 0, f"install exited {r.returncode}: {r.stderr}")
         check((esp / "EFI" / "BC250" / "bc250-stage.efi").read_bytes() == b"MZ-FAKE-STAGE", "stage binary copied")
+        check((esp / "EFI" / "BC250" / TERMS.name).exists(), "the terms are copied with the stage")
         cfg_text = (esp / "EFI" / "BC250" / "bc250-stage.cfg").read_text(encoding="ascii")
         check("sb.windows=0\n" in cfg_text, "Linux install sets sb.windows=0")
         check("sb.mode=audit\n" in cfg_text, "default sb.mode is audit")
