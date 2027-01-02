@@ -61,8 +61,8 @@ def algorithm(oid: bytes) -> bytes:
 class Party:
     """A key and its certificate."""
 
-    def __init__(self, name: str, bits: int, issuer: "Party" = None, ca: bool = None):
-        self.key = rsa.generate_private_key(public_exponent=65537, key_size=bits)
+    def __init__(self, name: str, bits: int, issuer: "Party" = None, ca: bool = None, key=None):
+        self.key = key or rsa.generate_private_key(public_exponent=65537, key_size=bits)
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "BC-250 test " + name)])
         signer = issuer if issuer else self
         start = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
@@ -166,6 +166,8 @@ def main() -> int:
     other = Party("other", 3072, ca=True)
     plain = Party("intermediate without the cA flag", 2048, issuer=root)
     leaf2 = Party("signer under it", 2048, issuer=plain, ca=False)
+    # The name and the key of the intermediate in another certificate: whoever has the key can make one.
+    twin = Party("intermediate", 3072, issuer=other, ca=True, key=inter.key)
 
     unsigned = pe_image(b"one")
     unsigned32 = pe_image(b"two", plus=False, reverse_sections=True, trailing=b"tail!")
@@ -180,6 +182,9 @@ def main() -> int:
     write("signed_noca.efi", sign(unsigned, [(leaf2, [leaf2, plain])]))
     write("signed_two.efi", sign(unsigned, [(other, [other]), (leaf, [leaf, inter])]))
     write("signed_nobag.efi", sign(unsigned, [(leaf, [])]))             # the signer's certificate is not there
+    # The certificates of a signature are not signed data: whoever has the image can leave one out or put one in.
+    write("signed_noissuer.efi", sign(unsigned, [(leaf, [leaf])]))
+    write("signed_twin.efi", sign(unsigned, [(leaf, [leaf, twin])]))
     broken = bytearray(signed)
     struct.pack_into("<I", broken, security_entry(signed) + 4, 64)      # the table does not end the file
     write("signed_badtable.efi", bytes(broken))
@@ -192,6 +197,8 @@ def main() -> int:
     write("db_root.esl", mkesl.database([root.der], []))
     write("db_inter.esl", mkesl.database([inter.der], []))
     write("db_leaf.esl", mkesl.database([leaf.der], []))
+    write("db_other.esl", mkesl.database([other.der], []))
+    write("db_leaf_inter.esl", mkesl.database([leaf.der, inter.der], []))
     write("db_digest.esl", mkesl.database([], [digest]))
     write("db_mixed.esl", mkesl.signature_list(mkesl.uuid.UUID(int=7), mkesl.BC250_OWNER_GUID, [b"unknown type"]) +
           mkesl.database([other.der, root.der], [hashlib.sha256(b"x").digest(), digest]))
@@ -203,9 +210,11 @@ def main() -> int:
     # The forbidden database of a PC: the digest of the signed part of a certificate, with a revocation time.
     write("dbx_leaf_hash.esl", mkesl.database([], [], revoked=[leaf.der]))
     write("dbx_inter_hash.esl", mkesl.database([], [], revoked=[inter.der]))
+    write("dbx_root_hash.esl", mkesl.database([], [], revoked=[root.der]))
     write("dbx_other_hash.esl", mkesl.database([], [], revoked=[other.der]))
     write("dbx_unknown.esl", mkesl.signature_list(mkesl.uuid.UUID(int=7), mkesl.BC250_OWNER_GUID, [b"unknown type"]))
     write("empty.esl", mkesl.database([], []))
+    write("windows_off.cfg", b"sb.windows=off\n")
     # The same digest from the package "cryptography", which did not see the reader of mkesl.py.
     write("leaf_tbs.digest", hashlib.sha256(leaf.certificate.tbs_certificate_bytes).digest())
     print(f"fixtures written to {out}")

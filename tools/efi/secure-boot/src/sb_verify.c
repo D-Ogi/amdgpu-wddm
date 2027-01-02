@@ -59,55 +59,96 @@ static int cert_digest_listed(const unsigned char *database, size_t bytes, const
 }
 
 /* 1 when a certificate of the database signed cert. */
-static int cert_issued_by(const unsigned char *database, size_t bytes, const struct sb_cert *cert,
-			  struct sb_span *entry_out)
+static int cert_issued_by(const unsigned char *database, size_t bytes, const struct sb_cert *cert)
+{
+	struct sb_sig_cursor cursor;
+	enum sb_sig_type type;
+	struct sb_span data;
+	struct sb_cert issuer;
+	sb_siglist_open(&cursor, database, bytes);
+	while (sb_siglist_next(&cursor, &type, &data) == 1)
+		if (type == SB_SIG_X509 && sb_cert_parse(data.p, data.n, &issuer) && sb_cert_signed_by(cert, &issuer)) return 1;
+	return 0;
+}
+
+/* One step up: a CA certificate of the signature that signed this one, else a certificate of db that did. The
+ * certificates of a signature are not signed data: whoever has the image can leave one out, so db is asked too.
+ * 0 at the top. A certificate that signed itself is the top. */
+static int next_up(const struct sb_pkcs7 *p7, const struct sb_databases *d, const struct sb_cert *cert,
+		   struct sb_cert *next)
+{
+	struct sb_span certificates = p7->certificates, data;
+	struct sb_sig_cursor cursor;
+	enum sb_sig_type type;
+	while (sb_pkcs7_next_cert(&certificates, next))
+		if (next->ca && !sb_span_equal(&next->whole, &cert->whole) && sb_cert_signed_by(cert, next)) return 1;
+	sb_siglist_open(&cursor, d->db, d->db_bytes);
+	while (sb_siglist_next(&cursor, &type, &data) == 1)
+		if (type == SB_SIG_X509 && sb_cert_parse(data.p, data.n, next) &&
+		    !sb_span_equal(&next->whole, &cert->whole) && sb_cert_signed_by(cert, next))
+			return 1;
+	return 0;
+}
+
+/* 1 when dbx forbids this certificate or a certificate above it. */
+static int revoked(const struct sb_pkcs7 *p7, const struct sb_databases *d, const struct sb_cert *cert)
+{
+	struct sb_cert current = *cert, next;
+	unsigned depth;
+	for (depth = 0; depth < MAX_CHAIN; depth++) {
+		if (cert_listed(d->dbx, d->dbx_bytes, &current, NULL) || cert_digest_listed(d->dbx, d->dbx_bytes, &current) ||
+		    cert_issued_by(d->dbx, d->dbx_bytes, &current))
+			return 1;
+		if (!next_up(p7, d, &current, &next)) return 0;
+		current = next;
+	}
+	return 0;
+}
+
+/* Does a certificate of db that signed cert allow it? Each one is checked against dbx itself: the signature can
+ * carry another certificate with the same name and key, and then the walk up does not meet the one of db. */
+static enum chain allowed_by_issuer(const struct sb_pkcs7 *p7, const struct sb_databases *d, const struct sb_cert *cert,
+				    struct sb_span *entry_out)
 {
 	struct sb_sig_cursor cursor;
 	enum sb_sig_type type;
 	struct sb_span entry, data;
 	struct sb_cert issuer;
-	sb_siglist_open(&cursor, database, bytes);
-	while (sb_siglist_next_entry(&cursor, &type, &entry, &data) == 1)
-		if (type == SB_SIG_X509 && sb_cert_parse(data.p, data.n, &issuer) && sb_cert_signed_by(cert, &issuer)) {
-			if (entry_out != NULL) *entry_out = entry;
-			return 1;
+	enum chain chain = CHAIN_UNKNOWN;
+	sb_siglist_open(&cursor, d->db, d->db_bytes);
+	while (sb_siglist_next_entry(&cursor, &type, &entry, &data) == 1) {
+		if (type != SB_SIG_X509 || !sb_cert_parse(data.p, data.n, &issuer) || !sb_cert_signed_by(cert, &issuer)) continue;
+		if (revoked(p7, d, &issuer)) {
+			chain = CHAIN_FORBIDDEN;
+			continue;
 		}
-	return 0;
+		*entry_out = entry;
+		return CHAIN_ALLOWED;
+	}
+	return chain;
 }
 
-/* Walks from the signer's certificate up through the certificates of the signature. The walk goes to the top
- * also after db allowed a certificate, because a dbx entry higher in the chain still forbids the image. */
+/* Walks from the signer's certificate up. dbx is asked for the whole way first, because an entry higher in the chain
+ * still forbids an image that db allows. */
 static enum chain walk(const struct sb_pkcs7 *p7, const struct sb_cert *signer, const struct sb_databases *d,
 		       struct sb_span *authority_out)
 {
 	struct sb_cert current = *signer, next;
-	struct sb_span match = { NULL, 0 };
+	enum chain chain = CHAIN_UNKNOWN;
 	unsigned depth;
-	int allowed = 0;
+	if (revoked(p7, d, signer)) return CHAIN_FORBIDDEN;
 	for (depth = 0; depth < MAX_CHAIN; depth++) {
-		struct sb_span cursor = p7->certificates;
-		int found = 0;
-		if (cert_listed(d->dbx, d->dbx_bytes, &current, NULL) || cert_digest_listed(d->dbx, d->dbx_bytes, &current) ||
-		    cert_issued_by(d->dbx, d->dbx_bytes, &current, NULL))
-			return CHAIN_FORBIDDEN;
-		if (!allowed && (cert_listed(d->db, d->db_bytes, &current, &match) ||
-				 cert_issued_by(d->db, d->db_bytes, &current, &match)))
-			allowed = 1;
-		/* One step up: a certificate of the signature that is a CA and signed the current one. A certificate
-		 * that signed itself ends the walk. */
-		while (sb_pkcs7_next_cert(&cursor, &next)) {
-			if (!next.ca || sb_span_equal(&next.whole, &current.whole)) continue;
-			if (sb_cert_signed_by(&current, &next)) {
-				found = 1;
-				break;
-			}
-		}
-		if (!found) break;
+		enum chain step;
+		if (cert_listed(d->db, d->db_bytes, &current, authority_out)) return CHAIN_ALLOWED;
+		step = allowed_by_issuer(p7, d, &current, authority_out);
+		if (step == CHAIN_ALLOWED) return step;
+		if (step == CHAIN_FORBIDDEN) chain = step;
+		if (!next_up(p7, d, &current, &next)) break;
 		current = next;
 	}
-	if (allowed && authority_out != NULL) *authority_out = match;
-	return allowed ? CHAIN_ALLOWED : CHAIN_UNKNOWN;
+	return chain;
 }
+
 void sb_verify_image(const unsigned char *image, size_t bytes, const struct sb_databases *d, struct sb_result *out)
 {
 	struct sb_siglist_count count;

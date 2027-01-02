@@ -131,6 +131,17 @@ static void test_verdicts(const char *dir)
 		{ "signed.efi", "db_root.esl", "dbx_other_hash.esl", SB_ALLOWED_SIGNATURE },
 		{ "signed_two.efi", "db_root.esl", "dbx_other_hash.esl", SB_FORBIDDEN_CERTIFICATE },
 		{ "unsigned.efi", "db_digest.esl", "dbx_leaf_hash.esl", SB_ALLOWED_DIGEST },
+		/* The db certificate that allows the image is itself revoked, and the signature does not carry it. The
+		 * first row of each group is the control: the same image and the same db are allowed without the entry. */
+		{ "signed.efi", "db_root.esl", "dbx_root_hash.esl", SB_FORBIDDEN_CERTIFICATE },
+		{ "signed_noissuer.efi", "db_inter.esl", "dbx_other_hash.esl", SB_ALLOWED_SIGNATURE },
+		{ "signed_noissuer.efi", "db_inter.esl", "dbx_inter_hash.esl", SB_FORBIDDEN_CERTIFICATE },
+		{ "signed_noissuer.efi", "db_inter.esl", "dbx_root.esl", SB_FORBIDDEN_CERTIFICATE },
+		{ "signed_noissuer.efi", "db_leaf_inter.esl", "dbx_other_hash.esl", SB_ALLOWED_SIGNATURE },
+		{ "signed_noissuer.efi", "db_leaf_inter.esl", "dbx_inter_hash.esl", SB_FORBIDDEN_CERTIFICATE },
+		/* The signature carries another certificate with the name and the key of the revoked one. */
+		{ "signed_twin.efi", "db_inter.esl", "dbx_other_hash.esl", SB_ALLOWED_SIGNATURE },
+		{ "signed_twin.efi", "db_inter.esl", "dbx_inter_hash.esl", SB_FORBIDDEN_CERTIFICATE },
 		/* That entry type forbids only in dbx. In db it allows nothing. */
 		{ "signed.efi", "dbx_leaf_hash.esl", NULL, SB_NOT_TRUSTED },
 		/* A database that is not well formed: no verdict but "not allowed", also for an image that db allows. */

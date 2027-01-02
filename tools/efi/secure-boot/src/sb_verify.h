@@ -7,9 +7,11 @@
  *
  * 1. The Authenticode digest of the image in dbx: forbidden.
  * 2. For each signature whose digest is that of the image and whose signer signed it: walk from the signer's
- *    certificate up through the certificates of the signature, to the top. A certificate on the way that is in
- *    dbx (whole, or by the digest of its signed part), or that a dbx certificate signed: forbidden. Else a certificate on the way that is in db, or that a db
- *    certificate signed: allowed by signature.
+ *    certificate up through the certificates of the signature and of db, to the top. A certificate on the way that
+ *    is in dbx (whole, or by the digest of its signed part), or that a dbx certificate signed: forbidden. Else a
+ *    certificate on the way that is in db, or that a db certificate signed: allowed by signature. The db
+ *    certificate that allows is checked against dbx too, as IsAllowedByDb in edk2 does for the digest. The
+ *    signature does not have to carry it, and its certificates are not signed data.
  * 3. The digest of the image in db: allowed by digest.
  * 4. Otherwise not allowed.
  *
