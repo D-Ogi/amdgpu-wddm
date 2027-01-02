@@ -76,7 +76,7 @@ OPT_DRY_RUN="0"
 BOOT_LABEL="Nagi EFI (BC-250)"
 
 usage() {
-	sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '/^# Standalone/,/^$/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {

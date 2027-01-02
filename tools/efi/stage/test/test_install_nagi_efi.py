@@ -172,7 +172,7 @@ def main() -> int:
         # 5c. Usage output does not include shebang, SPDX, or set -eu (S5).
         rh = run_installer(sh, "--help")
         check(rh.returncode == 0 and "#!/bin/sh" not in rh.stdout and "SPDX-License-Identifier" not in rh.stdout
-              and "set -eu" not in rh.stdout and "Usage:" in rh.stdout,
+              and "set -eu" not in rh.stdout and "Usage:" in rh.stdout and "--help" in rh.stdout,
               "usage() prints clean help text only")
 
         # 5d. Self-chainload loop protection on removable USB BOOTX64.EFI + SteamOS/distro detection (M4).
