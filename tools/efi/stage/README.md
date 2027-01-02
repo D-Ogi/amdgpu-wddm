@@ -43,8 +43,8 @@ image alone. The Secure Boot tests read two signed images of the Windows install
 | `log=line` | no | write the log file after each console line, not only before the next image starts |
 | `sb.mode=audit` | yes | report the verdict on each image, and refuse none |
 | `sb.mode=enforce` | no | do not start an image that the databases do not allow. A defect in `db.esl` or `dbx.esl` refuses each image |
-| `sb.windows=1` | no | with `sb.mode=enforce`: Windows reads Secure Boot as on, with the four databases of the kit |
-| `sb.windows=off` | no | on a firmware that has Secure Boot on: Windows reads Secure Boot as off for this start. The module does not check in that start |
+| `sb.windows=1` | no | with `sb.mode=enforce`, on a firmware without Secure Boot: Windows reads Secure Boot as on, with the four databases of the kit. A firmware that has a `SecureBoot` variable keeps its own state and keys |
+| `sb.windows=off` | no | only in the lab flavour (`build.ps1 -Lab`), on a firmware that has Secure Boot on: Windows reads Secure Boot as off for this start. The module does not check in that start. The release flavour ignores the option and says so |
 | `flash=read` | no job | the flash module reads the firmware image of the board and writes it beside the stage image |
 | `flash=test` | no job | the flash module runs the write test on the sector of `flash.sector=` and on the next sector. It calls `Open`, `Read`, `Erase`, `Write`, `EraseWrite` and `Close`, with a read after each call that can change a sector. Both sectors must be free, and they are `FF` again at the end |
 | `flash.sector=<hex>` | none | with `flash=test`: the image offset of one sector of 4096 bytes. Without it, and for a sector that is not free, the job writes nothing |

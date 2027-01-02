@@ -13,18 +13,24 @@
  *   module does not write into the structure of the firmware, which can be in read-only memory.
  *
  * sb.mode=audit (the default) reports each verdict and refuses nothing. sb.mode=enforce refuses an image that is
- * not allowed, and it refuses every image when its inputs have a defect. The module reads the db and dbx variables
- * of the firmware when they are there, and it calls SetVariable nowhere.
+ * not allowed, and it refuses every image when its inputs have a defect. The module calls SetVariable nowhere.
  *
- * sb.windows=1, only with sb.mode=enforce, gives the operating system the state that the firmware lacks: a filter in
- * front of GetVariable answers SecureBoot=1, SetupMode=0 and the kit's PK, KEK, db and dbx (sb_windows.c). Every
- * other name, and every variable that the firmware has, goes to the firmware's own function. The state lives for
- * this start only and in memory only: no NVRAM write, and no SetVariable call exists in the stage.
+ * What the module takes from the firmware depends on what the firmware proves (firmware_state). The dbx variable
+ * only forbids, so it always counts. The db variable allows, so it counts only with Secure Boot on: on a firmware
+ * without Secure Boot, an administrator of the operating system can make a variable with that name.
  *
- * sb.windows=off gives the operating system of one start the state "Secure Boot is off" on a firmware that has
- * Secure Boot on: the same filter answers SecureBoot=0, and every other answer is the firmware's. In this state the
- * module reports and does not check: the firmware's own Secure Boot verifies each image, and the check of the stage
- * needs the database files beside the stage. sb.mode is not read.
+ * sb.windows=1, only with sb.mode=enforce and only on a firmware without a SecureBoot variable, gives the operating
+ * system the state that the firmware lacks: a filter in front of GetVariable answers SecureBoot=1, SetupMode=0 and
+ * the kit's PK, KEK, db and dbx (sb_windows.c). Every other name goes to the firmware's own function. The files of
+ * the kit are not signed, so they never stand in front of the keys of a firmware that has Secure Boot. The state
+ * lives for this start only and in memory only: no NVRAM write, and no SetVariable call exists in the stage.
+ *
+ * sb.windows=off exists in the lab flavour only (STAGE_LAB). It gives the operating system of one start the state
+ * "Secure Boot is off" on a firmware that has Secure Boot on: the same filter answers SecureBoot=0, and every other
+ * answer is the firmware's. In this state the module reports and does not check: the firmware's own Secure Boot
+ * verifies each image, and the check of the stage needs the database files beside the stage. sb.mode is not read.
+ * The option comes from a file or a load option that nobody signed. In a signed stage it would be a way around
+ * Secure Boot.
  */
 #include <stddef.h>
 #include <string.h>
@@ -42,6 +48,9 @@
 #define SB_NAME			"secure-boot"
 #define SB_DATABASE_MAX_BYTES	(1024u * 1024u)
 #define SB_UNWIND_WAIT_US	10000000u
+/* The attributes of a variable (edk2 MdePkg/Include/Uefi/UefiMultiPhase.h, commit 8628578dacd3). */
+#define VARIABLE_NON_VOLATILE	0x00000001u
+#define VARIABLE_AUTHENTICATED	0x00000020u	/* a write needs a signature (EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS) */
 
 static const EFI_GUID security2_guid = EFI_SECURITY2_ARCH_PROTOCOL_GUID;
 static const EFI_GUID tcg2_guid = EFI_TCG2_PROTOCOL_GUID;
@@ -55,6 +64,13 @@ static const char *const mode_names[] = { "audit", "enforce" };
 /* The values of sb.windows: 0 (no filter), 1 (Secure Boot on, with sb.mode=enforce) and off (Secure Boot off). */
 enum { WINDOWS_NONE = 0, WINDOWS_ON = 1, WINDOWS_OFF = 2, WINDOWS_COUNT = 3 };
 static const char *const windows_names[WINDOWS_COUNT] = { "0", "1", "off" };
+
+/* What the firmware proves about its own Secure Boot. */
+enum firmware_state {
+	FIRMWARE_WITHOUT = 0,	/* no SecureBoot variable: the firmware has no Secure Boot */
+	FIRMWARE_NOT_ON,	/* the variable is there, and it does not prove that Secure Boot is on */
+	FIRMWARE_ON
+};
 
 static struct stage *sb_stage;
 static int mode;
@@ -190,9 +206,31 @@ static enum sb_source read_file(struct stage *stage, const char *name, unsigned 
 	return checked(stage, name, data, bytes);
 }
 
+/* One byte that the firmware itself makes at each start. A variable that is stored is not one: an operating system
+ * can have written it. EFI_NOT_FOUND without the variable, another error when it does not say anything sure. */
+static EFI_STATUS read_flag(struct stage *stage, CHAR16 *name, unsigned char *value)
+{
+	EFI_GUID vendor = global_guid;
+	UINT32 attributes = VARIABLE_NON_VOLATILE;
+	UINTN size = sizeof(*value);
+	EFI_STATUS status = stage->st->RuntimeServices->GetVariable(name, &vendor, &attributes, &size, value);
+	if (EFI_ERROR(status)) return status;
+	return size == sizeof(*value) && !(attributes & VARIABLE_NON_VOLATILE) ? EFI_SUCCESS : EFI_SECURITY_VIOLATION;
+}
+
+/* Called before the filter of sb.windows is in place: the answers are the firmware's own. */
+static enum firmware_state firmware_state(struct stage *stage)
+{
+	unsigned char secure_boot = 0, setup_mode = 1;
+	EFI_STATUS status = read_flag(stage, u"SecureBoot", &secure_boot);
+	if (status == EFI_NOT_FOUND) return FIRMWARE_WITHOUT;
+	if (EFI_ERROR(status) || EFI_ERROR(read_flag(stage, u"SetupMode", &setup_mode))) return FIRMWARE_NOT_ON;
+	return secure_boot == 1 && setup_mode == 0 ? FIRMWARE_ON : FIRMWARE_NOT_ON;
+}
+
 /* One database variable of the firmware. GetVariable only: nothing is written. */
 static enum sb_source read_variable(struct stage *stage, const char *what, const CHAR16 *name, unsigned char **data,
-				    size_t *bytes)
+				    size_t *bytes, UINT32 *attributes)
 {
 	EFI_GUID vendor = database_guid;
 	CHAR16 copy[8];
@@ -201,6 +239,7 @@ static enum sb_source read_variable(struct stage *stage, const char *what, const
 	size_t i;
 	*data = NULL;
 	*bytes = 0;
+	*attributes = 0;
 	for (i = 0; i + 1u < sizeof(copy) / sizeof(copy[0]) && name[i]; i++) copy[i] = name[i];
 	copy[i] = 0;
 	status = stage->st->RuntimeServices->GetVariable(copy, &vendor, NULL, &size, NULL);
@@ -211,7 +250,7 @@ static enum sb_source read_variable(struct stage *stage, const char *what, const
 	}
 	*data = stage_alloc(stage, (size_t)size);
 	if (*data == NULL) return SB_SOURCE_BROKEN;
-	status = stage->st->RuntimeServices->GetVariable(copy, &vendor, NULL, &size, *data);
+	status = stage->st->RuntimeServices->GetVariable(copy, &vendor, attributes, &size, *data);
 	if (EFI_ERROR(status)) {
 		stage_sayf(stage, SB_NAME, "%s did not read, status 0x%llx", what, (unsigned long long)status);
 		stage_free(stage, *data);
@@ -220,6 +259,20 @@ static enum sb_source read_variable(struct stage *stage, const char *what, const
 	}
 	*bytes = (size_t)size;
 	return checked(stage, what, data, bytes);
+}
+
+/* The db variable of the firmware, when the firmware proves that the variable is its own. */
+static enum sb_source read_firmware_db(struct stage *stage, enum firmware_state state, unsigned char **data, size_t *bytes)
+{
+	UINT32 attributes;
+	enum sb_source source = read_variable(stage, "the db variable of the firmware", u"db", data, bytes, &attributes);
+	if (source == SB_SOURCE_ABSENT) return source;
+	if (state == FIRMWARE_ON && (source == SB_SOURCE_BROKEN || (attributes & VARIABLE_AUTHENTICATED))) return source;
+	stage_say(stage, SB_NAME, "the db variable of the firmware is not used: the firmware does not prove that Secure Boot is on");
+	stage_free(stage, *data);
+	*data = NULL;
+	*bytes = 0;
+	return SB_SOURCE_ABSENT;
 }
 
 /* The file and the variable as one database: the lists of the one after the lists of the other. Frees both
@@ -245,20 +298,22 @@ static int join(struct stage *stage, unsigned char *first, size_t first_bytes, u
 	return 1;
 }
 
-static void read_databases(struct stage *stage)
+static void read_databases(struct stage *stage, enum firmware_state state)
 {
 	unsigned char *file, *variable;
 	size_t file_bytes, variable_bytes;
 	struct sb_siglist_count count;
 	struct sb_inputs inputs;
+	UINT32 attributes;
 	int whole;
 
 	memset(&inputs, 0, sizeof(inputs));
 	inputs.db_file = read_file(stage, "db.esl", &file, &file_bytes);
-	inputs.db_firmware = read_variable(stage, "the db variable of the firmware", u"db", &variable, &variable_bytes);
+	inputs.db_firmware = read_firmware_db(stage, state, &variable, &variable_bytes);
 	whole = join(stage, file, file_bytes, variable, variable_bytes, &db, &databases.db_bytes);
 	inputs.dbx_file = read_file(stage, "dbx.esl", &file, &file_bytes);
-	inputs.dbx_firmware = read_variable(stage, "the dbx variable of the firmware", u"dbx", &variable, &variable_bytes);
+	inputs.dbx_firmware = read_variable(stage, "the dbx variable of the firmware", u"dbx", &variable, &variable_bytes,
+					    &attributes);
 	whole = join(stage, file, file_bytes, variable, variable_bytes, &dbx, &databases.dbx_bytes) && whole;
 	databases.db = db;
 	databases.dbx = dbx;
@@ -459,6 +514,7 @@ static void windows_off_install(struct stage *stage)
 static void sb_module_run(struct stage *stage)
 {
 	int windows;
+	enum firmware_state state;
 	unsigned default_mode = stage->cfg.sb_mode == STAGE_SB_ENFORCE ? MODE_ENFORCE : MODE_AUDIT;
 	unsigned default_windows = stage->cfg.sb_windows == STAGE_SB_WINDOWS_ON ? WINDOWS_ON
 				   : stage->cfg.sb_windows == STAGE_SB_WINDOWS_OFF ? WINDOWS_OFF
@@ -468,7 +524,11 @@ static void sb_module_run(struct stage *stage)
 	authority_cap_warned = 0;
 	mode = (int)stage_option_choice(&stage->options, "sb.mode", mode_names, 2u, default_mode);
 	windows = (int)stage_option_choice(&stage->options, "sb.windows", windows_names, WINDOWS_COUNT, default_windows);
-	if (windows == WINDOWS_OFF) {
+	if (!STAGE_LAB && windows == WINDOWS_OFF) {
+		stage_say(stage, SB_NAME, "sb.windows=off is only in the lab flavour of the stage: ignored");
+		windows = WINDOWS_NONE;
+	}
+	if (STAGE_LAB && windows == WINDOWS_OFF) {
 		/* The module reports "Secure Boot is off" and does not check: no database is read, and the hook is not put
 		 * in its place. The Secure Boot of the firmware verifies each image of this start. */
 		windows_off = 1;
@@ -477,7 +537,8 @@ static void sb_module_run(struct stage *stage)
 		windows_off_install(stage);
 		return;
 	}
-	read_databases(stage);
+	state = firmware_state(stage);
+	read_databases(stage, state);
 	if (mode == MODE_ENFORCE && defect != NULL) {
 		/* Fail closed: the operator asked for a refusal, and the inputs cannot give a sound verdict. */
 		stage_sayf(stage, SB_NAME, "mode enforce: %s", defect);
@@ -491,6 +552,11 @@ static void sb_module_run(struct stage *stage)
 	if (!windows) return;
 	if (mode != MODE_ENFORCE) {
 		stage_say(stage, SB_NAME, "sb.windows=1 without sb.mode=enforce: ignored, the state is not installed");
+		return;
+	}
+	if (state != FIRMWARE_WITHOUT) {
+		stage_say(stage, SB_NAME, "sb.windows=1: the firmware has a SecureBoot variable, so Windows reads the state and the keys "
+					  "of the firmware and not those of the files");
 		return;
 	}
 	windows_install(stage);

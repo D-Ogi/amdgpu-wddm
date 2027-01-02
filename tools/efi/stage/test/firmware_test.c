@@ -49,11 +49,24 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st);
 #define FW_PAGE_BLOCKS	16u
 #define FW_NEW_HANDLES	4u
 #define FW_CONFIG	6u
+#define FW_VARIABLES	6u
+/* The attributes of a variable (UEFI 2.10, GetVariable): what the firmware makes at each start (boot service and
+ * run time access), what an operating system stores, and a stored variable that takes signed writes only. */
+#define ATTR_FIRMWARE	0x06u
+#define ATTR_STORED	0x07u
+#define ATTR_AUTHENTICATED 0x27u
 
 struct fw_file { char path[STAGE_PATH_CHARS]; unsigned char *data; size_t bytes; };
 struct fw_open { EFI_FILE_PROTOCOL protocol; struct fw_file *file; UINT64 position; };
 struct fw_protocol { EFI_HANDLE handle; EFI_GUID guid; VOID *interface; };
 struct fw_table { unsigned char *bytes; size_t length; UINTN key; };
+
+struct fw_variable {
+	const char *name;
+	unsigned char *data;		/* NULL: the entry is free */
+	size_t bytes;
+	UINT32 attributes;
+};
 
 static struct {
 	char log[FW_LOG_BYTES];
@@ -86,10 +99,7 @@ static struct {
 	unsigned installs, uninstalls;
 	unsigned char rsdp[36], *xsdt, *dsdt;
 	unsigned char pci[64];
-	unsigned char *variable_dbx;	/* the dbx variable of the firmware, or NULL */
-	size_t variable_dbx_bytes;
-	unsigned char *variable_secureboot;	/* a SecureBoot variable of the firmware, or NULL */
-	size_t variable_secureboot_bytes;
+	struct fw_variable variable[FW_VARIABLES];
 	/* The runtime side of sb.windows: the event, the conversion and two refusals that a test can ask for. */
 	int allocate_fails, create_event_fails;
 	unsigned converts, events_open;
@@ -698,27 +708,77 @@ static EFI_STATUS EFIAPI fw_unload_image(EFI_HANDLE image)
 
 /* -- variables: read only -- */
 
+static const EFI_GUID guid_global = { 0x8BE4DF61, 0x93CA, 0x11D2, { 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C } };
+static const EFI_GUID guid_database = { 0xD719B2CB, 0x3D3A, 0x4596, { 0xA3, 0xBC, 0xDA, 0xD0, 0x0E, 0x67, 0x65, 0x6F } };
+
+static struct fw_variable *find_variable(const char *name)
+{
+	unsigned i;
+	for (i = 0; i < FW_VARIABLES; i++)
+		if (fw.variable[i].data != NULL && strcmp(fw.variable[i].name, name) == 0) return &fw.variable[i];
+	return NULL;
+}
+
+/* The namespace of a name: db and dbx have their own, every other name of the model is global. */
+static const EFI_GUID *variable_vendor(const char *name)
+{
+	return strcmp(name, "db") == 0 || strcmp(name, "dbx") == 0 ? &guid_database : &guid_global;
+}
+
+static void take_variable(const char *name)
+{
+	struct fw_variable *v = find_variable(name);
+	if (v == NULL) return;
+	free(v->data);
+	v->data = NULL;
+}
+
+/* Gives the firmware this variable in the place of one with the same name. */
+static void give_variable(const char *name, const void *data, size_t bytes, UINT32 attributes)
+{
+	unsigned i = 0;
+	take_variable(name);
+	while (i < FW_VARIABLES && fw.variable[i].data != NULL) i++;
+	CHECK(i < FW_VARIABLES && bytes != 0);
+	if (i == FW_VARIABLES || bytes == 0) return;
+	fw.variable[i].name = name;
+	fw.variable[i].data = malloc(bytes);
+	fw.variable[i].bytes = bytes;
+	fw.variable[i].attributes = attributes;
+	if (fw.variable[i].data != NULL) memcpy(fw.variable[i].data, data, bytes);
+}
+
+static void give_variable_file(const char *name, const char *dir, const char *file, UINT32 attributes)
+{
+	size_t bytes = 0;
+	unsigned char *data = efl_test_load(dir, file, &bytes);
+	CHECK(data != NULL);
+	if (data != NULL) give_variable(name, data, bytes, attributes);
+	free(data);
+}
+
+/* A variable of one byte, or none for a value below 0. */
+static void give_flag(const char *name, int value, UINT32 attributes)
+{
+	unsigned char byte = (unsigned char)value;
+	if (value < 0) take_variable(name);
+	else give_variable(name, &byte, 1u, attributes);
+}
+
 static EFI_STATUS EFIAPI fw_get_variable(CHAR16 *name, EFI_GUID *vendor, UINT32 *attributes, UINTN *size, VOID *data)
 {
+	struct fw_variable *v;
 	char text[16];
-	(void)vendor; (void)attributes;
 	narrow(name, text, sizeof(text));
-	if (strcmp(text, "SecureBoot") == 0 && fw.variable_secureboot != NULL) {
-		if (data == NULL || *size < fw.variable_secureboot_bytes) {
-			*size = fw.variable_secureboot_bytes;
-			return EFI_BUFFER_TOO_SMALL;
-		}
-		memcpy(data, fw.variable_secureboot, fw.variable_secureboot_bytes);
-		*size = fw.variable_secureboot_bytes;
-		return EFI_SUCCESS;
-	}
-	if (strcmp(text, "dbx") != 0 || fw.variable_dbx == NULL) return EFI_NOT_FOUND;
-	if (data == NULL || *size < fw.variable_dbx_bytes) {
-		*size = fw.variable_dbx_bytes;
+	v = find_variable(text);
+	if (v == NULL || memcmp(vendor, variable_vendor(text), sizeof(*vendor)) != 0) return EFI_NOT_FOUND;
+	if (attributes != NULL) *attributes = v->attributes;
+	if (data == NULL || *size < v->bytes) {
+		*size = v->bytes;
 		return EFI_BUFFER_TOO_SMALL;
 	}
-	memcpy(data, fw.variable_dbx, fw.variable_dbx_bytes);
-	*size = fw.variable_dbx_bytes;
+	memcpy(data, v->data, v->bytes);
+	*size = v->bytes;
 	return EFI_SUCCESS;
 }
 
@@ -999,7 +1059,7 @@ static void free_firmware(void)
 	for (i = 0; i < fw.tables; i++) free(fw.table[i].bytes);
 	free(fw.xsdt);
 	free(fw.dsdt);
-	free(fw.variable_dbx);
+	for (i = 0; i < FW_VARIABLES; i++) free(fw.variable[i].data);
 	for (i = 0; i < fw.page_blocks; i++) _aligned_free(fw.page_block[i]);
 	memset(&fw, 0, sizeof(fw));
 	engine_model_reset();
@@ -1331,7 +1391,7 @@ static void test_secure_boot(const char *acpi_dir, const char *fixtures)
 	add_file(NEXT, fixtures, "signed.efi");
 	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
 	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
-	fw.variable_dbx = efl_test_load(fixtures, "dbx_leaf.esl", &fw.variable_dbx_bytes);
+	give_variable_file("dbx", fixtures, "dbx_leaf.esl", ATTR_AUTHENTICATED);
 	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce", &reset) == EFI_ACCESS_DENIED && fw.loads == 0);
 	CHECK(said("the dbx variable of the firmware: 1 certificates") && said("forbidden: a certificate"));
 	/* A dbx variable that is not well formed is a defect of the inputs. */
@@ -1339,7 +1399,7 @@ static void test_secure_boot(const char *acpi_dir, const char *fixtures)
 	add_file(NEXT, fixtures, "signed.efi");
 	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
 	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
-	fw.variable_dbx = efl_test_load(fixtures, "bad.esl", &fw.variable_dbx_bytes);
+	give_variable_file("dbx", fixtures, "bad.esl", ATTR_AUTHENTICATED);
 	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce", &reset) == EFI_ACCESS_DENIED && fw.loads == 0);
 	CHECK(said("the dbx variable of the firmware did not read"));
 
@@ -1383,9 +1443,6 @@ static void test_secure_boot(const char *acpi_dir, const char *fixtures)
 }
 
 /* ---- the state that Windows reads (sb.windows) ---------------------------------------------------- */
-
-static const EFI_GUID guid_global = { 0x8BE4DF61, 0x93CA, 0x11D2, { 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C } };
-static const EFI_GUID guid_database = { 0xD719B2CB, 0x3D3A, 0x4596, { 0xA3, 0xBC, 0xDA, 0xD0, 0x0E, 0x67, 0x65, 0x6F } };
 
 static void test_sb_windows(const char *acpi_dir, const char *fixtures)
 {
@@ -1473,17 +1530,11 @@ static void test_sb_windows(const char *acpi_dir, const char *fixtures)
 	size = sizeof(data);
 	CHECK(fw_rt.GetVariable(u"BootOrder", (EFI_GUID *)&guid_global, &attr, &size, data) == EFI_NOT_FOUND);
 	/* A firmware that has SecureBoot answers with its own value: the stage does not override it. */
-	fw.variable_secureboot = efl_test_load(fixtures, "empty.esl", &fw.variable_secureboot_bytes);
-	if (fw.variable_secureboot != NULL) {
-		fw.variable_secureboot_bytes = 1;
-		fw.variable_secureboot[0] = 0;
-		size = 1;
-		CHECK(fw_rt.GetVariable(u"SecureBoot", (EFI_GUID *)&guid_global, &attr, &size, data) == EFI_SUCCESS);
-		CHECK(size == 1 && data[0] == 0);
-		free(fw.variable_secureboot);
-		fw.variable_secureboot = NULL;
-		fw.variable_secureboot_bytes = 0;
-	}
+	give_flag("SecureBoot", 0, ATTR_FIRMWARE);
+	size = 1;
+	CHECK(fw_rt.GetVariable(u"SecureBoot", (EFI_GUID *)&guid_global, &attr, &size, data) == EFI_SUCCESS);
+	CHECK(size == 1 && data[0] == 0);
+	take_variable("SecureBoot");
 	/* The address change: the notify converts every pointer and writes the slot again. */
 	{
 		unsigned before = fw.converts;
@@ -1513,32 +1564,19 @@ static void test_sb_windows(const char *acpi_dir, const char *fixtures)
 
 /* ---- the state that Windows reads as off (sb.windows=off) ----------------------------------------- */
 
-/* Gives the model firmware a SecureBoot variable of one byte, or takes the variable away (a value below 0). */
-static int set_firmware_secureboot(const char *fixtures, int value)
-{
-	free(fw.variable_secureboot);
-	fw.variable_secureboot = NULL;
-	fw.variable_secureboot_bytes = 0;
-	if (value < 0) return 1;
-	fw.variable_secureboot = efl_test_load(fixtures, "empty.esl", &fw.variable_secureboot_bytes);
-	if (fw.variable_secureboot == NULL) return 0;
-	fw.variable_secureboot_bytes = 1;
-	fw.variable_secureboot[0] = (unsigned char)value;
-	return 1;
-}
-
-static unsigned char next_image_secureboot;
+static int next_image_secureboot;
 
 /* What the started image reads for SecureBoot through the runtime table of that moment. 0xFF when the read did not
  * answer. */
 static void next_image_reads_secureboot(void)
 {
+	unsigned char value = 0;
 	UINTN size = 1;
-	next_image_secureboot = 0xFF;
-	if (fw_rt.GetVariable(u"SecureBoot", (EFI_GUID *)&guid_global, NULL, &size, &next_image_secureboot) != EFI_SUCCESS)
-		next_image_secureboot = 0xFF;
+	next_image_secureboot =
+		fw_rt.GetVariable(u"SecureBoot", (EFI_GUID *)&guid_global, NULL, &size, &value) == EFI_SUCCESS ? value : 0xFF;
 }
 
+#if STAGE_LAB
 static void test_sb_windows_off(const char *acpi_dir, const char *fixtures)
 {
 	static unsigned char pk[4] = { 0x11, 0x22, 0x33, 0x44 };
@@ -1558,10 +1596,10 @@ static void test_sb_windows_off(const char *acpi_dir, const char *fixtures)
 
 	/* The control: a firmware that has SecureBoot = 1, and a start without the option. The next image reads 1, and
 	 * the check of the module is in front of the Security2 protocol. */
-	CHECK(set_firmware_secureboot(fixtures, 1));
+	give_flag("SecureBoot", 1, ATTR_FIRMWARE);
 	CHECK(run_stage("unlock=0 acpi=0 log=line", &reset) == EFI_SUCCESS && !reset);
 	CHECK(next_image_secureboot == 1 && fw.stage_check_at_start);
-	CHECK(!said("Windows sees SecureBoot"));
+	CHECK(!said("Windows sees SecureBoot") && said("lab flavour: not for a release"));
 	/* sb.windows=off on the same firmware: the next image reads 0. The log keeps the value of the firmware, the
 	 * check is not put in its place, and the filter is gone when the stage returns. */
 	CHECK(run_stage("unlock=0 acpi=0 sb.windows=off log=line", &reset) == EFI_SUCCESS && !reset);
@@ -1586,13 +1624,13 @@ static void test_sb_windows_off(const char *acpi_dir, const char *fixtures)
 	CHECK(said("1 load option(s) not understood and ignored") && next_image_secureboot == 1);
 	CHECK(fw_rt.GetVariable == fw_get_variable && !said("Windows sees SecureBoot"));
 	/* A firmware without the variable: the next image reads 0 as well. */
-	CHECK(set_firmware_secureboot(fixtures, -1));
+	give_flag("SecureBoot", -1, 0);
 	CHECK(run_stage("unlock=0 acpi=0 sb.windows=off log=line", &reset) == EFI_SUCCESS && !reset);
 	CHECK(said("secure-boot: the firmware has no SecureBoot variable") && next_image_secureboot == 0);
 
 	/* The filter itself, between its install and its unwind. */
 	if (!new_firmware(acpi_dir)) return;
-	CHECK(set_firmware_secureboot(fixtures, 1));
+	give_flag("SecureBoot", 1, ATTR_FIRMWARE);
 	memset(&st, 0, sizeof(st));
 	st.st = &fw_st;
 	st.bs = &fw_bs;
@@ -1606,12 +1644,11 @@ static void test_sb_windows_off(const char *acpi_dir, const char *fixtures)
 	in.secure_boot_off = 1;
 	CHECK(sb_windows_install(&st, &in) == 0);
 	CHECK(fw_rt.GetVariable != fw_get_variable && fw.events_open == 1 && fw.event_notify != NULL);
-	/* SecureBoot = 0 with the size of the firmware's variable. The attributes stay as the caller gave them: the model
-	 * firmware does not write them, and the filter does not write over the firmware's answer. */
-	attr = 0x7;
+	/* SecureBoot = 0 with the size and the attributes of the firmware's variable. */
+	attr = 0;
 	size = 1;
 	CHECK(fw_rt.GetVariable(u"SecureBoot", (EFI_GUID *)&guid_global, &attr, &size, data) == EFI_SUCCESS);
-	CHECK(size == 1 && data[0] == 0 && attr == 0x7);
+	CHECK(size == 1 && data[0] == 0 && attr == ATTR_FIRMWARE);
 	/* The size first, as an operating system asks. */
 	size = 0;
 	CHECK(fw_rt.GetVariable(u"SecureBoot", (EFI_GUID *)&guid_global, &attr, &size, NULL) == EFI_BUFFER_TOO_SMALL);
@@ -1641,7 +1678,7 @@ static void test_sb_windows_off(const char *acpi_dir, const char *fixtures)
 	size = 1;
 	CHECK(fw_rt.GetVariable(u"SecureBoot", (EFI_GUID *)&guid_global, &attr, &size, data) == EFI_SUCCESS && data[0] == 1);
 	/* A firmware without the variable: 0, with the attributes that UEFI 2.10 gives SecureBoot. */
-	CHECK(set_firmware_secureboot(fixtures, -1));
+	give_flag("SecureBoot", -1, 0);
 	CHECK(sb_windows_install(&st, &in) == 0);
 	attr = 0;
 	size = sizeof(data);
@@ -1651,6 +1688,158 @@ static void test_sb_windows_off(const char *acpi_dir, const char *fixtures)
 	sb_windows_unwind(&st);
 	CHECK(fw_rt.GetVariable == fw_get_variable && fw.events_open == 0 && fw.pool_live == 0);
 }
+
+#endif
+
+/* ---- what the module takes from the firmware ------------------------------------------------------- */
+
+static unsigned char next_image_kek[2048];
+static size_t next_image_kek_bytes;
+
+static void next_image_reads_state(void)
+{
+	UINTN size = sizeof(next_image_kek);
+	next_image_reads_secureboot();
+	next_image_kek_bytes = 0;
+	if (fw_rt.GetVariable(u"KEK", (EFI_GUID *)&guid_global, NULL, &size, next_image_kek) == EFI_SUCCESS)
+		next_image_kek_bytes = (size_t)size;
+}
+
+/* 1 when the next image read this file as the KEK. */
+static int next_image_kek_is(const char *dir, const char *file)
+{
+	size_t bytes = 0;
+	unsigned char *want = efl_test_load(dir, file, &bytes);
+	int same = want != NULL && next_image_kek_bytes == bytes && !memcmp(next_image_kek, want, bytes);
+	free(want);
+	return same;
+}
+
+/* db.esl allows the image "next" only when the firmware's db does. */
+static int trust_firmware(const char *acpi_dir, const char *fixtures, const char *next)
+{
+	if (!new_firmware(acpi_dir)) return 0;
+	add_file(NEXT, fixtures, next);
+	add_file(BESIDE "db.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "dbx.esl", fixtures, "empty.esl");
+	add_file(BESIDE "pk.esl", fixtures, "db_root.esl");
+	add_file(BESIDE "kek.esl", fixtures, "db_root.esl");
+	fw.on_start = next_image_reads_state;
+	return 1;
+}
+
+/* The db variable of the firmware allows an image only when the firmware has Secure Boot on. An administrator of the
+ * operating system can make a variable with any of these names on a firmware without Secure Boot, and it stays
+ * there: such a variable is not volatile. */
+static void test_firmware_db(const char *acpi_dir, const char *fixtures)
+{
+	static const struct {
+		const char *what;
+		int secure_boot, setup_mode;
+		UINT32 secure_boot_attributes, setup_mode_attributes, db_attributes;
+		int starts;
+	} rows[] = {
+		{ "Secure Boot on", 1, 0, ATTR_FIRMWARE, ATTR_FIRMWARE, ATTR_AUTHENTICATED, 1 },
+		{ "no Secure Boot variable", -1, -1, 0, 0, ATTR_AUTHENTICATED, 0 },
+		{ "no SecureBoot, SetupMode 0", -1, 0, 0, ATTR_FIRMWARE, ATTR_AUTHENTICATED, 0 },
+		{ "Secure Boot off", 0, 0, ATTR_FIRMWARE, ATTR_FIRMWARE, ATTR_AUTHENTICATED, 0 },
+		{ "setup mode", 1, 1, ATTR_FIRMWARE, ATTR_FIRMWARE, ATTR_AUTHENTICATED, 0 },
+		{ "no SetupMode variable", 1, -1, ATTR_FIRMWARE, 0, ATTR_AUTHENTICATED, 0 },
+		{ "a stored SecureBoot", 1, 0, ATTR_STORED, ATTR_FIRMWARE, ATTR_AUTHENTICATED, 0 },
+		{ "a stored SetupMode", 1, 0, ATTR_FIRMWARE, ATTR_STORED, ATTR_AUTHENTICATED, 0 },
+		{ "a db that anybody can write", 1, 0, ATTR_FIRMWARE, ATTR_FIRMWARE, ATTR_STORED, 0 },
+	};
+	static const unsigned char too_large[1024u * 1024u + 1u];
+	unsigned i;
+	int reset;
+
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		if (!trust_firmware(acpi_dir, fixtures, "signed_other.efi")) return;
+		give_flag("SecureBoot", rows[i].secure_boot, rows[i].secure_boot_attributes);
+		give_flag("SetupMode", rows[i].setup_mode, rows[i].setup_mode_attributes);
+		give_variable_file("db", fixtures, "db_other.esl", rows[i].db_attributes);
+		(void)run_stage("unlock=0 acpi=0 sb.mode=enforce", &reset);
+		checks++;
+		if ((int)fw.starts != rows[i].starts || said("the db variable of the firmware is not used") == rows[i].starts) {
+			failures++;
+			printf("FAIL firmware db, %s: %u start(s), want %d\n", rows[i].what, fw.starts, rows[i].starts);
+		}
+	}
+	/* The control of the table: without the variable the image does not start. */
+	if (!trust_firmware(acpi_dir, fixtures, "signed_other.efi")) return;
+	give_flag("SecureBoot", 1, ATTR_FIRMWARE);
+	give_flag("SetupMode", 0, ATTR_FIRMWARE);
+	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce", &reset) == EFI_ACCESS_DENIED && fw.starts == 0);
+	CHECK(!said("the db variable of the firmware is not used"));
+	/* A db variable that is not well formed is a defect only where the module uses it. */
+	give_variable_file("db", fixtures, "bad.esl", ATTR_AUTHENTICATED);
+	add_file("\\EFI\\BOOT\\BOOTX64.EFI", fixtures, "signed.efi");
+	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce next=\\EFI\\BOOT\\BOOTX64.EFI", &reset) == EFI_ACCESS_DENIED && fw.starts == 0);
+	CHECK(said("mode enforce: the db variable of the firmware did not read"));
+	/* The same for one that does not read: it is larger than any database. */
+	give_variable("db", too_large, sizeof(too_large), ATTR_AUTHENTICATED);
+	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce next=\\EFI\\BOOT\\BOOTX64.EFI", &reset) == EFI_ACCESS_DENIED && fw.starts == 0);
+	CHECK(said("mode enforce: the db variable of the firmware did not read"));
+	give_flag("SecureBoot", -1, 0);
+	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce next=\\EFI\\BOOT\\BOOTX64.EFI", &reset) == EFI_SUCCESS && fw.starts == 1);
+	/* The dbx variable only forbids, so it counts in each state. */
+	give_variable_file("dbx", fixtures, "dbx_leaf.esl", ATTR_STORED);
+	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce next=\\EFI\\BOOT\\BOOTX64.EFI", &reset) == EFI_ACCESS_DENIED && fw.starts == 1);
+}
+
+/* sb.windows=1 is for a firmware without Secure Boot. Where the firmware has a SecureBoot variable, the operating
+ * system reads the keys of the firmware and not the files beside the stage, which nobody signed. */
+static void test_firmware_state_stays(const char *acpi_dir, const char *fixtures)
+{
+	static const unsigned char two_bytes[2] = { 1, 0 };
+	int reset, value;
+
+	/* The control: no variable. The next image reads the state and the KEK of the kit. */
+	if (!trust_firmware(acpi_dir, fixtures, "signed.efi")) return;
+	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce sb.windows=1", &reset) == EFI_SUCCESS && fw.starts == 1);
+	CHECK(next_image_secureboot == 1 && next_image_kek_is(fixtures, "db_root.esl"));
+	for (value = 0; value <= 1; value++) {
+		if (!trust_firmware(acpi_dir, fixtures, "signed.efi")) return;
+		give_flag("SecureBoot", value, ATTR_FIRMWARE);
+		give_flag("SetupMode", 0, ATTR_FIRMWARE);
+		give_variable_file("KEK", fixtures, "db_other.esl", ATTR_AUTHENTICATED);
+		CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce sb.windows=1", &reset) == EFI_SUCCESS && fw.starts == 1);
+		CHECK(next_image_secureboot == value && next_image_kek_is(fixtures, "db_other.esl"));
+		CHECK(said("sb.windows=1: the firmware has a SecureBoot variable") && !said("Windows sees SecureBoot"));
+		/* The check of the stage stays in its place. */
+		CHECK(fw.stage_check_at_start);
+	}
+	/* A variable that the module cannot judge is a variable that is there. */
+	if (!trust_firmware(acpi_dir, fixtures, "signed.efi")) return;
+	give_variable("SecureBoot", two_bytes, sizeof(two_bytes), ATTR_FIRMWARE);
+	CHECK(run_stage("unlock=0 acpi=0 sb.mode=enforce sb.windows=1", &reset) == EFI_SUCCESS && fw.starts == 1);
+	CHECK(next_image_kek_bytes == 0 && !said("Windows sees SecureBoot"));
+}
+
+#if !STAGE_LAB
+/* sb.windows=off is not in the release flavour: neither the file beside the stage nor a load option hides the Secure
+ * Boot of the firmware, and the option does not turn the check of the stage off. */
+static void test_sb_windows_off_release(const char *acpi_dir, const char *fixtures)
+{
+	static const char *const options[] = { "unlock=0 acpi=0 sb.mode=enforce", "unlock=0 acpi=0 sb.mode=enforce sb.windows=off" };
+	unsigned i;
+	int reset;
+	for (i = 0; i < 2; i++) {
+		if (!trust_firmware(acpi_dir, fixtures, "signed.efi")) return;
+		if (i == 0) add_file(BESIDE "bc250-stage.cfg", fixtures, "windows_off.cfg");
+		give_flag("SecureBoot", 1, ATTR_FIRMWARE);
+		CHECK(run_stage(options[i], &reset) == EFI_SUCCESS && fw.starts == 1);
+		CHECK(next_image_secureboot == 1 && fw.stage_check_at_start);
+		CHECK(said("sb.windows=off is only in the lab flavour of the stage: ignored") && !said("Windows sees SecureBoot"));
+		/* An image that the databases do not allow is still refused. */
+		if (!trust_firmware(acpi_dir, fixtures, "signed_other.efi")) return;
+		if (i == 0) add_file(BESIDE "bc250-stage.cfg", fixtures, "windows_off.cfg");
+		give_flag("SecureBoot", 1, ATTR_FIRMWARE);
+		CHECK(run_stage(options[i], &reset) == EFI_ACCESS_DENIED && fw.starts == 0);
+	}
+	CHECK(said("BC-250 stage, version " STAGE_VERSION) && !said("lab flavour: not for a release"));
+}
+#endif
 
 static void test_core(const char *acpi_dir, const char *fixtures)
 {
@@ -2813,7 +3002,13 @@ unsigned firmware_tests(const char *acpi_dir, const char *fixture_dir, unsigned 
 		test_acpi(acpi_dir, fixture_dir);
 		test_secure_boot(acpi_dir, fixture_dir);
 		test_sb_windows(acpi_dir, fixture_dir);
+#if STAGE_LAB
 		test_sb_windows_off(acpi_dir, fixture_dir);
+#else
+		test_sb_windows_off_release(acpi_dir, fixture_dir);
+#endif
+		test_firmware_db(acpi_dir, fixture_dir);
+		test_firmware_state_stays(acpi_dir, fixture_dir);
 		test_tpm(acpi_dir, fixture_dir);
 		test_flash(acpi_dir, fixture_dir);
 	}

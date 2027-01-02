@@ -19,7 +19,7 @@ enum sb_source {
 
 struct sb_inputs {
 	enum sb_source db_file, dbx_file;		/* db.esl and dbx.esl beside the stage */
-	enum sb_source db_firmware, dbx_firmware;	/* the db and dbx variables of the firmware, read only */
+	enum sb_source db_firmware, dbx_firmware;	/* the variables of the firmware. A db that the module does not use is absent */
 	unsigned dbx_unread;	/* the entries of dbx, from both sources, whose type the stage does not read */
 };
 

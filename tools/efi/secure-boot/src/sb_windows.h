@@ -6,10 +6,12 @@
  * the operating system the Secure Boot state of one start:
  * - sb.windows=1: the state that a firmware without Secure Boot lacks. The operating system gets the four databases
  *   of the kit and reads SecureBoot as 1 and SetupMode as 0.
- * - sb.windows=off: the state "Secure Boot is off" on a firmware that has Secure Boot on. The operating system reads
- *   SecureBoot as 0. Every other variable, and the attributes of SecureBoot, are the firmware's own.
+ * - sb.windows=off, in the lab flavour only: the state "Secure Boot is off" on a firmware that has Secure Boot on. The
+ *   operating system reads SecureBoot as 0. Every other variable, and the attributes of SecureBoot, are the
+ *   firmware's own.
  * Nothing is written to NVRAM: no SetVariable call exists in the stage. Only a start with sb.mode=enforce and
- * sb.windows=1, or a start with sb.windows=off, installs the filter. Every variable that the filter does not name goes
+ * sb.windows=1 on a firmware without a SecureBoot variable, or a start of the lab flavour with sb.windows=off,
+ * installs the filter: the module decides that. Every variable that the filter does not name goes
  * to the firmware's own function unchanged.
  *
  * The filter and the address-change notify run after the stage returns, when the image of the stage is freed.

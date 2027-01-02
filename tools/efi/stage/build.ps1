@@ -5,6 +5,7 @@
 #   pwsh tools\efi\stage\build.ps1
 #   pwsh tools\efi\stage\build.ps1 -Out <build dir>
 #   pwsh tools\efi\stage\build.ps1 -SkipTests
+#   pwsh tools\efi\stage\build.ps1 -Lab      (the lab flavour: sb.windows=off. Not for a release)
 #   pwsh tools\efi\stage\build.ps1 -SignedImage <a signed UEFI image> -SecondSignedImage <another one>
 #
 # The UEFI image: clang for x86_64-unknown-windows, freestanding, linked by lld-link. The stage is an EFI
@@ -15,7 +16,7 @@
 # Everything is written under -Out, never into the repository. Nothing here touches a lab machine or a boot entry.
 
 param(
-    # Default: <root>\scratch\build\efi-stage
+    # Default: <root>\scratch\build\efi-stage, and efi-stage-lab with -Lab
     [string]$Out = '',
     # Default: <root>\toolchain\llvm-23.1.4-win64\bin
     [string]$Llvm = '',
@@ -42,6 +43,8 @@ param(
     # Default: <root>\firmware\bios\P3.00-stock\BC250_3.00.ROM
     [string]$StockImage = '',
     [ValidateSet('clang-cl')][string]$Compiler = 'clang-cl',
+    # The lab flavour (STAGE_LAB in stage.h). The host tests run in both flavours at each build.
+    [switch]$Lab,
     [switch]$SkipTests
 )
 
@@ -53,7 +56,7 @@ $shim = Join-Path $repo 'driver\shim'
 # Each default above that is empty comes from the workspace root: BC250_ROOT, or the workspace that holds this
 # repository. No default of this recipe is an absolute path of one machine.
 $workspaceRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $repo '..')).Path }
-if (-not $Out) { $Out = Join-Path $workspaceRoot 'scratch\build\efi-stage' }
+if (-not $Out) { $Out = Join-Path $workspaceRoot $(if ($Lab) { 'scratch\build\efi-stage-lab' } else { 'scratch\build\efi-stage' }) }
 if (-not $Llvm) { $Llvm = Join-Path $workspaceRoot 'toolchain\llvm-23.1.4-win64\bin' }
 if (-not $Mingw) { $Mingw = Join-Path $workspaceRoot 'toolchain\llvm-mingw-20261020-ucrt-x86_64\bin' }
 if (-not $AcpiDump) { $AcpiDump = Join-Path $workspaceRoot 'firmware\unit-A-2026-09-21\acpi' }
@@ -64,10 +67,11 @@ if (-not $StockImage) { $StockImage = Join-Path $workspaceRoot 'firmware\bios\P3
 
 $objStage = Join-Path $Out 'obj-stage'
 $objHost = Join-Path $Out 'obj-host'
+$objHostLab = Join-Path $Out 'obj-host-lab'
 $fixtures = Join-Path $Out 'fixtures'
 $tables = Join-Path $Out 'tables'
-New-Item -ItemType Directory -Force $Out, $objStage, $objHost, $tables | Out-Null
-Remove-Item "$objStage\*.o", "$objHost\*.o", "$tables\*" -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $Out, $objStage, $objHost, $objHostLab, $tables | Out-Null
+Remove-Item "$objStage\*.o", "$objHost\*.o", "$objHostLab\*.o", "$tables\*" -Force -ErrorAction SilentlyContinue
 $env:TEMP = Join-Path $Out 'tmp'; $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 
@@ -127,6 +131,7 @@ Write-Host 'compile (UEFI image)'
 $clang = Join-Path $Llvm 'clang.exe'
 $efiFlags = @('--target=x86_64-unknown-windows', '-std=c11', '-O2', '-DNDEBUG', '-ffreestanding', '-fno-builtin', '-nostdlibinc',
     '-fno-stack-protector', '-mno-stack-arg-probe', '-mno-red-zone', '-mno-avx', '-mno-avx2', '-mno-fma', '-fno-ident',
+    "-DSTAGE_LAB=$([int][bool]$Lab)",
     "-I$efiRoot\lib\include", "-I$efiRoot\lib\include\libc") + $includes
 Build-Objects $clang $efiFlags $objStage ($pure + $bindings + $libc) $strict
 Build-Objects $clang $efiFlags $objStage $shared $relaxed
@@ -186,8 +191,19 @@ $hostFlags = @('-std=c11', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sa
 # The bindings are in the host build too: firmware_test.c runs them against a model of the firmware.
 Build-Objects $hostCc $hostFlags $objHost ($pure + $bindings + $tests) $strict
 Build-Objects $hostCc $hostFlags $objHost $shared $relaxed
-$test = Join-Path $Out 'host_test.exe'
-Invoke-Tool $hostCc (@('-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-o', $test) + (Get-ChildItem "$objHost\*.o").FullName)
+# The release flavour, then the lab flavour: the sources that read STAGE_LAB are compiled again for it, and every
+# other object is the same.
+$flavoured = @(@($pure) + @($bindings) + @($tests) | Where-Object { [IO.File]::ReadAllText($_) -match '\bSTAGE_LAB\b' })
+Build-Objects $hostCc ($hostFlags + '-DSTAGE_LAB=1') $objHostLab $flavoured $strict
+$flavouredNames = @($flavoured | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.o' })
+$hostTests = [ordered]@{ release = Join-Path $Out 'host_test.exe'; lab = Join-Path $Out 'host_test_lab.exe' }
+$hostObjects = @{
+    release = @((Get-ChildItem "$objHost\*.o").FullName)
+    lab = @((Get-ChildItem "$objHost\*.o" | Where-Object { $_.Name -notin $flavouredNames }).FullName) + @((Get-ChildItem "$objHostLab\*.o").FullName)
+}
+foreach ($flavour in $hostTests.Keys) {
+    Invoke-Tool $hostCc (@('-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-o', $hostTests[$flavour]) + $hostObjects[$flavour])
+}
 
 Write-Host 'fixtures (Secure Boot tests)'
 # New throwaway keys at each run. Only public data is written, under -Out.
@@ -211,9 +227,12 @@ if ($changed.Status -ne 'HashMismatch') { throw 'Windows does not refuse the cha
 
 Write-Host 'run (host tests)'
 # The first directory is the stock ACPI tables that the repository stores as evidence.
-& $test (Join-Path $repo 'evidence\linux\2026-09-21-E01-recon-binaries\acpi') $AcpiDump $fixtures $tables $SignedImage $SecondSignedImage $TcgLog $StockImage
-$code = $LASTEXITCODE
-Write-Host "bc250-stage host tests exit code $code"
+$code = 0
+foreach ($flavour in $hostTests.Keys) {
+    & $hostTests[$flavour] (Join-Path $repo 'evidence\linux\2026-09-21-E01-recon-binaries\acpi') $AcpiDump $fixtures $tables $SignedImage $SecondSignedImage $TcgLog $StockImage
+    Write-Host "bc250-stage host tests ($flavour flavour) exit code $LASTEXITCODE"
+    if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE }
+}
 
 Write-Host 'run (standalone Linux installer tests)'
 & python (Join-Path $efiRoot 'stage\test\test_install_nagi_efi.py')

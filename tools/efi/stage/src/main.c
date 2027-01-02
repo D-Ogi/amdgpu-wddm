@@ -481,7 +481,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	stage.image = image;
 	stage.st = st;
 	stage.bs = st->BootServices;
-	stage_say(&stage, NULL, "BC-250 stage, version " STAGE_VERSION);
+	stage_say(&stage, NULL, STAGE_LAB ? "BC-250 stage, version " STAGE_VERSION ", lab flavour: not for a release"
+				      : "BC-250 stage, version " STAGE_VERSION);
 	if (EFI_ERROR(stage.bs->HandleProtocol(image, &loaded_image_guid, (VOID **)&stage.loaded)) ||
 	    stage.loaded == NULL) {
 		stage_say(&stage, NULL, "no loaded image protocol: cannot find the boot partition");

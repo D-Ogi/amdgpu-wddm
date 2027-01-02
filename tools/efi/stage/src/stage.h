@@ -18,6 +18,11 @@
 
 /* The version of the stage. The pre-OS TPM measures it into PCR 0 (EV_S_CRTM_VERSION). */
 #define STAGE_VERSION		"4"
+/* 1 in the lab flavour (build.ps1 -Lab): the options that hide a state of the firmware from the operating system. An
+ * image of that flavour is not for a release, and it is not signed with a key that a user's firmware trusts. */
+#ifndef STAGE_LAB
+#define STAGE_LAB		0
+#endif
 #define STAGE_PATH_CHARS	260u
 #define STAGE_PCI_CONFIG_BYTES	64u
 

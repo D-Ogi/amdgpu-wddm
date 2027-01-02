@@ -291,8 +291,20 @@ signed part of a certificate with a revocation time. It counts every other entry
 revocation time forbids at every time, because the stage does not read time stamps. That is stricter than the
 UEFI rule.
 
-When the firmware has `db` and `dbx` variables, the module reads them with `GetVariable` and adds their lists to
-the lists of the files. The BC-250 firmware has none. A database that is not well formed allows no image.
+When the firmware has `db` and `dbx` variables, the module reads them with `GetVariable`. The stock BC-250 firmware
+has none. The two variables do not count in the same way:
+
+- `dbx` only forbids. The module always adds its lists to the lists of `dbx.esl`.
+- `db` allows. The module adds its lists only when the firmware proves that its Secure Boot is on: `SecureBoot` is 1,
+  `SetupMode` is 0, the two are volatile, and `db` takes only signed writes. On a firmware without Secure Boot, an
+  administrator of the operating system can make variables with these names. Such a variable is stored, and it is
+  not volatile.
+
+A database that is not well formed allows no image.
+
+The certificates in a signature are not signed data. Somebody who has the image can leave a certificate out, or add
+one. So the module looks for the issuer of a certificate in the signature and in `db`, and it compares the `db`
+certificate that allows an image with `dbx` too.
 
 ### The inputs of the enforce mode
 
@@ -303,7 +315,8 @@ the lists of the files. The BC-250 firmware has none. A database that is not wel
   forbids nothing, and `mkesl.py --empty` makes it. A list without an entry forbids nothing for the stage, but the
   Windows Boot Manager of 26300 does not start when the stage serves it with `sb.windows=1` (BD-386). A file that is
   not there is a defect, because a failed copy looks the same.
-- Each `db` and `dbx` variable of the firmware that exists reads and is well formed.
+- The `dbx` variable of the firmware, if it exists, reads and is well formed. The same is true for the `db` variable
+  when the module uses it.
 - `dbx` has no entry of a type that the stage does not read. Such an entry can forbid the image.
 
 With a defect, the module prints the reason and refuses the next image.
@@ -367,9 +380,14 @@ driver of this project.
 
 `sb.windows=1` with `sb.mode=enforce` gives the operating system the state that this firmware does not have. The
 filter answers `SecureBoot` = 1, `SetupMode` = 0, and `PK`, `KEK`, `db` and `dbx` from the four files beside the
-stage (`pk.esl`, `kek.esl`, `db.esl`, `dbx.esl`, made by `mkesl.py` with test keys). Every other name, and every
-variable that the firmware has, goes to the firmware's own `GetVariable` unchanged. The state lives in memory for
-this start only. The stage has no `SetVariable` call, so no NVRAM variable changes, and no boot entry changes.
+stage (`pk.esl`, `kek.esl`, `db.esl`, `dbx.esl`, made by `mkesl.py` with test keys). Every other name goes to the
+firmware's own `GetVariable` unchanged. The state lives in memory for this start only. The stage has no `SetVariable`
+call, so no NVRAM variable changes, and no boot entry changes.
+
+The module installs the filter only when the firmware has no `SecureBoot` variable. Nobody signed the four files, and
+Windows takes the trust for a Custom Kernel Signers policy from `PK` and `KEK`. So the files never stand in front of
+the keys of a firmware that has Secure Boot. On such a firmware the log says that Windows reads the state of the
+firmware, also when Secure Boot is off in the firmware menu.
 
 The filter runs after the stage returns, when the firmware has freed the image of the stage. The part therefore
 copies two functions into memory of the type `EfiRuntimeServicesCode`: the filter and the notify function of the
@@ -392,7 +410,12 @@ The mode is not a security boundary. It reports a state. It measures nothing and
 
 #### The state "Secure Boot is off": sb.windows=off
 
-`sb.windows=off` is for a firmware that has Secure Boot on. The filter answers `SecureBoot` = 0 and changes nothing
+`sb.windows=off` exists only in the lab flavour of the stage (`build.ps1 -Lab`). The option comes from a file or from a
+load option that nobody signed. In a stage that the firmware trusts, it would be a way around Secure Boot. The release
+flavour ignores the option, says so in the log, and keeps its own check in place. `package-efi-kit.ps1` does not pack
+or sign a stage of the lab flavour without `-Lab`.
+
+The option is for a firmware that has Secure Boot on. The filter answers `SecureBoot` = 0 and changes nothing
 else. The status, the size and the attributes are those of the variable of the firmware, and every other name gets
 the answer of the firmware. The filter does not serve the databases of the kit. The state is the state of a PC on
 which a user disabled Secure Boot in the firmware menu and kept the keys.
@@ -416,14 +439,19 @@ in memory only, as with `sb.windows=1`.
 | `sb=0` | nothing changes | no check |
 | `sb.mode=audit` (default) | a console line with the verdict and the digest of each image that the stage starts. Nothing is refused | no protection. Windows reports Secure Boot as not available |
 | `sb.mode=enforce` | an image that `db` does not allow, or that `dbx` forbids, does not start through the stage | no report to Windows. No check of what the Windows Boot Manager loads later. Windows makes those checks only when it reads `SecureBoot` = 1 |
-| `sb.mode=enforce` with `sb.windows=1` | Windows reads Secure Boot as on, with the kit's four databases, for this start | the test-signed driver does not load. No protection: the state is a report, not a measurement |
-| `sb.windows=off` | Windows reads Secure Boot as off for this start. The keys of the firmware stay | no check by the stage in that start: the Secure Boot of the firmware verifies the images. The next start without the option reads the state of the firmware |
+| `sb.mode=enforce` with `sb.windows=1`, on a firmware without Secure Boot | Windows reads Secure Boot as on, with the kit's four databases, for this start | the test-signed driver does not load. No protection: the state is a report, not a measurement |
+| `sb.windows=off`, lab flavour only | Windows reads Secure Boot as off for this start. The keys of the firmware stay | no check by the stage in that start: the Secure Boot of the firmware verifies the images. The next start without the option reads the state of the firmware |
 
-In every mode the root of trust is a set of files on the EFI System Partition that nobody signed: the stage
-itself, `db.esl` and `dbx.esl`. The firmware starts the stage without a check. So no mode protects against an
-attacker who can write to the disk or change the boot order. Such an attacker replaces the stage or the database.
-The check protects against an accident, such as a damaged or exchanged boot manager file. It is not a security
-boundary.
+On the stock firmware of the BC-250, the root of trust is a set of files on the EFI System Partition that nobody
+signed: the stage itself, `db.esl` and `dbx.esl`. That firmware starts the stage without a check. So no mode protects
+against an attacker who can write to the disk or change the boot order. Such an attacker replaces the stage or the
+database. The check protects against an accident, such as a damaged or exchanged boot manager file. It is not a
+security boundary.
+
+A firmware with Secure Boot on is different. It starts the stage only when the stage has a signature that the `db` of
+the firmware allows, and it checks each later image itself. There the boundary is the Secure Boot of the firmware. The
+stage must not make it weaker: the files and the options beside the stage stay unsigned, so they cannot add trust,
+replace the keys that Windows reads, or hide the state of the firmware.
 
 ## SVM and IOMMU
 

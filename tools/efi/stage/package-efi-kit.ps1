@@ -24,6 +24,8 @@ param(
     [string[]]$DbCerts = @(),
     [string[]]$DbEsls = @(),
     [string]$CksPolicy = '',
+    # Packs a stage of the lab flavour (build.ps1 -Lab). Such a kit is for the lab, not for a release.
+    [switch]$Lab,
     [string]$SignTool = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -42,6 +44,12 @@ if (-not $StageEfi) {
 $termsSource = Join-Path $repoRoot 'LICENSE-EFI-TPM.md'
 foreach ($req in @($StageEfi, $PkCer, $KekCer, $ImgCer, $termsSource)) {
     if (-not (Test-Path -LiteralPath $req -PathType Leaf)) { throw "required input not found: $req" }
+}
+
+# The lab flavour can hide the Secure Boot of a firmware from Windows. With a signature it would be a way around Secure
+# Boot on each PC that trusts the signer, so a kit gets it only when the caller says so.
+if (-not $Lab -and [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($StageEfi)).Contains('lab flavour: not for a release')) {
+    throw "$StageEfi is a stage of the lab flavour (build.ps1 -Lab): it is not packed or signed without -Lab"
 }
 
 function Find-SignTool {

@@ -222,8 +222,9 @@ SB_RT_TEXT(b) static VOID EFIAPI sb_rt_notify(EFI_EVENT event, VOID *context)
 	rt_table_crc(converted->rs);
 }
 
-/* The filter in front of the firmware's GetVariable. It serves the Secure Boot state that the stage has when the
- * firmware has none, and calls the firmware's own function for everything else. With sb.windows=off it asks the
+/* The filter in front of the firmware's GetVariable. It serves the Secure Boot state of the kit, and the module
+ * installs it only when the firmware has no SecureBoot variable. PK, KEK, db and dbx always come from the kit in this
+ * state. The firmware's own function answers everything else. With sb.windows=off it asks the
  * firmware for each variable and changes only SecureBoot, to 0. */
 SB_RT_TEXT(c) static EFI_STATUS EFIAPI sb_rt_filter(CHAR16 *name, EFI_GUID *vendor, UINT32 *attributes, UINTN *size,
 						 VOID *data)
